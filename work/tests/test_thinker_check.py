@@ -145,7 +145,7 @@ def test_state_is_none_pin_or_offpin_from_the_header_alone(run):
 # ---------------------------------------------------------------- the dialog's body
 
 @pytest.mark.parametrize("label, opening", [
-    ("Thinker Mod v5.6", "Longevity Vaccine {lv} was built for Thinker Mod {ts}. This game is running Thinker Mod 5.6."),
+    ("Thinker Mod v5.7", "Longevity Vaccine {lv} was built for Thinker Mod {ts}. This game is running Thinker Mod 5.7."),
     ("Thinker Mod develop build",
      "Longevity Vaccine {lv} was built for Thinker Mod {ts}. This game is running a development build of Thinker Mod."),
     ("garbage", "Longevity Vaccine {lv} was built for Thinker Mod {ts}. This game is running an unrecognised build of Thinker Mod."),
@@ -181,7 +181,7 @@ def test_buttons_and_the_two_small_boxes(run):
 
 
 def test_no_text_names_a_feature_or_a_path(run):
-    texts = run([f"body\t{LV}\t{TS}\t{hexz('Thinker Mod v5.6')}", f"boxf\t{TS}\t{URL}\t{PAGE}",
+    texts = run([f"body\t{LV}\t{TS}\t{hexz('Thinker Mod v5.7')}", f"boxf\t{TS}\t{URL}\t{PAGE}",
                  f"boxg\t{LV}\t{TS}\t{hexz('x')}\t{URL}\t{PAGE}", "const\tnotsaved", "const\tcannotstart"])
     for t in texts:
         low = t.lower()

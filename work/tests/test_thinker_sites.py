@@ -126,11 +126,17 @@ def test_a_refused_write_takes_the_whole_group_out_before_anything_is_written():
 
 
 def test_the_chains_read_their_cave_bytes_through_the_guarded_reader():
-    chain = COMPAT[COMPAT.index("int InstallChain(const Chain& c)"):]
+    """The chain decision moved into thinkerchain_core.h (2026-11-21): it reads through the View, which the pass
+    points at ReadLive."""
+    chain = COMPAT[COMPAT.index("int InstallChain(uint32_t i, bool fontToThinker)"):]
     chain = chain[:chain.index("\n}\n")]
-    assert "ReadLive(nullptr, c.thunk_va, c.thunk_len)" in chain and "ReadLive(nullptr, c.core_va, c.core_len)" in chain
-    assert chain.index("if (!thunk || !core) {") < chain.index("memcmp(thunk, c.thunk_bytes, c.thunk_len)")
+    assert "view.read = &ReadLive;" in chain and "thinkerchain::Decide(c, view, &tgt)" in chain
     assert "At(c.thunk_va)" not in chain and "At(c.core_va)" not in chain, "an exe without our cave must not be read blind"
+    core = re.sub(r"//.*", "", (SRC / "thinkerchain_core.h").read_text(encoding="utf-8"))
+    decide = core[core.index("inline Decision Decide("):]
+    decide = decide[:decide.index("\n}\n")]
+    assert "v.read(v.ctx, c.thunk_va, c.thunk_len)" in decide and "v.read(v.ctx, c.core_va, c.core_len)" in decide
+    assert decide.index("if (!thunk || !core) return Decision::NoCave;") < decide.index("memcmp(thunk, c.thunk_bytes, c.thunk_len)")
     read = COMPAT[COMPAT.index("const uint8_t* ReadLive(void*, uint32_t va, uint32_t len)"):]
     read = read[:read.index("\n}\n")]
     assert "for (uintptr_t a = reinterpret_cast<uintptr_t>(p); a < end;)" in read, "a span may cross a region boundary"

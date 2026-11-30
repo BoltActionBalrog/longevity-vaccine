@@ -4,6 +4,8 @@ two ways the user ruled (2026-11-14):
 * thinker.ini is MERGED: the pinned release's stock file, with the player's values carried into
   every setting both know; settings the pinned Thinker knows but its stock file does not list are
   appended active; settings it does not know are appended commented out under one header line.
+  A carried SET (SET_KEYS: script_label) also gets the stock entries new since the player's own
+  release, or every stock entry it lacks when that release is unknown (owner 2026-11-24).
 * thinker_user.ini is COMMENTED IN PLACE: only the lines Thinker would reject get a `;`.
 
 Everything here is bytes in, bytes out: no file I/O, no console. The caller backs files up and
@@ -255,6 +257,25 @@ class MergeResult:
     appended: list                # known names not in the stock file, appended active
     commented: list               # names (or b"" for a non-key line) kept as comments
     unparsed: bool = False        # the player's file was not parsed (too large / binary)
+    added: list = field(default_factory=list)   # (name, value): stock entries added to a carried set (SET_KEYS)
+
+
+#: Repeated keys whose values form a SET the release grows: script_label names the popups Thinker reads from its own
+#: modmenu.txt (main.cpp: movedlabels.insert). A player's carried set gets the stock labels it lacks -- only those NEW
+#: in the pinned release's stock set against the player's own release's stock set (a label they deliberately removed
+#: stays removed), or, when that release is unknown (development / unrecognised build), every stock label they lack.
+#: Never removes one of theirs. A player of a KNOWN release whose file has no line of such a key at all (they emptied
+#: the set) keeps that choice: they get only the entries new since their release, not the whole stock set (an absent
+#: key otherwise means stock, like any setting). Owner 2026-11-24 (Thinker 5.6 adds WILLYFREE2, its jailer fix, and
+#: GIMMETECH2).
+SET_KEYS = frozenset({b"script_label"})
+
+
+def _set_key(v) -> bytes:
+    """A set entry as Thinker compares it: trimmed, upper case (strupr(strtrim(buf)))."""
+    if isinstance(v, str):
+        v = v.encode("latin-1")
+    return v.strip(WS).upper()
 
 
 def _previous_block(lines) -> list:
@@ -281,7 +302,8 @@ def merge(player: bytes, stock: bytes, known, ts: str, old_stock=None) -> MergeR
     known      the names the pinned Thinker accepts (set of bytes)
     ts         {TS}, for the header line
     old_stock  {name: [values]} of the stock file of the player's OWN release when it is a tagged
-               release (decision MD): only values the player changed from it are carried. None
+               release (decision MD): only values the player changed from it are carried, and a
+               carried SET_KEYS set gets only the stock entries that release lacked. None
                (a development or unrecognised build, or a release newer than the data): every
                value is carried.
     """
@@ -326,6 +348,7 @@ def merge(player: bytes, stock: bytes, known, ts: str, old_stock=None) -> MergeR
     out = []
     emitted = set()
     carried = []
+    added = []
     # Walk the stock file; a carried setting replaces the stock lines at its FIRST stock
     # occurrence (a repeated key such as script_label is carried as the player's whole set).
     i = 0
@@ -336,12 +359,37 @@ def merge(player: bytes, stock: bytes, known, ts: str, old_stock=None) -> MergeR
             i += 1
             continue
         name = g.name
-        if g.section == SECTION and name in by_name and carry(name):
+        if g.section == SECTION and name in SET_KEYS and name not in by_name and old_stock is not None:
+            # an emptied set from a known release: only this stock group's entries that release lacked
+            before = {_set_key(v) for v in old_stock.get(name.decode(), [])}
+            vals = [_set_key(v) for v in g.values]
+            new = [v for v in vals if v and v not in before and (name, v) not in added]
+            if new:
+                if len(g.values) == 1:
+                    out.extend(g.lines)
+                else:
+                    out.extend((name + b"=" + v, b"\r\n") for v in new)
+                added.extend((name, v) for v in new)
+        elif g.section == SECTION and name in by_name and carry(name):
             if name not in emitted:
                 for pg in by_name[name]:
                     out.extend(_carried(pg))
                 emitted.add(name)
                 carried.append(name)
+                if name in SET_KEYS:
+                    mine = {_set_key(v) for pg in by_name[name] for v in pg.values}
+                    before = None if old_stock is None else {_set_key(v) for v in old_stock.get(name.decode(), [])}
+                    for sg in (x for x in s_groups if x.section == SECTION and x.name == name):
+                        vals = [_set_key(v) for v in sg.values]
+                        new = [v for v in vals if v and v not in mine and (before is None or v not in before)]
+                        if not new:
+                            continue
+                        if len(sg.values) == 1:
+                            out.extend(sg.lines)                   # the stock line as the stock file has it
+                        else:                                      # a group with continuations: only its new values
+                            out.extend((name + b"=" + v, b"\r\n") for v in new)
+                        mine.update(new)
+                        added.extend((name, v) for v in new)
         else:
             out.extend(g.lines)
         i += len(g.lines)
@@ -388,7 +436,7 @@ def merge(player: bytes, stock: bytes, known, ts: str, old_stock=None) -> MergeR
     left = warnings(data, known)
     if left:
         raise AssertionError(f"merged thinker.ini would still warn: {left[:3]}")
-    return MergeResult(data, carried, appended, commented)
+    return MergeResult(data, carried, appended, commented, added=added)
 
 
 @dataclass

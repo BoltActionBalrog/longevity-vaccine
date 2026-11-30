@@ -16,11 +16,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fetch                        # noqa: E402
 import install as inst              # noqa: E402
 import installer_exit as ix         # noqa: E402
+import thinker_data as td          # noqa: E402
 import thinker_flow as tf           # noqa: E402
 import thinker_source as src        # noqa: E402
 import thinker_state as st          # noqa: E402
 import thinker_update as tu         # noqa: E402
-from test_thinker_flow import World, _dll  # noqa: E402
+from test_thinker_flow import TS, World, _dll  # noqa: E402
 from test_thinker_install_review import _args, _fake_thinker_step, _first_install_plan  # noqa: E402
 
 pytestmark = pytest.mark.usefixtures("install_globals")
@@ -43,7 +44,7 @@ def test_a_file_that_arrives_whole_and_wrong_is_not_retried_as_a_network_error(t
 
 
 def test_a_corrupted_thinker_zip_says_it_did_not_match_the_release(tmp_path, monkeypatch, capsys):
-    bad = tmp_path / "Thinker_v5.5.zip"
+    bad = tmp_path / td.PIN_ASSET
     bad.write_bytes(b"x" * tf.compiled_pin().zip_size)          # whole, and not the release
     g = tmp_path / "game"
     g.mkdir()
@@ -53,7 +54,7 @@ def test_a_corrupted_thinker_zip_says_it_did_not_match_the_release(tmp_path, mon
     monkeypatch.setattr(fetch.time, "sleep", lambda s: None)
     with pytest.raises(ix.InstallerError) as e:
         tf.prepare(g, tf.compiled_pin(), tf.compiled_meta(), "1.0.0", route="B", fresh=True)
-    assert e.value.message.startswith("The Thinker Mod download did not match the Thinker Mod 5.5 release")
+    assert e.value.message.startswith(f"The Thinker Mod download did not match the Thinker Mod {TS} release")
     assert "check your connection" not in (e.value.remedy or "")
     assert "Could not reach the update server" not in capsys.readouterr().out
 
@@ -81,11 +82,11 @@ def test_no_prompt_in_a_console_names_the_flags_not_a_console(tmp_path, monkeypa
 def _pinned_world(tmp_path, monkeypatch, doc):
     refs = os.environ.get("LONGEVITY_REFS", "")
     if not refs:
-        pytest.skip("LONGEVITY_REFS is not set (the pinned Thinker Mod 5.5 thinker.dll is under it)")
-    real = Path(refs) / "thinker-release" / "v5.5" / "thinker.dll"
+        pytest.skip(f"LONGEVITY_REFS is not set (the pinned Thinker Mod {TS} thinker.dll is under it)")
+    real = Path(refs) / "thinker-release" / td.PIN_TAG / "thinker.dll"
     if not real.is_file():
         from conftest import _missing           # set, and missing: a FAILURE under LONGEVITY_REQUIRE_E2E (audit-l L4)
-        _missing(real, "the pinned Thinker Mod 5.5 thinker.dll")
+        _missing(real, f"the pinned Thinker Mod {TS} thinker.dll")
     kw = {} if doc == "default" else {"doc": doc}
     w = World(tmp_path, monkeypatch, label=None, answers=[], **kw)
     (w.g / "thinker.dll").write_bytes(real.read_bytes())
@@ -99,7 +100,7 @@ def test_fix_thinker_on_the_pinned_build_is_already_up_to_date(tmp_path, monkeyp
         w.run()
     out = capsys.readouterr().out
     assert e.value.title == "ALREADY UP TO DATE", (e.value.title, e.value.message)
-    assert "This game folder has Thinker Mod 5.5." in out and "different build" not in out
+    assert f"This game folder has Thinker Mod {TS}." in out and "different build" not in out
     assert "InstallerError" not in out                      # #7: no Python class name in the console
 
 
@@ -144,7 +145,7 @@ def test_one_file_is_singular(tmp_path):
     prep.new = False
     prep.dll = types.SimpleNamespace(label=st.parse_label("Thinker Mod v5.4"))
     prep.direction = st.UP
-    assert tf.summary_lines(prep)[0] == "  Thinker Mod: updated to 5.5 (1 file replaced, 1 added, 1 kept)"
+    assert tf.summary_lines(prep)[0] == f"  Thinker Mod: updated to {TS} (1 file replaced, 1 added, 1 kept)"
 
 
 def test_the_keep_line_is_said_once(tmp_path, bak_path, monkeypatch, capsys):
@@ -166,8 +167,8 @@ def test_the_keep_line_is_said_once(tmp_path, bak_path, monkeypatch, capsys):
 def test_a_finished_thinker_change_leaves_no_staging(tmp_path, monkeypatch):
     game, prep = _first_install_plan(tmp_path, {"terranx.exe": b"MZ"})
     stg = game / "LongevityMods" / "staging" / "thinker"
-    (stg / "files-5.5.0").mkdir(parents=True)
-    (stg / "thinker-5.5.0.zip").write_bytes(b"zip")
+    (stg / f"files-{td.PIN_VERSION}").mkdir(parents=True)
+    (stg / f"thinker-{td.PIN_VERSION}.zip").write_bytes(b"zip")
     tf.commit(prep, route="fresh")
     tf.finish(prep)
     assert not stg.exists() and not stg.parent.exists()

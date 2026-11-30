@@ -29,6 +29,8 @@ import version as ver             # noqa: E402
 
 pytestmark = pytest.mark.usefixtures("install_globals")     # install.py's run-wide globals reset per test
 
+TS = ver.THINKER_SUPPORTED_VERSION      # the pinned Thinker build as the player reads it ("5.6"); 5.4 / 5.8 are samples
+
 SHA_A = "a" * 64
 SHA_B = "b" * 64
 
@@ -224,15 +226,15 @@ def test_q1_texts_downgrade_and_neutral(tmp_path):
     _s, dll = st.classify(g, "0" * 64)
     title, notes, options = tf.q1_texts(dll, "1.2.0", _pin(), tf.compiled_meta(), fresh=False, fatal=False)
     assert title == "Thinker Mod downgrade"
-    assert ("This is a downgrade! It replaces your newer Thinker Mod 5.8 with the older Thinker Mod 5.5, "
+    assert (f"This is a downgrade! It replaces your newer Thinker Mod 5.8 with the older Thinker Mod {TS}, "
             "the version Longevity Vaccine 1.2.0 supports.") in notes
-    assert options == ["Also downgrade Thinker Mod from 5.8 to 5.5", "Only update Longevity Vaccine"]
+    assert options == [f"Also downgrade Thinker Mod from 5.8 to {TS}", "Only update Longevity Vaccine"]
     (g / "thinker.dll").write_bytes(_dll(b"Thinker Mod develop build"))
     _s, dll = st.classify(g, "0" * 64)
     title, notes, options = tf.q1_texts(dll, "1.2.0", _pin(), tf.compiled_meta(), fresh=True, fatal=False)
-    assert any("It replaces a development build of Thinker Mod with Thinker Mod 5.5, the version Longevity "
+    assert any(f"It replaces a development build of Thinker Mod with Thinker Mod {TS}, the version Longevity "
                "Vaccine 1.2.0 supports." in n for n in notes)
-    assert options == ["Also replace your development build of Thinker Mod with Thinker Mod 5.5",
+    assert options == [f"Also replace your development build of Thinker Mod with Thinker Mod {TS}",
                        "Only install Longevity Vaccine"]
     assert not any("on its own" in n for n in notes)       # no "If you choose 'Only install ...'" (user 2026-11-15)
 
@@ -242,17 +244,17 @@ def test_q1_fatal_note(tmp_path):
     _s, dll = st.classify(g, "0" * 64)
     _t, notes, options = tf.q1_texts(dll, "1.2.0", _pin(), tf.compiled_meta(), fresh=False, fatal=True)
     assert notes[-1] == "Longevity Vaccine 1.2.0 does not start with your Thinker Mod 5.4, so if you cancel, neither mod is changed."
-    assert options == ["Also update Thinker Mod to 5.5", "Cancel the update"]
+    assert options == [f"Also update Thinker Mod to {TS}", "Cancel the update"]
     _t, notes, options = tf.q1_texts(dll, "1.2.0", _pin(), tf.compiled_meta(), fresh=True, fatal=True)
     assert notes[-1] == "Longevity Vaccine 1.2.0 does not start with your Thinker Mod 5.4, so if you cancel, nothing is installed."
-    assert options == ["Also update Thinker Mod to 5.5", "Cancel the installation"]
+    assert options == [f"Also update Thinker Mod to {TS}", "Cancel the installation"]
 
 
 def test_promise_follows_the_header_test(tmp_path):
     g = _game(tmp_path, stamp=td.PIN_DLL_STAMP, size=td.PIN_DLL_IMAGE_SIZE)         # the game calls it the pin
     _s, dll = st.classify(g, "0" * 64)
     assert not tf.game_sees_mismatch(dll, tf.compiled_meta())
-    assert tf.keep_line(dll, "1.2.0", _pin(), tf.compiled_meta()).endswith("works with Thinker Mod 5.5.")
+    assert tf.keep_line(dll, "1.2.0", _pin(), tf.compiled_meta()).endswith(f"works with Thinker Mod {TS}.")
 
 
 # ---------------------------------------------------------------- update_preflight (journeys A / B)
@@ -297,7 +299,7 @@ def test_preflight_with_thinker_flag(tmp_path, fake_prepare, monkeypatch):
 def test_preflight_q1_yes_and_no(tmp_path, fake_prepare, monkeypatch):
     g = _game(tmp_path)
     monkeypatch.setattr(tf, "_asks", lambda a: True)
-    monkeypatch.setattr(inst, "_arrow_menu", lambda *a, **k: 0)          # "Also update Thinker Mod to 5.5"
+    monkeypatch.setattr(inst, "_arrow_menu", lambda *a, **k: 0)          # "Also update Thinker Mod to <the pin>"
     r = tf.update_preflight(g, types.SimpleNamespace(), None, fresh=False, lv="1.2.0", persist_issued=False)
     assert r.prep is not None
     monkeypatch.setattr(inst, "_arrow_menu", lambda *a, **k: 1)          # "Only update Longevity Vaccine"
@@ -378,7 +380,7 @@ class World:
         monkeypatch.setattr(inst, "_arrow_menu", self._menu)      # the Thinker choices (user 2026-11-15)
         monkeypatch.setattr(ix, "can_ask", lambda: True)          # the game's Update now window: a console
         monkeypatch.setattr(tf, "prepare", lambda *a, **k: types.SimpleNamespace(
-            committed=False, dll=st.read_dll(self.g / "thinker.dll"), direction=st.UP, ts="5.5", report=None, plan=None))
+            committed=False, dll=st.read_dll(self.g / "thinker.dll"), direction=st.UP, ts=TS, report=None, plan=None))
         monkeypatch.setattr(tf, "commit", lambda prep, **k: self.committed.append(k))
         monkeypatch.setattr(tf, "finish", lambda prep: None)
         monkeypatch.setattr(tf, "summary_lines", lambda prep: [])
@@ -414,7 +416,7 @@ class World:
 def test_fix_thinker_only_yes(tmp_path, monkeypatch):
     w = World(tmp_path, monkeypatch, answers=[""])                     # the change
     assert w.run() == ix.EXIT_OK
-    assert w.asked[0][0] == ["Update Thinker Mod to 5.5", "Keep Thinker Mod 5.4"]
+    assert w.asked[0][0] == [f"Update Thinker Mod to {TS}", "Keep Thinker Mod 5.4"]
     # thinker.ini is asked in the closing lines, directly before the changelog (user 2026-11-16), not under the summary
     assert len(w.asked) == 1
     assert w.committed == [{"route": "thinker"}]
@@ -494,7 +496,7 @@ def test_fix_thinker_longevity_only_refused_for_fatal(tmp_path, monkeypatch):
 def test_fix_thinker_q_l_no_then_thinker_only(tmp_path, monkeypatch):
     w = World(tmp_path, monkeypatch, latest="9.9.9", answers=["n", "", ""])
     assert w.run() == ix.EXIT_OK
-    assert w.asked[1][0] == ["Update Thinker Mod to 5.5", "Keep Thinker Mod 5.4"] and {"route": "thinker"} in w.committed
+    assert w.asked[1][0] == [f"Update Thinker Mod to {TS}", "Keep Thinker Mod 5.4"] and {"route": "thinker"} in w.committed
 
 
 def test_fix_thinker_downgrade_wording(tmp_path, monkeypatch):
@@ -502,14 +504,14 @@ def test_fix_thinker_downgrade_wording(tmp_path, monkeypatch):
     with pytest.raises(ix.InstallerError):
         w.run()
     prompt, notes = w.asked[0]
-    assert prompt == ["Downgrade Thinker Mod from 5.8 to 5.5", "Keep Thinker Mod 5.8"]
+    assert prompt == [f"Downgrade Thinker Mod from 5.8 to {TS}", "Keep Thinker Mod 5.8"]
     assert any(n.startswith("This is a downgrade! It replaces your newer Thinker Mod 5.8 with the older Thinker "
-                            "Mod 5.5, the version Longevity Vaccine") for n in notes)
+                            f"Mod {TS}, the version Longevity Vaccine") for n in notes)
 
 
 def test_fix_thinker_already_matching(tmp_path, monkeypatch):
     w = World(tmp_path, monkeypatch, label=None, answers=[])
-    (w.g / "thinker.dll").write_bytes((Path(os.environ["LONGEVITY_REFS"]) / "thinker-release" / "v5.5" / "thinker.dll")
+    (w.g / "thinker.dll").write_bytes((Path(os.environ["LONGEVITY_REFS"]) / "thinker-release" / td.PIN_TAG / "thinker.dll")
                                       .read_bytes()) if os.environ.get("LONGEVITY_REFS") else None
     if not (w.g / "thinker.dll").exists():
         with pytest.raises(ix.InstallerError) as e:
@@ -525,7 +527,7 @@ def test_fix_thinker_offline_still_offers_thinker_only(tmp_path, monkeypatch):
     w = World(tmp_path, monkeypatch, doc=None, answers=["n"])
     with pytest.raises(ix.InstallerError):
         w.run()
-    assert w.asked and w.asked[0][0] == ["Update Thinker Mod to 5.5", "Keep Thinker Mod 5.4"]
+    assert w.asked and w.asked[0][0] == [f"Update Thinker Mod to {TS}", "Keep Thinker Mod 5.4"]
 
 
 def test_fix_thinker_none_without_newer_release(tmp_path, monkeypatch):
@@ -735,15 +737,19 @@ def test_a_drive_root_game_folder_is_quoted_safely(monkeypatch):
 
 # ---------------------------------------------------------------- dev_test_manifest's Thinker scenarios
 
+_PIN_MAJ, _PIN_MIN = (int(x) for x in td.PIN_VERSION.split(".")[:2])
+_UP, _DOWN = f"{_PIN_MAJ}.{_PIN_MIN + 1}.0", f"{_PIN_MAJ}.{_PIN_MIN - 1}.0"   # one minor step from the compiled pin
+
+
 @pytest.mark.parametrize("scenario, line", [
-    ("thinker", "thinker=5.5.0|5.6.0|6291456|1"),
-    ("thinker-down", "thinker=5.5.0|5.4.0|6291456|1"),
-    ("thinker-fatal", "thinker=5.5.0|5.6.0|6291456|0"),
+    ("thinker", f"thinker={td.PIN_VERSION}|{_UP}|6291456|1"),
+    ("thinker-down", f"thinker={td.PIN_VERSION}|{_DOWN}|6291456|1"),
+    ("thinker-fatal", f"thinker={td.PIN_VERSION}|{_UP}|6291456|0"),
 ])
 def test_the_signers_thinker_scenarios_give_the_check_line_the_game_reads(tmp_path, scenario, line):
     import dev_test_manifest as dtm
     doc = dtm.build(scenario, "1.0.0", tmp_path)
-    dll = _dll(b"Thinker Mod v5.5")
+    dll = _dll(f"Thinker Mod v{TS}".encode())          # the player runs the compiled pin; the manifest moves it
     (tmp_path / "thinker.dll").write_bytes(dll)
     if scenario == "thinker-fatal":                     # the scenario lists the compiled pin's dll as fatal
         doc["thinker"]["fatal"]["9.9.9"] = [hashlib.sha256(dll).hexdigest()]
@@ -779,15 +785,15 @@ def test_every_console_line_names_a_button_in_single_quotes():
 
 # ---------------------------------------------------------------- the Thinker question block (user rulings 2026-11-14)
 
-BLOCK_54_55 = [
-    "Longevity Vaccine 1.0.0 works with Thinker Mod 5.5. This game folder has Thinker Mod 5.4.",
+BLOCK_54_PIN = [
+    f"Longevity Vaccine 1.0.0 works with Thinker Mod {TS}. This game folder has Thinker Mod 5.4.",
     "",
-    "This installer can update Thinker Mod from 5.4 to 5.5. Your Thinker Mod 5.4 files will be backed up to a new "
+    f"This installer can update Thinker Mod from 5.4 to {TS}. Your Thinker Mod 5.4 files will be backed up to a new "
     "folder in LongevityMods\\backups.",
     "",
     "Your Thinker settings will be carried over into the new version of Thinker. You do not need to change them.",
     "",
-    "We STRONGLY recommend installing Thinker Mod 5.5 while playing with Thinker + Longevity Vaccine.",
+    f"We STRONGLY recommend installing Thinker Mod {TS} while playing with Thinker + Longevity Vaccine.",
     "",
     "Thinker Mod is a project by Induktio and is not affiliated with Longevity Vaccine. Learn more here: "
     "https://github.com/induktio/thinker",
@@ -800,8 +806,8 @@ def test_the_thinker_question_block_reads_as_ruled(tmp_path, monkeypatch):
     with pytest.raises(ix.InstallerError):
         w.run()
     prompt, notes = w.asked[0]
-    assert prompt == ["Update Thinker Mod to 5.5", "Keep Thinker Mod 5.4"]
-    assert notes == BLOCK_54_55
+    assert prompt == [f"Update Thinker Mod to {TS}", "Keep Thinker Mod 5.4"]
+    assert notes == BLOCK_54_PIN
     text = " ".join(notes)
     for gone in ("1 MB", "can change the AI", "multiplayer", "nothing deletes", "The installer can"):
         assert gone not in text
@@ -818,8 +824,8 @@ def test_a_downgrade_is_never_called_an_update(tmp_path):
     _s, dll = st.classify(g, "0" * 64)
     _t, notes, options = tf.q1_texts(dll, "1.2.0", _pin(), tf.compiled_meta(), fresh=False, fatal=False)
     text = " ".join(notes)
-    assert "Your Thinker settings will be carried over into Thinker Mod 5.5. You do not need to change them." in notes
-    assert "We STRONGLY recommend installing Thinker Mod 5.5 while playing with Thinker + Longevity Vaccine." in notes
+    assert f"Your Thinker settings will be carried over into Thinker Mod {TS}. You do not need to change them." in notes
+    assert f"We STRONGLY recommend installing Thinker Mod {TS} while playing with Thinker + Longevity Vaccine." in notes
     assert "This installer can do this downgrade for you. Your Thinker Mod 5.8 files will be backed up" in text
     assert "new version" not in text and "updat" not in text.lower()     # the notes never say "update"
     assert options[0].startswith("Also downgrade") and "updat" not in options[0].lower()
@@ -838,18 +844,18 @@ def test_the_block_colours(tmp_path, monkeypatch):
     g = _game(tmp_path)                                   # Thinker Mod 5.4
     _s, dll = st.classify(g, "0" * 64)
     _t, notes, options = tf.q1_texts(dll, "1.2.0", _pin(), tf.compiled_meta(), fresh=False, fatal=False)
-    assert notes[0] == f"This game folder has Thinker Mod {R}5.4{X}. Longevity Vaccine 1.2.0 needs Thinker Mod {G}5.5{X}."
+    assert notes[0] == f"This game folder has Thinker Mod {R}5.4{X}. Longevity Vaccine 1.2.0 needs Thinker Mod {G}{TS}{X}."
     assert notes[2] == (f"This installer can update Thinker Mod for you. Your Thinker Mod {R}5.4{X} files will be "
                         "backed up to a new folder in LongevityMods\\backups.")
     assert notes[4] == "Your Thinker settings will be carried over into the new version of Thinker. You do not need to change them."
-    assert notes[6] == f"{Y}We STRONGLY recommend installing Thinker Mod 5.5 while playing with Thinker + Longevity Vaccine.{X}"
+    assert notes[6] == f"{Y}We STRONGLY recommend installing Thinker Mod {TS} while playing with Thinker + Longevity Vaccine.{X}"
     assert notes[8] == (f"Thinker Mod is a project by {B}Induktio{X} and is not affiliated with Longevity Vaccine. "
                         f"Learn more here: {B}https://github.com/induktio/thinker{X}")
     # the URL is one unbroken token inside its colour run (a console's link detection), nothing after the reset
     assert re.search(rf" {re.escape(B)}https://\S+{re.escape(X)}$", notes[8])
     assert notes[8].split(B)[-1] == f"https://github.com/induktio/thinker{X}"
     assert len(notes) == 9                                # Q1 ends at the project line (user 2026-11-15)
-    assert options == [f"Also update {B}Thinker Mod{X} to {G}5.5{X}", "Only update Longevity Vaccine"]
+    assert options == [f"Also update {B}Thinker Mod{X} to {G}{TS}{X}", "Only update Longevity Vaccine"]
     for n in notes:                                       # no blue "Thinker Mod", no whole coloured build
         assert f"{B}Thinker Mod" not in n and f"{R}Thinker Mod" not in n and f"{G}Thinker Mod" not in n
 
@@ -860,29 +866,29 @@ def test_the_block_colours_downgrade_and_other(tmp_path, monkeypatch):
     _s, dll = st.classify(g, "0" * 64)
     _t, notes, options = tf.q1_texts(dll, "1.2.0", _pin(), tf.compiled_meta(), fresh=False, fatal=False)
     assert notes[2] == (f"This is a downgrade! It replaces your newer Thinker Mod {R}5.8{X} with the older "
-                        f"Thinker Mod {G}5.5{X}, the version Longevity Vaccine 1.2.0 supports.")
-    assert f"Your Thinker settings will be carried over into Thinker Mod {G}5.5{X}." in notes[5]
-    assert options[0] == f"Also downgrade {B}Thinker Mod{X} from {R}5.8{X} to {G}5.5{X}"
+                        f"Thinker Mod {G}{TS}{X}, the version Longevity Vaccine 1.2.0 supports.")
+    assert f"Your Thinker settings will be carried over into Thinker Mod {G}{TS}{X}." in notes[5]
+    assert options[0] == f"Also downgrade {B}Thinker Mod{X} from {R}5.8{X} to {G}{TS}{X}"
     # a build without a number: red as a whole, in the notes and on the prompt line
     (g / "thinker.dll").write_bytes(_dll(b"Thinker Mod develop build"))
     _s, dll = st.classify(g, "0" * 64)
     _t, notes, options = tf.q1_texts(dll, "1.2.0", _pin(), tf.compiled_meta(), fresh=False, fatal=False)
     assert notes[0] == (f"This game folder has {R}a development build of Thinker Mod{X}. Longevity Vaccine 1.2.0 "
-                        f"needs Thinker Mod {G}5.5{X}.")
+                        f"needs Thinker Mod {G}{TS}{X}.")
     assert notes[2] == (f"This installer can change Thinker Mod for you. It replaces {R}a development build of Thinker "
-                        f"Mod{X} with Thinker Mod {G}5.5{X}, the version Longevity Vaccine 1.2.0 supports. Your "
+                        f"Mod{X} with Thinker Mod {G}{TS}{X}, the version Longevity Vaccine 1.2.0 supports. Your "
                         f"{R}development build of Thinker Mod{X} will be backed up to a new folder in "
                         "LongevityMods\\backups.")
-    assert options[0] == f"Also replace your {R}development build of Thinker Mod{X} with {B}Thinker Mod{X} {G}5.5{X}"
+    assert options[0] == f"Also replace your {R}development build of Thinker Mod{X} with {B}Thinker Mod{X} {G}{TS}{X}"
     # the same number as the supported build: the number does not name it, so the phrase is red as a whole
-    (g / "thinker.dll").write_bytes(_dll(b"Thinker Mod v5.5"))
+    (g / "thinker.dll").write_bytes(_dll(f"Thinker Mod v{TS}".encode()))
     _s, dll = st.classify(g, "0" * 64)
     _t, notes, options = tf.q1_texts(dll, "1.2.0", _pin(), tf.compiled_meta(), fresh=False, fatal=False)
-    assert notes[0].startswith(f"This game folder has {R}a different build of Thinker Mod 5.5{X}.")
-    assert options[0] == f"Also replace your {R}different build of Thinker Mod 5.5{X} with {B}Thinker Mod{X} {G}5.5{X}"
+    assert notes[0].startswith(f"This game folder has {R}a different build of Thinker Mod {TS}{X}.")
+    assert options[0] == f"Also replace your {R}different build of Thinker Mod {TS}{X} with {B}Thinker Mod{X} {G}{TS}{X}"
     # a numbered build on a prompt line (a development pin makes even a plain version OTHER): blue words, red number
-    assert tf._have(st.parse_version("5.4"), "5.5") == f"your {B}Thinker Mod{X} {R}5.4{X}"
-    assert tf._tm("5.5") == f"{B}Thinker Mod{X} {G}5.5{X}"
+    assert tf._have(st.parse_version("5.4"), TS) == f"your {B}Thinker Mod{X} {R}5.4{X}"
+    assert tf._tm(TS) == f"{B}Thinker Mod{X} {G}{TS}{X}"
 
 
 def test_the_block_colours_journey_r_and_the_blue_title(tmp_path, monkeypatch):
@@ -892,10 +898,10 @@ def test_the_block_colours_journey_r_and_the_blue_title(tmp_path, monkeypatch):
     with pytest.raises(ix.InstallerError):
         w.run()
     prompt, notes = w.asked[0]
-    assert notes[0] == f"Longevity Vaccine 1.0.0 works with Thinker Mod {G}5.5{X}. This game folder has Thinker Mod {R}5.4{X}."
-    assert notes[2].startswith(f"This installer can update Thinker Mod from {R}5.4{X} to {G}5.5{X}. Your Thinker Mod "
+    assert notes[0] == f"Longevity Vaccine 1.0.0 works with Thinker Mod {G}{TS}{X}. This game folder has Thinker Mod {R}5.4{X}."
+    assert notes[2].startswith(f"This installer can update Thinker Mod from {R}5.4{X} to {G}{TS}{X}. Your Thinker Mod "
                                f"{R}5.4{X} files will be backed up")
-    assert prompt == [f"Update {B}Thinker Mod{X} to {G}5.5{X}", f"Keep {B}Thinker Mod{X} {R}5.4{X}"]
+    assert prompt == [f"Update {B}Thinker Mod{X} to {G}{TS}{X}", f"Keep {B}Thinker Mod{X} {R}5.4{X}"]
     assert w.title_kinds[0] == ("Thinker Mod", "keys")
 
 
@@ -964,12 +970,12 @@ def test_fetch_zip_refuses_a_url_other_than_the_pins(tmp_path):
 # ---------------------------------------------------------------- CL: the changelog offer (user 2026-11-15)
 
 def _cl_game(tmp_path, monkeypatch, copy=True):
-    g = _game(tmp_path, b"Thinker Mod v5.5")
+    g = _game(tmp_path, f"Thinker Mod v{TS}".encode())
     (g / "LongevityMods").mkdir(exist_ok=True)
     (g / tf.RECORD_FILE).write_text(json.dumps({"from": "Thinker Mod 5.4", "to": td.PIN_VERSION, "at": 2000000000,
                                                 "changelog_offered": False}), encoding="utf-8")
     if copy:
-        (g / "LongevityMods" / "thinker-changelog-5.5.txt").write_text("changes", encoding="utf-8")
+        (g / "LongevityMods" / f"thinker-changelog-{TS}.txt").write_text("changes", encoding="utf-8")
     return g
 
 
@@ -980,12 +986,12 @@ def test_the_changelog_offer_is_the_question_alone(tmp_path, monkeypatch, capsys
     g = _cl_game(tmp_path, monkeypatch)
     monkeypatch.setattr(ix, "can_ask", lambda: True)
     _keys(monkeypatch, "down", "enter")
-    ix.say("Thinker Mod updated from 5.4 to 5.5.")
+    ix.say(f"Thinker Mod updated from 5.4 to {TS}.")
     tf.offer_changelog(g, 1999999999)
     out = capsys.readouterr().out
     assert "CHANGELOG" not in out and "comes with a list" not in out and ix.RULE not in out
-    assert out.startswith("Thinker Mod updated from 5.4 to 5.5.\n\n Up/Down: move   Enter: choose\n"
-                          " -> Open the Thinker Mod 5.5 changelog\n    Don't open it\n")
+    assert out.startswith(f"Thinker Mod updated from 5.4 to {TS}.\n\n Up/Down: move   Enter: choose\n"
+                          f" -> Open the Thinker Mod {TS} changelog\n    Don't open it\n")
     assert out.endswith("\n\n")
     assert json.loads((g / tf.RECORD_FILE).read_text(encoding="utf-8"))["changelog_offered"] is True
     monkeypatch.setattr(inst, "_read_key", lambda: pytest.fail("offered twice"))
@@ -1006,7 +1012,7 @@ def test_the_changelog_falls_back_to_a_line_when_it_cannot_ask_or_has_no_copy(tm
     g = _cl_game(tmp_path, monkeypatch)
     monkeypatch.setattr(ix, "can_ask", lambda: False)
     tf.offer_changelog(g, 1999999999)
-    assert capsys.readouterr().out.strip() == ("What's new in Thinker Mod 5.5: LongevityMods\\thinker-changelog-5.5.txt "
+    assert capsys.readouterr().out.strip() == (f"What's new in Thinker Mod {TS}: LongevityMods\\thinker-changelog-{TS}.txt "
                                                f"in your game folder, or online: {tf.CHANGELOG_URL}")
     (tmp_path / "b").mkdir()
     g2 = _cl_game(tmp_path / "b", monkeypatch, copy=False)
@@ -1024,7 +1030,7 @@ def test_a_yes_opens_the_changelog_with_one_plain_line(tmp_path, monkeypatch, ca
     monkeypatch.setattr(tf.subprocess, "Popen", lambda argv, **k: started.append(argv))
     tf.offer_changelog(g, 1999999999)
     out = capsys.readouterr().out
-    assert started and started[0][-1].endswith("thinker-changelog-5.5.txt")
-    assert "Opening the Thinker Mod 5.5 changelog in Notepad. If it does not appear, it is in your game folder at " \
+    assert started and started[0][-1].endswith(f"thinker-changelog-{TS}.txt")
+    assert f"Opening the Thinker Mod {TS} changelog in Notepad. If it does not appear, it is in your game folder at " \
            "LongevityMods" in out
     assert "newest changes" not in out

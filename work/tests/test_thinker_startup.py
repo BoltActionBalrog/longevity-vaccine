@@ -8,7 +8,7 @@ The rules these pin (work/briefs/thinker-runtime-error-design.md, user rulings 2
   checked before anything is closed (the game then starts, with a box that says so);
 - "Don't ask me again" is our own version in [UIMod] ThinkerMismatchDontAsk, read back after the write; Reset Skipped
   Updates deletes it, Restore Defaults never touches it, an unfinished Thinker change overrides it;
-- off the pinned build nothing of ours chains into or undoes Thinker's code.
+- off the pinned build nothing of ours undoes Thinker's code; the two base-screen chains run on any build (2026-11-21).
 
 Source-level tests plus one self-test batch (the command line) and two real cmd.exe round trips, the second through
 the real run-install.bat: no game, no window.
@@ -236,12 +236,17 @@ def test_a_failed_dialog_and_a_failed_installer_each_get_their_box():
 
 # ---------------------------------------------------------------- reduced mode: the compat pass
 
-def test_off_the_pinned_build_no_chain_and_no_undo_is_installed():
+def test_off_the_pinned_build_no_undo_is_installed_and_the_chains_still_are():
+    """Owner 2026-11-21 (design A D3 option b, row 7): the two base-screen chains hold no address inside thinker.dll
+    and run beside any Thinker build (test_thinker_chain.py); the SUPPORT-tab undos stay pinned."""
     install = _fn(COMPAT, "void InstallThinkerCompat()")
     assert "const bool onPin = ThinkerOnPin();" in install
     chains = install[install.index("int chained = 0"):install.index("int undone = 0")]
     undos = install[install.index("int undone = 0"):]
-    assert chains.index("if (onPin) {") < chains.index("InstallChain(kChains[i])")
+    assert chains.index("if (present) {") < chains.index("InstallChain(i, fontToThinker)") and "if (onPin)" not in chains
+    # the pin picks the font form only, and only when thinkertext will place Thinker's lines (review 2026-11-24)
+    assert "const bool placed = onPin && ThinkerTextWillPlace();" in chains
+    assert "const bool fontToThinker = placed || ThinkerPlacesBaseText();" in chains
     assert undos.index("if (onPin) {") < undos.index("UndoThinkerCall(u)")
     assert "g_thinker" not in COMPAT
 
@@ -261,17 +266,30 @@ def test_the_punishment_sphere_view_installs_nothing_on_another_thinker():
     assert "return;" in body[gate:gate + 260]
 
 
-@pytest.mark.parametrize("name, signature, first_touch", [
-    ("thinkertext.cpp", "void InstallThinkerText()", "nt->FileHeader.TimeDateStamp"),
-    ("thinkeraivis.cpp", "void InstallThinkerAiVis()", "g_base = reinterpret_cast<BYTE*>(lo);"),
-    ("leaderfree.cpp", "void InstallFreedMessageThinker()", "BYTE* const base = reinterpret_cast<BYTE*>(lo);"),
-])
-def test_each_thinker_detour_module_stands_down_before_it_reads_thinker(name, signature, first_touch):
+@pytest.mark.parametrize("name, signature, gate_text, first_touch", [
+    # thinkertext: every check is one read-only predicate (CheckText), which InstallThinkerText and the font chain's
+    # ThinkerTextWillPlace both call first (test_thinkertext_installs_only_through_its_checks)
+    ("thinkertext.cpp", "TextGate CheckText(BYTE** base, const char** bad, uint32_t* stamp, uint32_t* size)",
+     "if (!ThinkerOnPin()) return TextGate::OffPin;", "nt->FileHeader.TimeDateStamp"),
+    ("thinkeraivis.cpp", "void InstallThinkerAiVis()", "if (!ThinkerOnPin()) {", "g_base = reinterpret_cast<BYTE*>(lo);"),
+])   # leaderfree.cpp has no Thinker half any more (owner 2026-11-24): test_leaderfree.py pins that it never reads thinker.dll
+def test_each_thinker_detour_module_stands_down_before_it_reads_thinker(name, signature, gate_text, first_touch):
     body = _fn(_code(_read(name)), signature)
-    gate = body.index("if (!ThinkerOnPin()) {")
+    gate = body.index(gate_text)
     assert gate < body.index(first_touch), "the gate comes before the module looks inside thinker.dll"
-    assert "return;" in body[gate:gate + 420]
+    assert "return" in body[gate:gate + 420]
     assert '#include "thinkerversion.h"' in _read(name)
+
+
+def test_thinkertext_installs_only_through_its_checks():
+    src = _code(_read("thinkertext.cpp"))
+    install = _fn(src, "void InstallThinkerText()")
+    first = install.index("switch (CheckText(&g_base, &bad, &stamp, &size))")
+    assert first < install.index("WriteData(") and "case TextGate::Ok:" in install
+    will = _fn(src, "bool ThinkerTextWillPlace()")
+    assert "g_willPlace = CheckText(&base, &bad, &stamp, &size) == TextGate::Ok ? 1 : 0;" in will
+    assert will.index("if (g_textInstallRan) return g_textInstalled;") < will.index("CheckText("), "after the install: what it did"
+    assert install.index("g_textInstallRan = true;") < first
 
 
 def test_hudmovesfix_wraps_thinkers_action_only_on_the_pinned_build():
@@ -317,7 +335,10 @@ def test_preferences_dim_the_rows_that_cannot_be_in_force():
     # all four rows: the filter, its two nested rows, the air drops
     un = prefs[prefs.index("const bool unavailable ="):]
     un = un[:un.index(";")]
-    assert "(aiRow || cargoRow || markRow) ? CloakGroupUnavailable() : airdropRow ? AirdropUnavailable() : false" in un
+    assert ("cargoRow ? CargoUnavailable() : (aiRow || markRow) ? CloakGroupUnavailable()" in un
+            and "airdropRow ? AirdropUnavailable() : false" in un)
+    # the cargo row under ANY Thinker (owner 2026-11-24: its rule lives in spot_all, which Thinker 5.6 replaces)
+    assert "bool CargoUnavailable() { return CloakGroupUnavailable() || ThinkerPresent(); }" in prefs
     dim = prefs[prefs.index("const bool dim = rcRow ?"):]
     dim = dim[:dim.index(";")]
     assert ": unavailable ? true" in dim
@@ -328,9 +349,14 @@ def test_preferences_dim_the_rows_that_cannot_be_in_force():
     # a dimmed row ignores clicks, like every other dimmed row: a click must not change a game it cannot affect
     ai_click = prefs[prefs.index("if (id == kAiChkId) {"):]
     assert ai_click.index("if (AiVisForcedOff()) return;") < ai_click.index("AiVisSetLocal(on);")
-    for row in ("kCargoChkId", "kMarkChkId"):
-        seg = prefs[prefs.index(f"if (id == {row}) {{"):]
-        assert "if (!AiVisGetLocal() || AiVisForcedOff()) return;" in seg[:260], row
+    seg = prefs[prefs.index("if (id == kMarkChkId) {"):]
+    assert "if (!AiVisGetLocal() || AiVisForcedOff()) return;" in seg[:260]
+    seg = prefs[prefs.index("if (id == kCargoChkId) {"):]
+    assert "if (!AiVisGetLocal() || AiVisForcedOff() || CargoUnavailable()) return;" in seg[:260]
+    # never saved, never reset, never dragged along by its parent while unavailable: the stored choice is kept
+    assert "if (!CargoUnavailable()) AiVisSaveCargoOne();" in prefs
+    assert "if (!CargoUnavailable()) AiVisSetCargoOne(on);" in prefs
+    assert "if (!CargoUnavailable()) AiVisSetCargoOne(kCargoOneDefault);" in prefs
     drop = prefs[prefs.index("if (id == kAirdropChkId) {"):]
     assert drop.index("if (!AiVisAirdropInstalled()) return;") < drop.index("AiVisSetAirdrop(")
 
@@ -370,12 +396,14 @@ def test_unavailable_rows_say_why_on_hover_only_under_a_mismatched_thinker():
     prefs = _code(raw)
     assert "bool ThinkerMismatched() { return ThinkerPresent() && !ThinkerOnPin(); }" in prefs
     assert "BYTE* const tipRows[4] = { g_w.aicheck, g_w.cargocheck, g_w.markcheck, g_w.airdropcheck };" in prefs
-    tip = prefs[prefs.index("if (ThinkerMismatched()) {"):]
+    assert 'const char kThinkerTip[] = "Unavailable under Thinker";' in raw, "the owner's words, exactly (2026-11-24)"
+    assert "const char* CargoTip() { return CloakGroupUnavailable() ? kMismatchTip : kThinkerTip; }" in prefs
+    tip = prefs[prefs.index("const bool cargo = tipRows[i] == g_w.cargocheck;"):]
     tip = tip[:tip.index("\n        }\n")]
-    assert "i < 3 ? CloakGroupUnavailable() : AirdropUnavailable()" in tip
-    assert "At(kVA_SetBtnBubble))(tipRows[i], nullptr, kMismatchTip)" in tip
+    assert "cargo ? CargoUnavailable() : i < 3 ? CloakGroupUnavailable() : AirdropUnavailable()" in tip
+    assert "cargo ? CargoTip() : kMismatchTip" in tip
     # after the rows' BaseButton_init (which frees and clears each row's bubble text), so every build writes it again
-    assert prefs.index("row(g_w.airdropcheck, kAirdropChkId") < prefs.index("if (ThinkerMismatched()) {")
+    assert prefs.index("row(g_w.airdropcheck, kAirdropChkId") < prefs.index("const bool cargo = tipRows[i] == g_w.cargocheck;")
     # shown AT ONCE (user 2026-11-14: "Remove the delay in the tooltip ... when showing the mismatched Thinker
     # tooltip"): the rows' private vtable wraps FlatButton_on_mouse_move, and the wrapper calls the hover timer's own
     # target (BaseButton_show_bubble(0): stops that timer, shows the bubble) only for these rows
@@ -387,7 +415,7 @@ def test_unavailable_rows_say_why_on_hover_only_under_a_mismatched_thinker():
         < move.index("At(kVA_BtnShowBubble))(self, nullptr, 0)"), "the engine's move first; other rows keep the delay"
     assert "kBtnHoverOfs) != 1" in move and "kBtnBubbleTextOfs)" in move and "Rd<void*>(kVA_BubbleOwner) == self) return;" in move
     rowfn = _fn(prefs, "bool IsMismatchTipRow(const void* w)")
-    assert "AirdropUnavailable()" in rowfn and "CloakGroupUnavailable()" in rowfn
+    assert "AirdropUnavailable()" in rowfn and "CloakGroupUnavailable()" in rowfn and "CargoUnavailable()" in rowfn
     # no late or stray tooltip: dropped whenever page 1 (where the four rows sit) is hidden -- a tab change or a flip
     # to page 2 -- and, by the per-message backstop, when the window closes
     page1 = _fn(prefs, "template <typename F> void ForPage1(F f)")

@@ -6,13 +6,19 @@
 // calls desktop_close 0x58EFF0, then top_menu -- never touches it, and soundx.dll plays on its own
 // threads, so the faction's music runs on under the main menu (and under "opening menu.wav", which
 // top_menu starts on top of it).
-// Fix: desktop_close's first call (`call DesignWin_reset` at 0x58EFF5) is redirected to a stub that
-// destroys the music object the way load_music and the preference toggle do (vtbl+8 with 1, then
-// g_music = 0), and tail-jumps to DesignWin_reset with ecx intact. Every reader of g_music null-checks
-// it; the next desktop_init -> load_music makes a new one. desktop_close has one caller in the exe and
-// Thinker's control_game replacement calls the same function, so the entry covers both.
+// Fix: the ENTRY of mapwin_system_shutdown 0x4710E0 is detoured to a stub that destroys the music object the
+// way load_music and the preference toggle do (vtbl+8 with 1, then g_music = 0) and runs the function on.
+// Every reader of g_music null-checks it; the next desktop_init -> load_music makes a new one.
+// Why that function and not desktop_close itself: Thinker 5.6 replaces desktop_close with its own (its write_jump
+// at 0x58EFF0) and its own control_game calls that replacement DIRECTLY (game.cpp control_game), so nothing at
+// 0x58EFF0 runs on the quit-to-menu path. mapwin_system_shutdown is still the engine's and is reached by every
+// desktop teardown: the engine's desktop_close (0x58F004), the two inline teardowns before a reload (0x58DF99,
+// 0x58F46F; the desktop_init that follows each rebuilds the music in load_music, as it always did), and Thinker's
+// desktop_close through its pointer (game.cpp desktop_close). It has no other caller.
 
 #include "musicfix.h"
+
+#include "aivis.h"   // AiVisStatsGameEnd: the teardown closes the cloak filter's turn counts too
 
 #include <windows.h>
 #include <cstdint>
@@ -22,12 +28,12 @@ void UimodLog(const char* msg);
 
 namespace {
 
-constexpr uintptr_t kVA_ResetCall     = 0x58EFF5;   // desktop_close: call DesignWin_reset
-constexpr uintptr_t kVA_DesignReset   = 0x43C1A0;   // DesignWin_reset (fastcall, ecx = DesignWin)
-constexpr uintptr_t kVA_Music         = 0x74DAA0;   // g_music
-const BYTE kExpectCall[5] = { 0xE8, 0xA6, 0xD1, 0xEA, 0xFF };
+constexpr uintptr_t kVA_MapwinShutdown = 0x4710E0;   // mapwin_system_shutdown, cdecl, no args
+constexpr uintptr_t kVA_Music          = 0x74DAA0;   // g_music
+// push esi ; push edi ; mov edi, 0x7D3C3C -- whole instructions, position-independent (an absolute immediate)
+const BYTE kExpectHead[7] = { 0x56, 0x57, 0xBF, 0x3C, 0x3C, 0x7D, 0x00 };
 
-BYTE* g_design_reset = nullptr;
+BYTE* g_shutdown_rest = nullptr;   // trampoline: the 7 displaced bytes + jmp 0x4710E7
 
 BYTE* At(uintptr_t va)
 {
@@ -45,13 +51,14 @@ void __cdecl StopGameMusic()
     *slot = nullptr;
 }
 
-__declspec(naked) void StubDesktopClose()
+__declspec(naked) void StubMapwinShutdown()
 {
     __asm {
-        push ecx                            // DesignWin_reset's this
+        pushad                              // no argument, but keep every register as the caller left it
         call StopGameMusic
-        pop  ecx
-        jmp  dword ptr [g_design_reset]     // the displaced call's target; returns to desktop_close
+        call AiVisStatsGameEnd              // the cloak filter's counts for the turn in progress (aivis.cpp)
+        popad
+        jmp  dword ptr [g_shutdown_rest]    // the displaced head, then the rest of the function
     }
 }
 
@@ -59,21 +66,33 @@ __declspec(naked) void StubDesktopClose()
 
 void InstallMusicFix()
 {
-    BYTE* site = At(kVA_ResetCall);
-    if (memcmp(site, kExpectCall, sizeof kExpectCall) != 0) {
-        UimodLog("[uimod] musicfix: unexpected bytes in desktop_close -> main-menu music fix NOT installed\n");
+    BYTE* fn = At(kVA_MapwinShutdown);
+    if (memcmp(fn, kExpectHead, sizeof kExpectHead) != 0) {
+        UimodLog("[uimod] musicfix: unexpected bytes at mapwin_system_shutdown -> main-menu music fix NOT installed\n");
         return;
     }
-    g_design_reset = At(kVA_DesignReset);
-    const int32_t rel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&StubDesktopClose) -
-                                             (reinterpret_cast<uintptr_t>(site) + 5));
+    BYTE* tramp = static_cast<BYTE*>(VirtualAlloc(nullptr, 16, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+    if (!tramp) {
+        UimodLog("[uimod] musicfix: trampoline alloc failed -> main-menu music fix NOT installed\n");
+        return;
+    }
+    memcpy(tramp, kExpectHead, sizeof kExpectHead);
+    tramp[7] = 0xE9;
+    const int32_t back = static_cast<int32_t>((fn + 7) - (tramp + 12));
+    memcpy(tramp + 8, &back, 4);
+    FlushInstructionCache(GetCurrentProcess(), tramp, 12);
+    g_shutdown_rest = tramp;
+
+    BYTE patch[7] = { 0xE9, 0, 0, 0, 0, 0x90, 0x90 };
+    const int32_t fwd = static_cast<int32_t>(reinterpret_cast<BYTE*>(&StubMapwinShutdown) - (fn + 5));
+    memcpy(patch + 1, &fwd, 4);
     DWORD old;
-    if (!VirtualProtect(site, sizeof kExpectCall, PAGE_EXECUTE_READWRITE, &old)) {
+    if (!VirtualProtect(fn, sizeof patch, PAGE_EXECUTE_READWRITE, &old)) {
         UimodLog("[uimod] musicfix: VirtualProtect failed -> main-menu music fix NOT installed\n");
         return;
     }
-    memcpy(site + 1, &rel, 4);
-    VirtualProtect(site, sizeof kExpectCall, old, &old);
-    FlushInstructionCache(GetCurrentProcess(), site, sizeof kExpectCall);
+    memcpy(fn, patch, sizeof patch);
+    VirtualProtect(fn, sizeof patch, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), fn, sizeof patch);
     UimodLog("[uimod] musicfix: the in-game music stops when a game ends\n");
 }

@@ -1,6 +1,6 @@
 // thinkertext.cpp -- Thinker's own UI text, placed at our scale.
 //
-// Thinker (induktio/thinker 5.5) adds lines of its own to the base screen (basewin.cpp): the satellite bonus lines
+// Thinker (induktio/thinker 5.6) adds lines of its own to the base screen (basewin.cpp): the satellite bonus lines
 // "N +1 / M +1 / E +1" and the stockpile-energy line in BaseWin_draw_farm_set_font, and the "Pop: T/W/D/S", pop-boom and
 // nerve-staple lines in BaseWin_draw_energy_set_text_color. It writes them straight into the base canvas through the
 // engine's Buffer_write_l_3 / Buffer_write_right_l_5 at VANILLA coordinates (x1 + 5, y2 - 36 - 28 ...; 690, 423 - 42
@@ -14,12 +14,15 @@
 // the seven base-screen call sites get x,y re-anchored by LAW popup_scale_floor (work\scripts\scaling_laws.py:
 // floor(v * g / 16), the base window's own floor idiom), every other caller passes straight through -- the eco-damage
 // line (BaseWin_draw_misc_eco_damage) already arrives with the engine's scaled x,y via our chain, and the "Thinker Mod
-// v5.5 / date" label window_scale_load_pcx paints onto the main-menu-time backgrounds is screen-anchored (20, H-32).
+// v5.6 / date" label window_scale_load_pcx paints onto the main-menu-time backgrounds is screen-anchored (20, H-32).
 // User decision 2026-10-30: scale all of Thinker's UI text; the version label is handled per kVersionLabel below.
 // g <= 16 (1024x768 and below): nothing changes. Proportionate: every anchor = vanilla x g/16, same factor as the
 // canvas; the 14-px native line step between the satellite lines becomes 14 * g/16, matching the scaled font.
 //
-// PINNED to thinker.dll 5.5 (TimeDateStamp + SizeOfImage from version.h); each pointer must hold the engine's
+// RE-PIN NOTE: a Thinker build that places its own base-screen lines (the base-text PR; thinkerchain_core.h
+// PlacesBaseText) must NOT get these 'S' / 'N' re-anchors, or every line is scaled twice.
+// PINNED to the official thinker.dll 5.6 (TimeDateStamp + SizeOfImage from version.h; every offset below re-measured on
+// it 2026-11-24, all in functions byte-identical to 5.5's, only moved); each pointer must hold the engine's
 // writer and each listed site must be `call dword ptr [that pointer]` before anything is written.
 // work\tests\test_thinker_text_sites.py checks this table against the DLL, completeness included (every call through
 // either pointer is classified here).
@@ -34,6 +37,7 @@
 #include <cstring>
 
 #include "pssphere.h"        // PsSphereWouldBePop(): the numbers for the "Pop:" line on a sphere / stapled base
+#include "thinker_pin.h"     // GENERATED: the pinned build's cells, label array and text sites (thinker_pin::text)
 #include "thinkercompat.h"   // ThinkerLoaded() / ThinkerRange()
 #include "thinkerversion.h"  // ThinkerOnPin(): the startup check's one decision
 #include "version.h"        // UIMOD_THINKER_SUPPORTED_*: the Thinker build this half is measured on
@@ -42,9 +46,12 @@ void UimodLog(const char* msg);   // init.cpp
 
 namespace {
 
+// Every thinker.dll offset here is a thinker_pin::text name (thinker_pin.h, the re-pin resolver's table for the build
+// version.h pins); this file holds none of its own (work\tests\test_thinker_pin_header.py).
+using namespace thinker_pin::text;
 constexpr uint32_t kStamp = UIMOD_THINKER_SUPPORTED_STAMP, kSizeOfImage = UIMOD_THINKER_SUPPORTED_IMAGE_SIZE;   // version.h: the one pin
-constexpr uint32_t kPtrWriteL3 = 0xE456C;        // .data: FBuffer_write_l_3 Buffer_write_l_3 = 0x5DCEA0
-constexpr uint32_t kPtrWriteRightL5 = 0xE4550;   // .data: FBuffer_write_right_l_5 Buffer_write_right_l_5 = 0x5DD3B0
+// kPtrWriteL3 / kPtrWriteRightL5: Thinker's .data `FBuffer_write_l_3 Buffer_write_l_3 = 0x5DCEA0` and
+// `FBuffer_write_right_l_5 Buffer_write_right_l_5 = 0x5DD3B0` (engine.cpp)
 constexpr uintptr_t kVA_WriteL3 = 0x005DCEA0;    // thiscall RET 0x10: (this, str, x, y, len), left-anchored
 constexpr uintptr_t kVA_WriteRightL5 = 0x005DD3B0;   // thiscall RET 0x10: (this, str, x, y, len), right-anchored at x
 constexpr uintptr_t kVA_PopupScaleNum = 0x00668740;  // g_popup_scale_num (patcher cell; 0 or 16 = native)
@@ -54,7 +61,7 @@ constexpr uintptr_t kVA_PopupScaleNum = 0x00668740;  // g_popup_scale_num (patch
 constexpr uintptr_t kVA_BaseWinCanvas = 0x006A7A6C;  // Buffer; width at +0x80 (= 0x6A7AEC)
 constexpr int kBaseCanvasNativeW = 758;
 
-// Thinker's "Thinker Mod v5.5 / <date>" label on the credits / interlude backgrounds (drawn only while the game is
+// Thinker's "Thinker Mod v5.6 / <date>" label on the credits / interlude backgrounds (drawn only while the game is
 // halted, i.e. from the main menu) at (20, H - 32) in MapWin's label font, which our Base Font Size slider re-inits:
 // at a large slider value the face overran the native 32-px bottom margin. User decision 2026-10-30: KEEP it, on a
 // SCALED margin -- x = floor(20 * g/16), y = H - floor(32 * g/16) (the proportionate rule on Thinker's two literals).
@@ -67,19 +74,8 @@ constexpr int kLabelX = 20, kLabelBottomMargin = 32;   // Thinker's literals (gu
 // are replaced with the would-be talents / workers / drones / specialists -- user decision 2026-10-30. Thinker's
 // painter itself keeps reading the live record, so its riot / golden-age colour and its pop-boom and staple lines
 // stay what the engine will actually do); 'P' = pass through (already scaled, or screen-anchored); 'L' = the version
-// label (see kVersionLabel).
-struct TextSite { uint32_t site; uint32_t ptr; char mode; const char* what; };
-const TextSite kSites[] = {
-    { 0x1466C, kPtrWriteL3,      'P', "BaseWin_draw_misc_eco_damage: the engine's x,y, scaled by our chain already" },
-    { 0x1499B, kPtrWriteL3,      'S', "satellite nutrient line (x1 + 5, y2 - 64)" },
-    { 0x14A1C, kPtrWriteL3,      'S', "satellite mineral line (x1 + 5, y2 - 50)" },
-    { 0x14A9D, kPtrWriteL3,      'S', "satellite energy line (x1 + 5, y2 - 36)" },
-    { 0x3E59A, kPtrWriteL3,      'L', "window_scale_load_pcx: the version label at (20, H - 32) on the menu-time backgrounds" },
-    { 0x14908, kPtrWriteRightL5, 'S', "stockpile energy line (x2 - 5, y2 - 36)" },
-    { 0x14C9E, kPtrWriteRightL5, 'N', "Pop: T/W/D/S (690, 381): renumbered with the would-be totals" },
-    { 0x14D45, kPtrWriteRightL5, 'S', "pop boom (690, 402)" },
-    { 0x14DF2, kPtrWriteRightL5, 'S', "nerve staple turns (690, 423)" },
-};
+// label (see kVersionLabel). The rows (kSites: site, cell, mode, what) are thinker_pin.h's: the resolver places each
+// by its label and its y constant, and writes them by cell, then by site.
 
 // Thinker formats the line with label_pop_size (gui.cpp; thinker.ini may override it; parse_format_args admits at
 // most four conversions, each a bare %d / %i / %u, plus %% -- strings.cpp count_format_args). The live format is read
@@ -87,8 +83,8 @@ const TextSite kSites[] = {
 // consumes the live number and emits the would-be value in T / W / D / S order. Any mismatch (a label the walk does
 // not reproduce, a sphere-free base, no fresh totals) leaves the string untouched. Audit 2026-10-30: counting digit
 // runs instead would mis-slot a label with a literal digit ("P2: ...") and eat hyphen separators.
-constexpr uint32_t kLabelPopSize = 0xE6780;      // .data: char label_pop_size[StrBufLen = 256]
-constexpr uint32_t kLabelPopSizeRef = 0x14C55;   // the painter's `mov dword ptr [esp+8], label_pop_size` before its snprintf
+// kLabelPopSize: .data `char label_pop_size[StrBufLen = 256]`; kLabelPopSizeRef: the painter's
+// `mov dword ptr [esp+8], label_pop_size` before its snprintf
 constexpr size_t kStrBufLen = 256;
 bool g_popFmtOk = false;
 const char* RenumberPop(const char* in, char* out, size_t n);   // below, after the state it reads
@@ -204,46 +200,86 @@ bool WriteData(BYTE* p, const void* bytes, size_t n)
     return true;
 }
 
-bool IsCallThrough(const BYTE* site, uint32_t ptrOff)   // FF 15 <absolute address of the pointer variable>
+// FF 15 <absolute address of the pointer variable>. `base` = thinker.dll's load address, passed in: CheckText runs
+// before g_base is set when the font chain asks first (ThinkerTextWillPlace), so nothing here may read g_base.
+bool IsCallThrough(const BYTE* base, const BYTE* site, uint32_t ptrOff)
 {
     if (site[0] != 0xFF || site[1] != 0x15) return false;
     uint32_t abs; memcpy(&abs, site + 2, 4);
-    return abs == static_cast<uint32_t>(reinterpret_cast<uintptr_t>(g_base + ptrOff));
+    return abs == static_cast<uint32_t>(reinterpret_cast<uintptr_t>(base + ptrOff));
 }
 
 } // namespace
 
-void InstallThinkerText()
+// Every check InstallThinkerText makes before it writes, and nothing else: read-only, so the base-screen font chain
+// (thinkercompat.cpp, which runs FIRST) can ask whether Thinker's lines will be re-anchored before it sends the scaled
+// font to Thinker's own set_font -- the two must agree, or Thinker's lines get the scaled font at native anchors.
+// Returns the reason it fails (nullptr = it will install); `base` = thinker.dll's load address when it gets that far.
+namespace {
+
+enum class TextGate { NoThinker, OffPin, OtherBuild, BadBytes, Ok };
+TextGate CheckText(BYTE** base, const char** bad, uint32_t* stamp, uint32_t* size)
 {
     uintptr_t lo, hi;
-    if (!ThinkerLoaded() || !ThinkerRange(&lo, &hi)) return;
-    if (!ThinkerOnPin()) {                                     // reduced mode: nothing of ours touches thinker.dll
+    *bad = nullptr;
+    if (!ThinkerLoaded() || !ThinkerRange(&lo, &hi)) return TextGate::NoThinker;
+    if (!ThinkerOnPin()) return TextGate::OffPin;              // reduced mode: nothing of ours touches thinker.dll
+    BYTE* const b = reinterpret_cast<BYTE*>(lo);
+    *base = b;
+    const IMAGE_DOS_HEADER* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(b);
+    const IMAGE_NT_HEADERS32* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(b + dos->e_lfanew);
+    *stamp = nt->FileHeader.TimeDateStamp;
+    *size = nt->OptionalHeader.SizeOfImage;
+    if (*stamp != kStamp || *size != kSizeOfImage) return TextGate::OtherBuild;
+    uint32_t p3, p5;
+    memcpy(&p3, b + kPtrWriteL3, 4);
+    memcpy(&p5, b + kPtrWriteRightL5, 4);
+    if (p3 != reinterpret_cast<uintptr_t>(At(kVA_WriteL3))) *bad = "Thinker's Buffer_write_l_3 pointer";   // the FIRST failure
+    if (!*bad && p5 != reinterpret_cast<uintptr_t>(At(kVA_WriteRightL5))) *bad = "Thinker's Buffer_write_right_l_5 pointer";
+    for (const TextSite& s : kSites)
+        if (!*bad && !IsCallThrough(b, b + s.site, s.ptr)) *bad = s.what;
+    return *bad ? TextGate::BadBytes : TextGate::Ok;
+}
+
+} // namespace
+
+// The checks answer only BEFORE the install: once our wrappers sit in Thinker's two pointers, the pointer checks fail by
+// design. So the first answer is kept, and after InstallThinkerText the answer is what the install actually did.
+namespace { int g_willPlace = -1; bool g_textInstalled = false, g_textInstallRan = false; }
+bool ThinkerTextWillPlace()
+{
+    if (g_textInstallRan) return g_textInstalled;
+    if (g_willPlace < 0) {
+        BYTE* base = nullptr;
+        const char* bad;
+        uint32_t stamp = 0, size = 0;
+        g_willPlace = CheckText(&base, &bad, &stamp, &size) == TextGate::Ok ? 1 : 0;
+    }
+    return g_willPlace == 1;
+}
+
+void InstallThinkerText()
+{
+    g_textInstallRan = true;                                 // whatever happens below, ThinkerTextWillPlace reports it
+    const char* bad;
+    uint32_t stamp = 0, size = 0;
+    switch (CheckText(&g_base, &bad, &stamp, &size)) {      // every check before any write
+    case TextGate::NoThinker:
+        return;
+    case TextGate::OffPin:
         UimodLog("[uimod] thinker: not the supported Thinker Mod build -> Thinker's base-screen lines keep its own placement\n");
         return;
-    }
-    g_base = reinterpret_cast<BYTE*>(lo);
-
-    const IMAGE_DOS_HEADER* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(g_base);
-    const IMAGE_NT_HEADERS32* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(g_base + dos->e_lfanew);
-    if (nt->FileHeader.TimeDateStamp != kStamp || nt->OptionalHeader.SizeOfImage != kSizeOfImage) {
-        Log("[uimod] thinker: thinker.dll (stamp 0x%08X, image 0x%X) is not the 5.5 build this mod places text for "
+    case TextGate::OtherBuild:
+        Log("[uimod] thinker: thinker.dll (stamp 0x%08X, image 0x%X) is not the " UIMOD_THINKER_SUPPORTED_VERSION " build this mod places text for "
             "(0x%08X, 0x%X) -> Thinker's base-screen lines stay at their native places\n",
-            static_cast<unsigned>(nt->FileHeader.TimeDateStamp), static_cast<unsigned>(nt->OptionalHeader.SizeOfImage), kStamp, kSizeOfImage);
+            static_cast<unsigned>(stamp), static_cast<unsigned>(size), kStamp, kSizeOfImage);
         return;
-    }
-    // every check before any write
-    uint32_t p3, p5;
-    memcpy(&p3, g_base + kPtrWriteL3, 4);
-    memcpy(&p5, g_base + kPtrWriteRightL5, 4);
-    const char* bad = nullptr;   // the FIRST failing check is the one reported
-    if (p3 != reinterpret_cast<uintptr_t>(At(kVA_WriteL3))) bad = "Thinker's Buffer_write_l_3 pointer";
-    if (!bad && p5 != reinterpret_cast<uintptr_t>(At(kVA_WriteRightL5))) bad = "Thinker's Buffer_write_right_l_5 pointer";
-    for (const TextSite& s : kSites)
-        if (!bad && !IsCallThrough(g_base + s.site, s.ptr)) bad = s.what;
-    if (bad) {
-        Log("[uimod] thinker: %s does not hold the expected 5.5 bytes (another mod on thinker.dll?) -> Thinker's "
+    case TextGate::BadBytes:
+        Log("[uimod] thinker: %s does not hold the expected " UIMOD_THINKER_SUPPORTED_VERSION " bytes (another mod on thinker.dll?) -> Thinker's "
             "base-screen lines stay at their native places\n", bad);
         return;
+    case TextGate::Ok:
+        break;
     }
 
     // the Pop line's format: the painter must reference Thinker's label_pop_size where the table says (else the line
@@ -264,6 +300,10 @@ void InstallThinkerText()
     const uint32_t w5 = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&WrapWriteRightL5));
     const bool ok3 = WriteData(g_base + kPtrWriteL3, &w3, 4);
     const bool ok5 = WriteData(g_base + kPtrWriteRightL5, &w5, 4);
+    // A write that fails here (VirtualProtect on thinker.dll's .data refused) after the font chain already chose Thinker's
+    // set_font would leave those lines in the scaled font at native anchors: accepted (never seen; .data is writable),
+    // and the log line below says PARTIALLY / NOT wrapped.
+    g_textInstalled = ok3 || ok5;
     int scaled = 0;
     for (const TextSite& s : kSites) scaled += (s.mode == 'S' || s.mode == 'N') ? 1 : 0;
     Log("[uimod] thinker: base-screen text: %d Thinker lines re-anchored at x,y * g/16 (satellite N/M/E, stockpile, "

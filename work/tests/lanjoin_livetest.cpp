@@ -163,6 +163,13 @@ int main()
     uint16_t dead = 0;                        // a LAN port nothing listens on
     { SOCKET d = Listen(kLan, 0, &dead); closesocket(d); }
 
+    // ---- 0: warm-up, not asserted. The process's first router exchange and first probes pay its cold start (thread
+    // creation, the first loopback connects, an AV scan of a freshly built exe); in the release gate's 64-worker run
+    // that once pushed scenario 1's first exchange past kHttpMs, so "no-mapping". Seed() below clears every cache.
+    g_table = {{51009, true, kLan, game2.port}};
+    Seed(kNoLoop, routerPort);
+    std::printf("warmup %s\n", Ask(kHrNoMapping, 5, kNoLoop, 51009).c_str());
+
     // ---- 1: no loopback, the game listens -> translated (TCP), then the datagram query rides on it
     g_table = {{51001, true, kLan, game.port}, {51002, false, kLan, 2350}};
     Seed(kNoLoop, routerPort);

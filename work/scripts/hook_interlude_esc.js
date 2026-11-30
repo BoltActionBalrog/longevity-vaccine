@@ -4,10 +4,10 @@
 // Question (2026-10-30, user, PRACX + our mod and under Thinker alike): during a story interlude the first Esc
 // does not close it; instead "the escape quit menu momentarily opens over the interlude"; the second Esc closes it.
 // Who receives the Esc? The interlude's own window, or the Console (map) because the interlude never went modal
-// (pristine load_credits_b 0x45F2E0 calls no Win_set_modal)? Which popup opens, from where, and who closes it?
+// (pristine Interlude_exec 0x45F2E0 calls no Win_set_modal)? Which popup opens, from where, and who closes it?
 //
 // Hosts (all plain prologues on the live exe, checked before attaching):
-//   interlude 0x5230E0 (cdecl: event_id, text, a3, a4) / load_credits_b 0x45F2E0 (thiscall: InterludeWin*, section)
+//   interlude 0x5230E0 (cdecl: event_id, text, a3, a4) / Interlude_exec 0x45F2E0 (thiscall: InterludeWin*, section)
 //   Win_on_key 0x5F5D10 (thiscall: Win*, vk, is_down, repeat, scan) -- vtbl+0x138 of every Win: the key dispatcher
 //   Console_on_key_click 0x5178C0 (thiscall: Console*, a2, key)
 //   Popup_start 0x406380 (thiscall: Popup*, filename, label, ...)   -> which popup is that "quit menu"
@@ -22,7 +22,7 @@
 globalThis.LOG_PATH = "D:/SmacxUi/work/frida_interlude_esc_" + new Date().toISOString().replace(/[-:]/g, "").replace(/\..*/, "") + ".log";
 log("=== hook_interlude_esc.js started " + new Date().toISOString() + " ===");
 
-const VA_interlude = 0x5230E0, VA_load_credits_b = 0x45F2E0, VA_Win_on_key = 0x5F5D10, VA_Console_on_key_click = 0x5178C0,
+const VA_interlude = 0x5230E0, VA_Interlude_exec = 0x45F2E0, VA_Win_on_key = 0x5F5D10, VA_Console_on_key_click = 0x5178C0,
       VA_Popup_start = 0x406380, VA_Win_set_modal = 0x5EE190, VA_Win_get_active_target = 0x5F6A50, VA_Console_menu_proc = 0x51BC70,
       VA_g_modal_top = 0x9B7AE0, VA_g_sb_track_win = 0x9B7ABC,
       // run 2 (2026-10-30): the generic per-window key handler 0x5EEA90 (thiscall: this, composite, key; Enter/Esc ->
@@ -31,8 +31,8 @@ const VA_interlude = 0x5230E0, VA_load_credits_b = 0x45F2E0, VA_Win_on_key = 0x5
       VA_Win_key_default = 0x5EEA90, VA_Win_release_modal = 0x5EE280;
 function vtbl(p) { try { return "vt 0x" + p.readPointer().sub(globalThis.TERRANX_BASE).add(0x400000).toString(16); } catch (e) { return "vt ?"; } }
 const t0 = Date.now();
-let depth = 0;           // interlude nesting (interlude -> load_credits_b)
-let interludeWin = null; // the InterludeWin* seen at load_credits_b entry
+let depth = 0;           // interlude nesting (interlude -> Interlude_exec)
+let interludeWin = null; // the InterludeWin* seen at Interlude_exec entry
 
 function ms() { return ("      " + (Date.now() - t0)).slice(-6) + "ms"; }
 function where(p) {
@@ -66,7 +66,7 @@ if (requireBase()) {
     onEnter(args) { depth++; log(ms() + " INTERLUDE enter event " + args[0].toInt32() + " text \"" + cstr(args[1]) + "\" depth " + depth + " " + modal()); },
     onLeave(r) { log(ms() + " INTERLUDE leave depth " + depth + " " + modal()); depth--; interludeWin = null; }
   });
-  if ((p = plain(VA_load_credits_b, "load_credits_b"))) Interceptor.attach(p, {
+  if ((p = plain(VA_Interlude_exec, "Interlude_exec"))) Interceptor.attach(p, {
     onEnter(args) { interludeWin = this.context.ecx; log(ms() + " LOAD_B   enter win " + interludeWin + " section \"" + cstr(args[0]) + "\" " + modal()); },
     onLeave(r) { log(ms() + " LOAD_B   leave " + modal()); }
   });

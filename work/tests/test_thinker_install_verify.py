@@ -19,11 +19,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fetch                        # noqa: E402
 import install as inst              # noqa: E402
 import installer_exit as ix         # noqa: E402
+import thinker_data as td           # noqa: E402
 import thinker_flow as tf           # noqa: E402
 import thinker_state as st          # noqa: E402
 import thinker_update as tu         # noqa: E402
 import version as ver               # noqa: E402
-from test_thinker_flow import _dll  # noqa: E402
+from test_thinker_flow import TS, _dll  # noqa: E402
 from test_thinker_install_review import _args, _fake_thinker_step, _first_install_plan, _raise  # noqa: E402
 
 pytestmark = pytest.mark.usefixtures("install_globals")
@@ -259,7 +260,7 @@ def test_ctrl_c_after_a_first_thinker_installs_set_up_keeps_thinker(tmp_path, ba
     with pytest.raises(KeyboardInterrupt):
         inst._install(g, _args())
     assert ("undo",) not in calls and ("finish",) in calls
-    assert "Thinker Mod 5.5 was installed and stays in the game folder" in capsys.readouterr().out
+    assert f"Thinker Mod {TS} was installed and stays in the game folder" in capsys.readouterr().out
 
 
 def test_the_copy_back_is_atomic(b_folder, monkeypatch):
@@ -277,7 +278,7 @@ def test_recovery_removes_the_empty_set_and_the_download(tmp_path, finished):
     game, prep = _first_install_plan(tmp_path, {"terranx.exe": b"MZ"})
     stg = game / "LongevityMods" / "staging" / "thinker"
     stg.mkdir(parents=True)
-    (stg / "thinker-5.5.0.zip").write_bytes(b"zip")
+    (stg / f"thinker-{td.PIN_VERSION}.zip").write_bytes(b"zip")
     tf.commit(prep, route="fresh")                   # the journal stays: interrupted before finish
     if not finished:
         for a in tu.read_journal(game)["actions"]:   # roll the new files back by hand: "old" is in place
@@ -301,7 +302,7 @@ def test_a_no_change_failure_in_an_existing_longevitymods_leaves_no_download(tmp
 
     def download_step(gd, step):
         (gd / "LongevityMods" / "staging" / "thinker").mkdir(parents=True)
-        (gd / "LongevityMods" / "staging" / "thinker" / "thinker-5.5.0.zip").write_bytes(b"zip")
+        (gd / "LongevityMods" / "staging" / "thinker" / f"thinker-{td.PIN_VERSION}.zip").write_bytes(b"zip")
         raise ix.InstallerError("could not be downloaded", changed=False)
     monkeypatch.setattr(tf, "download_step", download_step)
     with pytest.raises(ix.InstallerError):
@@ -354,7 +355,7 @@ def test_a_failed_preflight_leaves_no_download_on_any_route(tmp_path, monkeypatc
     g = tmp_path / "game"
     stg = g / "LongevityMods" / "staging" / "thinker"
     stg.mkdir(parents=True)
-    (stg / "thinker-5.5.0.zip").write_bytes(b"a stale, wrong zip")
+    (stg / f"thinker-{td.PIN_VERSION}.zip").write_bytes(b"a stale, wrong zip")
     monkeypatch.setattr(fetch, "download", _raise(fetch.MismatchError("sha256 mismatch")))
     with pytest.raises(ix.InstallerError):
         tf.prepare(g, tf.compiled_pin(), tf.compiled_meta(), "1.0.0", route="R", lv_have="1.0.0")
@@ -373,7 +374,7 @@ def test_ctrl_c_after_thinker_is_undone_and_a_later_success_leave_no_download(tm
 
     def commit(p, route, exe=None):
         stg.mkdir(parents=True, exist_ok=True)
-        (stg / "thinker-5.5.0.zip").write_bytes(b"zip")
+        (stg / f"thinker-{td.PIN_VERSION}.zip").write_bytes(b"zip")
         return real_commit(p, route=route, exe=exe)
     monkeypatch.setattr(tf, "commit", commit)
     monkeypatch.setattr(inst, "apply_backup_plan", _raise(KeyboardInterrupt()))
@@ -381,7 +382,7 @@ def test_ctrl_c_after_thinker_is_undone_and_a_later_success_leave_no_download(tm
         inst._install(g, _args())
     assert not stg.exists()
     stg.mkdir(parents=True)                                     # a leftover from some earlier run
-    (stg / "thinker-5.5.0.zip").write_bytes(b"zip")
+    (stg / f"thinker-{td.PIN_VERSION}.zip").write_bytes(b"zip")
     monkeypatch.setattr(inst, "apply_backup_plan", lambda plan: [])
     assert inst._install(g, _args(with_thinker=False, keep_thinker=True)) == 0
     assert not stg.exists()

@@ -6,18 +6,19 @@
 // Measured 2026-10-29 (work\scripts\hook_thinker_aivis.js on the "Cloaking Setup" save): Thinker's artillery attacked
 // never-seen cloaked stacks blind (mod_battle_fight from combat_move's artillery loop) and its go-tos converged on
 // unseen stacks (the threat map move_upkeep builds from EVERY at-war unit). Decision 5 (user, 2026-10-29): option 2,
-// version-pinned detours inside thinker.dll 5.5; the upstream fix is backlogged under THINKER FORK.
+// version-pinned detours inside thinker.dll (measured on 5.5, re-measured on the official 5.6 2026-11-24); the
+// upstream fix is backlogged under THINKER FORK.
 //
-// Where Thinker's planner learns about foreign units (refs\thinker\src\move.cpp, path.cpp; v5.5 offsets below):
+// Where Thinker's planner learns about foreign units (refs\thinker\src\move.cpp, path.cpp; the sites in thinker_pin.h):
 //   non_ally_in_tile(x, y, f)   the cached "a non-pact unit stands here" set behind allow_move / allow_civ_move /
 //                               choose_defender / TileSearch -- 10 call sites -> a wrapper answers "no" for a tile whose
 //                               stack is hidden from f (the unit then walks in and the bump discovers the stack)
 //   stack_search(x, y, f, ..)   "an enemy / neutral / non-pact unit of this kind stands here" (probe and artifact
 //                               checks) -- 3 sites -> "nothing there" for a hidden stack
 //   allow_combat(x, y, f, sq)   "no commlinked neutral forbids attacking here" -- 1 site -> true for a hidden stack
-//   combat_move's artillery     scores every at-war unit on a candidate tile: at_war(f, v->faction_id) at +0x60ED9 with
+//   combat_move's artillery     scores every at-war unit on a candidate tile: at_war(f, v->faction_id) (kStubEbxSite) with
 //   loop                        v in ebx -> a stub answers "not at war" for a hidden v, so the tile scores 0 and is skipped
-//   move_upkeep's unit census   mapdata.enemy / enemy_near / safety from every at-war unit: at_war at +0x66FAA with the
+//   move_upkeep's unit census   mapdata.enemy / enemy_near / safety from every at-war unit: at_war (kStubEsiSite) with the
 //                               unit in esi -> the same stub; a hidden unit leaves no mark on the threat map
 //   the engine fallback         mod_enemy_move calls the engine's enemy_move through Thinker's own function pointer
 //                               (tutorial units, anything its planner declines) -> the pointer is swapped for aivis.cpp's
@@ -31,21 +32,24 @@
 // an ally), nuclear_move's planet-buster tally (missile chassis can carry neither cloak nor pressure hull, so only a
 // scenario-invisible buster is ever hidden) and plans_upkeep's mil_strength (every faction's units summed, hidden or
 // not -- vanilla's strength estimates are omniscient too). allow_airdrop's pact check IS stubbed (below).
-// FIXED 2026-10-30 (user rule): mod_zoc_any / mod_zoc_veh / mod_zoc_sea (single player: every non-pact unit exerted ZOC,
+// FIXED 2026-10-30 (user rule): zoc_any / zoc_veh / zoc_sea (mod_zoc_* before 5.6; single player: every non-pact unit exerted ZOC,
 // cloaked or not, on humans and AIs alike -- a human mover was refused AND shown the blockers, an AI mover refused
 // silently and re-planned the same step until its iteration cap) -- detoured onto aivis.cpp's ZocAdjust: a human
 // faction's hidden-kind unit not yet seen by the mover's faction exerts no zone of control on it.
-// FIXED 2026-10-30 (user): Thinker's action_destroy bombardment (veh_action.cpp ~651: after pillaging an at-war tile's
+// FIXED 2026-10-30 (user): Thinker's action_destroy bombardment (veh_action.cpp ~661: after pillaging an at-war tile's
 // sensor / airbase / borehole it bombards any stack of the territory owner within two tiles, found through its own
 // veh_at) -- its combat call is wrapped so a stack hidden from the acting faction is not shot (WrapPillageFight).
 // Gate: the same as the engine half -- the checkbox / host setting, AI factions only (natives and humans never; a human
 // whose units Thinker moves for them under manage_player_units is a documented design point).
 //
-// PINNED to thinker.dll 5.5 (TimeDateStamp + SizeOfImage from version.h, "Thinker Mod v5.5"), and every site is
+// PINNED to the official thinker.dll 5.6 (TimeDateStamp + SizeOfImage from version.h), and every site is
 // byte-checked besides (the rel32 to the expected callee, the unit-faction read that proves the stub's register, the
 // pointer's value, the entry's prologue). Any mismatch disables this whole half with one log line and leaves Thinker's
-// AI exactly as it was. Offsets are image-relative: thinker.dll relocates. work\tests\test_thinker_aivis_sites.py
-// checks this table against the DLL (completeness included: every call site of the wrapped functions is listed).
+// AI exactly as it was. Offsets are image-relative: thinker.dll relocates. Every offset, byte check, detour length and
+// witness is the re-pin resolver's (thinker_pin.h, generated from work\thinker-repin\thinker_sites_v<X.Y>.json by
+// work\scripts\thinker_pin_header.py); this file names the sites and holds no thinker.dll offset of its own
+// (work\tests\test_thinker_pin_header.py). work\tests\test_thinker_aivis_sites.py checks the table against the DLL
+// (completeness included: every call site of the wrapped functions is listed).
 
 #include "thinkeraivis.h"
 
@@ -55,7 +59,10 @@
 #include <cstring>
 
 #include "aivis.h"           // the predicate, the setting, the bump, the engine-side viewer wrapper
+#include "aivisstats_core.h" // the per-turn counters' kinds (AiVisStat)
 #include "modernctl.h"       // ModernCtlVehs(): the live (relocated) unit array
+#include "netsync.h"         // the network game's sync diagnostics (the per-faction points and the reveal line)
+#include "thinker_pin.h"     // GENERATED: the pinned build's offsets, byte checks and detour lengths (thinker_pin::aivis)
 #include "thinkercompat.h"   // ThinkerLoaded() / ThinkerRange()
 #include "thinkerversion.h"  // ThinkerOnPin(): the startup check's one decision
 #include "version.h"        // UIMOD_THINKER_SUPPORTED_*: the Thinker build this half is measured on
@@ -64,89 +71,102 @@ void UimodLog(const char* msg);   // init.cpp
 
 namespace {
 
-// ---- thinker.dll 5.5 (work\scripts\thinker_symbols.py + thinker_locate.py, 2026-10-29) --------------------
+// ---- the pinned thinker.dll (version.h) -------------------------------------------------------------------------
+// Every thinker.dll offset below is a thinker_pin::aivis name (thinker_pin.h, the resolver's table); the engine's own
+// addresses (kVA_*) are fixed and stay here.
+using namespace thinker_pin::aivis;
+using thinker_pin::Witness;
 constexpr uint32_t kStamp = UIMOD_THINKER_SUPPORTED_STAMP, kSizeOfImage = UIMOD_THINKER_SUPPORTED_IMAGE_SIZE;   // version.h: the one pin
-constexpr uint32_t kAtWar = 0x23210;          // faction.cpp at_war: Factions[f1].diplo_status[f2] & DIPLO_VENDETTA
-constexpr uint32_t kNonAllyInTile = 0x561F0;  // move.cpp non_ally_in_tile(x, y, faction_id)
-constexpr uint32_t kStackSearch = 0x54AA0;    // move.cpp stack_search(x, y, faction_id, type, mode)
-constexpr uint32_t kAllowCombat = 0x55A90;    // move.cpp allow_combat(x, y, faction_id, sq)
-constexpr uint32_t kOrderVeh = 0x99790;       // veh_action.cpp order_veh(veh_id, offset, flag) -- the engine's is a jmp here
-constexpr uint32_t kModEnemyMove = 0xAECE0;   // veh_turn.cpp mod_enemy_move -- enemy_veh's call at 0x579362 lands here
-constexpr uint32_t kEnemyMovePtr = 0xE5404;   // .data: Fenemy_move enemy_move = (Fenemy_move)0x56B5B0 (engine.h)
+// kAtWar / kHasPact: faction.cpp at_war (Factions[f1].diplo_status[f2] & DIPLO_VENDETTA) / has_pact. kNonAllyInTile,
+// kStackSearch, kAllowCombat: move.cpp non_ally_in_tile(x, y, f), stack_search(x, y, f, type, mode), allow_combat(x, y,
+// f, sq). kOrderVeh: veh_action.cpp order_veh(veh_id, offset, flag) -- the engine's is a jmp here. kModEnemyMove:
+// veh_turn.cpp mod_enemy_move -- enemy_veh's call at 0x579362 lands here. kEnemyMovePtr: .data `Fenemy_move enemy_move =
+// (Fenemy_move)0x56B5B0` (engine.h).
 constexpr uintptr_t kVA_EngineEnemyMove = 0x0056B5B0;
 constexpr uintptr_t kVA_EngineOrderVeh = 0x005947C0;   // Thinker's write_jump -> kOrderVeh
 constexpr uintptr_t kVA_EngineAirdrop  = 0x004CC360;   // Thinker's write_jump -> kThinkerAirdrop
 constexpr uintptr_t kVA_EnemyVehCallSite = 0x00579362; // Thinker's write_call -> kModEnemyMove
 constexpr int kVehSize = 0x34;
 
-constexpr uint32_t kModBattleFight = 0xAD450;   // combat.cpp mod_battle_fight(veh_id, offset, a3, a4, a5)
+// kModBattleFight: veh_combat.cpp mod_battle_fight(veh_id, offset, a3, a4, a5)
 constexpr uintptr_t kVA_MapAreaX = 0x00949870, kVA_MapToggleFlat = 0x0094988C;
-// action_destroy's bombardment (veh_action.cpp ~651): after pillaging an at-war tile it scans the 24 tiles within
-// two of the unit (TableOffset 1..24), stack_fix(veh_at), mod_stack_check(stack, 15, owner) and fires
+// action_destroy's bombardment (veh_action.cpp ~661): after pillaging an at-war tile it scans the 24 tiles within
+// two of the unit (TableOffset 1..24), stack_fix(veh_at), stack_check(stack, 15, owner) and fires
 // mod_battle_fight(veh_id, i, 1, 1, 0) at the first hit -- through its OWN veh_at, so a hidden stack of the territory
 // owner was hit blind (audit 2026-10-30; user: fix). The combat call carries the unit and the offset, so the wrapper
 // recomputes the tile and lets the engine's veh_at + the stack rule decide: hidden from the acting faction -> no shot.
-constexpr uint32_t kSitePillageFight = 0xA13C4;   // call mod_battle_fight inside that loop
-constexpr uint32_t kPillageWitness = 0xA13A3;     // mov eax, [esp+0x60] (the veh id) right before the call's argument stores
-const BYTE kPillageWitnessBytes[4] = { 0x8B, 0x44, 0x24, 0x60 };
+// kSitePillageFight: the call of mod_battle_fight inside that loop; kPillageWitness: `mov eax, [esp+0x60]` (the veh
+// id) right before the call's argument stores.
 const int kTableOffsetX[25] = { 0, 1, 2, 1, 0, -1, -2, -1, 0, 2, 2, -2, -2, 1, 3, 3, 1, -1, -3, -3, -1, 4, -4, 0, 0 };
 const int kTableOffsetY[25] = { 0, -1, 0, 1, 2, 1, 0, -1, -2, -2, 2, 2, -2, -3, -1, 1, 3, 3, 1, -1, -3, 0, 0, 4, -4 };
 
-// allow_airdrop's unit loop (move.cpp ~2367: `veh->faction_id != faction_id && !has_pact(faction_id, veh->faction_id)
+// allow_airdrop's unit loop (move.cpp ~2374: `veh->faction_id != faction_id && !has_pact(faction_id, veh->faction_id)
 // -> false`) declined a drop onto a tile holding a hidden stack, so Thinker's AI never got the diversion the engine
 // gives every dropper (aivis.cpp WrapActionAirdrop; user 2026-10-30). The loop keeps the unit INDEX in ebx; the stub
 // forwards it and a hidden unit reads as "no obstacle": the AI attempts the drop and is diverted like everyone else.
-constexpr uint32_t kHasPact = 0x23250;
+// kSiteAirdropPact: the call of has_pact inside that loop; kAirdropPactWitness: `imul eax, ebx, 0x34` (ebx is the
+// loop index).
 // Thinker's own action_airdrop (veh_action.cpp:937; the engine's 0x4CC360 is its write_jump, and Thinker's
 // colony_move / airdrop_move call it DIRECTLY), so the airdrop diversion (aivis.cpp WrapActionAirdrop) is detoured on
-// THIS entry: `push ebp ; mov edx, <thinker.dll address>` = six bytes that are position-independent once loaded.
-constexpr uint32_t kThinkerAirdrop = 0x96670;
-constexpr uint32_t kSiteAirdropPact = 0x55D4C;     // call has_pact inside that loop
-constexpr uint32_t kAirdropPactWitness = 0x55D25;  // imul eax, ebx, 0x34: ebx is the loop index
-const BYTE kAirdropPactWitnessBytes[3] = { 0x6B, 0xC3, 0x34 };
-
-const uint32_t kSitesNonAlly[] = { 0x564E5, 0x56610, 0x567FF, 0x56F0E, 0x574F5, 0x5BF5B, 0x5F19D, 0x60A30, 0x61F38, 0x72CC8 };
-const uint32_t kSitesStackSearch[] = { 0x6084D, 0x67368, 0x673EC };
-const uint32_t kSitesAllowCombat[] = { 0x60279 };
+// THIS entry: kThinkerAirdropDetourLen position-independent bytes, then the next instruction's opcode
+// (kThinkerAirdropPrologue; 5.6 opens `push ebp ; push edi ; push esi ; push ebx ; sub esp, 0x5C`, then `mov eax, [abs]`).
 
 // at_war inside a loop over the unit array: the site, where the unit pointer sits, and the instruction that proves it
 // (a read of that unit's faction byte, VEH+0x0E, through the same register).
-struct StubSite { uint32_t site; const char* reg; void* stub; uint32_t witness; BYTE bytes[4]; };
+struct StubSite { uint32_t site; const char* reg; void* stub; uint32_t witness; const uint8_t* bytes; size_t n; };
 
-// Thinker's order_veh opens `push ebp ; mov eax, 0x543C` (the stack-probe size): six relocatable bytes.
-const BYTE kOrderVehPrologue[6] = { 0x55, 0xB8, 0x3C, 0x54, 0x00, 0x00 };
+// Thinker's order_veh opens `push ebp ; mov eax, 0x543C` (the stack-probe size): kOrderVehLen relocatable bytes
+// (kOrderVehPrologue).
 
-// Thinker's zone-of-control ports (path.cpp mod_zoc_any / mod_zoc_veh / mod_zoc_sea / mod_zoc_move; located 2026-10-30
-// through their shared NearbyTiles table + the call graph: mod_zoc_move is the pair of back-to-back calls in order_veh's
-// ZOC gate, mod_zoc_sea its only callee besides mapsq, mod_zoc_any the one mod_enemy_veh's skip test calls). Thinker's
-// planner and its order_veh call THESE, never the engine's, so the hidden-unit exemption (aivis.cpp ZocAdjust, the
-// user's rule) is detoured onto their entries; mod_zoc_move calls mod_zoc_sea and needs none. Prologues: `push ebp ;
-// mov ebp, <NearbyTiles>` (6), `push ebp ; push edi ; push esi ; xor esi,esi ; push ebx` (6), `push ebp ; push edi ;
-// push esi ; push ebx ; mov ebx, <NearbyTiles>` (9) -- position-independent once loaded (the immediates are checked
-// to lie inside thinker.dll).
-constexpr uint32_t kModZocAny = 0x70820, kModZocVeh = 0x70940, kModZocSea = 0x709E0, kModZocMove = 0x70B10;
-constexpr uint32_t kSiteZocMoveGate = 0x9A17E;    // order_veh: the first of the two consecutive mod_zoc_move calls
-const BYTE kZocAnyHead[2] = { 0x55, 0xBD };                               // + imm32 NearbyTiles
-const BYTE kZocVehHead[6] = { 0x55, 0x57, 0x56, 0x31, 0xF6, 0x53 };
-const BYTE kZocSeaHead[5] = { 0x55, 0x57, 0x56, 0x53, 0xBB };             // + imm32 NearbyTiles
+// Thinker's zone-of-control ports (path.cpp zoc_any / zoc_veh / zoc_sea / zoc_move, named mod_zoc_* before 5.6;
+// located 2026-10-30 through their shared NearbyTiles table + the call graph: zoc_move is the pair of back-to-back
+// calls in order_veh's ZOC gate (kSiteZocMoveGate, the first of them), zoc_sea its only callee besides mapsq, zoc_any
+// the one mod_enemy_veh's skip test calls). Thinker's planner and its order_veh call THESE, never the engine's, so the
+// hidden-unit exemption (aivis.cpp ZocAdjust, the user's rule) is detoured onto their entries; zoc_move calls zoc_sea
+// and needs none. Prologues: `push ebp ; mov ebp, <NearbyTiles>`, `push ebp ; push edi ; push esi ; xor esi,esi ;
+// push ebx`, `push ebp ; push edi ; push esi ; push ebx ; mov ebx, <NearbyTiles>` -- position-independent once loaded
+// (kZoc*Head up to the immediate at kModZoc*Imm, which is checked to lie inside thinker.dll; kModZoc*Len copied).
 
-// ---- 1.0.1 groups, Thinker 5.5 halves (work\briefs\cloak-filter-1.0.1-spec.md; audits 2026-11-14/15) -----------
-// fix 1 (combat reveal): mod_battle_fight_2 +0xA7350 is realigned (ebp-relative locals only); its branch split is
-// `cmp dword [ebp-0xD4],1` (combat_type) then `je` -> artillery. Attacker id [ebp-0xD8], defending faction [ebp-0x108].
-constexpr uint32_t kRevealSite = 0xA8022, kRevealResume = 0xA8029;
-// fix 2 (bombard scan): Thinker's action_destroy +0xA0AC0 asks mod_stack_check(stack, 15, owner, -1, -1) at +0xA1396;
-// the firer is [esp+0x60] in that frame (no ebp frame), [esp+0x64] inside the stub.
-constexpr uint32_t kBombScanCall = 0xA1396, kModStackCheck = 0x8DC30;
-// fix 3 (duel): its veh_skip at entry (+0xA0AF0 -> Thinker's own veh_skip +0x8E490, just before Thinker zeroes
-// VehAttackFlags), the combat call (+0xA13C4, WrapPillageFight below) and the nerve-gas gate in mod_battle_fight_2.
-constexpr uint32_t kDestroySkipCall = 0xA0AF0, kThinkerVehSkip = 0x8E490, kThinkerDestroy = 0xA0AC0;
-constexpr uint32_t kNerveSite = 0xA97CF, kNerveResume = 0xA97D5, kNerveJoin = 0xA981A;
-// fix 4 (#HASTY): Thinker's action_arty calls mod_battle_fight at +0xA17E7 (single player, flags 3) and +0xA16E4
-// (network check pass, flags 1); the ask point is the first instruction of mod_battle_fight_2's non-odds path, before
-// its treaty question; the cancel returns 1 through the odds return's bare epilogue (the function has no return-1 one).
-constexpr uint32_t kArtySpCall = 0xA17E7, kArtyNetCall = 0xA16E4;
-constexpr uint32_t kAskSite = 0xA7980, kAskResume = 0xA7987, kAskCancel = 0xA77E2;
+// ---- 1.0.1 groups, Thinker halves (work\briefs\cloak-filter-1.0.1-spec.md; audits 2026-11-14/15) -----------------
+// mod_battle_fight_2 (kModBattleFight2; realigned, ebp-relative locals). 5.6 re-laid out its frame: every slot a stub
+// reads was re-derived from the 5.6 disassembly (moved: MapWin owner -0x120 -> -0x11C, defender unit id word -0x128
+// -> -0x148, defending-faction byte -0x125 -> -0xD0; the rest kept their slots).
+// fix 1 (combat reveal): under Thinker fix 1 is not installed (owner 2026-11-24: maximum compatibility). Thinker's own
+// attacker reveal runs (5.6 veh_combat.cpp:1711, `veh_atk->visibility |= (1 << faction_id_def)`, every machine); the
+// stack-wide mark under the cloak rule is not ported. Nothing of fix 1 touches thinker.dll, so no build is detected.
+// fix 2 (bombard scan): Thinker's action_destroy (kThinkerDestroy) asks stack_check(stack, 15, owner, -1, -1) at
+// kBombScanCall; the firer is [esp+0x60] in that frame (no ebp frame; push x4 + sub esp,0x4C as in 5.5), [esp+0x64]
+// inside the stub.
+// fix 3 (duel): its veh_skip at entry (kDestroySkipCall -> Thinker's own veh_skip kThinkerVehSkip, just before Thinker
+// zeroes VehAttackFlags), the combat call (kSitePillageFight, WrapPillageFight below) and the nerve-gas gate in
+// mod_battle_fight_2 (kNerveSite .. kNerveResume, kNerveJoin).
+// fix 4 (#HASTY): Thinker's action_arty calls mod_battle_fight at kArtySpCall (single player, flags 3) and kArtyNetCall
+// (network check pass, flags 1); the ask point (kAskSite) is the first instruction of mod_battle_fight_2's non-odds
+// path, before its treaty question; the cancel (kAskCancel) returns 1 through the odds return's bare epilogue (the
+// function has no return-1 one).
 constexpr uintptr_t kVA_EngineDestroy = 0x004CAA50;   // Thinker's write_jump -> kThinkerDestroy
+// ---- the network game's sync diagnostics (netsync.cpp; owner 2026-11-27, observation only) -------------------------
+// Thinker 5.6 runs its own network turn loop (control_game -> net_control_turn -> net_upkeep, gameturn.cpp), so the
+// engine's net_upkeep body never runs: the per-faction fingerprint points are entry detours on the two functions its
+// loop calls per faction: gameturn.cpp faction_upkeep (kThinkerFactionUpkeep: the engine's 0x527290 jmp lands there)
+// and veh_turn.cpp mod_enemy_turn (kThinkerEnemyTurn: Thinker's write_call at 0x5295C0). Both heads are
+// position-independent pushes (the xor zeroes a register; EFLAGS are dead at a function entry); test_netsync.py checks
+// that nothing in thinker.dll branches into them.
+constexpr uintptr_t kVA_EngineFactionUpkeep = 0x00527290, kVA_EngineEnemyTurnSite = 0x005295C0;
+// veh_combat.cpp:1711 `veh_atk->visibility |= (1 << faction_id_def)` in mod_battle_fight_2: every path converges on
+// one store `mov [esi+0x27], al` (esi = veh_atk from [ebp-0xBC], ecx = the defending faction byte from [ebp-0xD0], eax
+// = the old byte OR the bit). The stub takes kNetRevealSiteLen bytes from kNetRevealSite (`mov [ebp-0x160], edx ; mov
+// [esi+0x27], al`), reports, replays both and resumes at the je (kNetRevealResume), whose flags (the cmp before the
+// site) it keeps.
+// The line is finished when the battle returns: an entry detour on mod_battle_fight_2 (kModBattleFight2; the engine's
+// six combat callers are Thinker's write_calls to it). Its realigned head `lea ecx,[esp+4] ; and esp,-16` is
+// position-independent (ecx is taken from the stack pointer the trampoline is called with).
+// The bombard order: Thinker's action_destroy entry (kDestroyHead: push ebp/edi/esi/ebx ; sub esp,0x4C).
+// The host's resynch: Thinker's net_upkeep port calls the engine's NetDaemon_synch through its pointer (.data
+// kNetSynchPtr, initialised to 0x532E00) at kNetResynchCalls and nowhere else in that function (`call [ptr]`, 6 bytes):
+// its resynch switch (gameturn.cpp ~550). A synch whose return address lies from the first's to the last's is one.
+constexpr uintptr_t kVA_NetDaemonSynch = 0x00532E00;
+constexpr size_t kNumResynchCalls = sizeof kNetResynchCalls / sizeof kNetResynchCalls[0];
 constexpr uintptr_t kVA_EngineVehSpeed = 0x005C1540;
 
 // ---- state ----------------------------------------------------------------------------------------------
@@ -192,19 +212,28 @@ inline bool B(int r) { return (r & 0xFF) != 0; }
 int __cdecl WrapNonAllyInTile(int x, int y, int f)
 {
     const bool r = B(g_nonAlly(x, y, f));
-    if (r && AiVisFactionFiltered(f) && AiVisTileHidden(x, y, f)) return 0;
+    if (r && AiVisFactionFiltered(f) && AiVisTileHidden(x, y, f)) { AiVisStat(f, aivisstats::kNonAlly); return 0; }
     return r ? 1 : 0;
 }
 
 int __cdecl WrapStackSearch(int x, int y, int f, int type, int mode)
 {
-    if (AiVisFactionFiltered(f) && AiVisTileHidden(x, y, f)) return 0;
+    // On the filtered path the original is asked too, and the answer counted only when the filter changed it: Thinker's
+    // stack_search and allow_combat are pure reads (a scan of the unit array for the tile and diplomacy lookups: no
+    // write, no random number, no message), so asking them changes nothing (owner 2026-11-27, option A).
+    if (AiVisFactionFiltered(f) && AiVisTileHidden(x, y, f)) {
+        if (B(g_stackSearch(x, y, f, type, mode))) AiVisStat(f, aivisstats::kStackSearch);
+        return 0;
+    }
     return B(g_stackSearch(x, y, f, type, mode)) ? 1 : 0;
 }
 
 int __cdecl WrapAllowCombat(int x, int y, int f, void* sq)
 {
-    if (AiVisFactionFiltered(f) && AiVisTileHidden(x, y, f)) return 1;
+    if (AiVisFactionFiltered(f) && AiVisTileHidden(x, y, f)) {     // (counted as in WrapStackSearch)
+        if (!B(g_allowCombat(x, y, f, sq))) AiVisStat(f, aivisstats::kAllowCombat);
+        return 1;
+    }
     return B(g_allowCombat(x, y, f, sq)) ? 1 : 0;
 }
 
@@ -220,7 +249,10 @@ int __cdecl WrapPillageFight(int veh, int offset, int a3, int a4, int a5)
             const int w = *reinterpret_cast<const int*>(At(kVA_MapAreaX));
             if (tx < 0) tx += w; else if (tx >= w) tx -= w;
         }
-        if (AiVisFactionFiltered(f) && AiVisTileHidden(tx, ty, f)) return 0;   // (a) unconditional on the duel
+        if (AiVisFactionFiltered(f) && AiVisTileHidden(tx, ty, f)) {          // (a) unconditional on the duel
+            AiVisStat(f, aivisstats::kPillage);
+            return 0;
+        }
     }
     // (b) the repaired counter-battery duel (fix 3's Thinker half): DuelSafe else BLOCK, flags 2 around the call,
     // the firer's moves restored, restored to Thinker's 0 afterwards -- see aivis.cpp DuelRun
@@ -233,34 +265,16 @@ using FStackCk5 = int(__cdecl*)(int stack, int type, int a3, int a4, int a5);
 using FVehSkipT = void(__cdecl*)(int veh);
 FStackCk5 g_modStackCheck = nullptr;
 FVehSkipT g_thinkerVehSkip = nullptr;
-void* g_tRevealResume = nullptr;
 void* g_tNerveResume = nullptr;
 void* g_tNerveJoin = nullptr;
 void* g_tAskResume = nullptr;
 void* g_tAskCancel = nullptr;
 
-// fix 1: replays `cmp dword [ebp-0xD4],1`; the je at +0xA8029 reads the flags.
-void __declspec(naked) StubCombatRevealT()
-{
-    __asm {
-        pushad
-        pushfd
-        push dword ptr [ebp - 0x108]
-        push dword ptr [ebp - 0xD8]
-        call AiVisCombatReveal
-        add  esp, 8
-        popfd
-        popad
-        cmp  dword ptr [ebp - 0xD4], 1
-        jmp  dword ptr [g_tRevealResume]
-    }
-}
-
 // fix 2
 int __cdecl BombardStackCheckT(int stack, int type, int a3, int a4, int a5, int actor)
 {
-    if (AiVisBombardSkip(stack, actor, a3)) return 0;   // a3 = the territory owner (mod_stack_check type 15's filter)
-    return g_modStackCheck(stack, type, a3, a4, a5);
+    // a3 = the territory owner (stack_check type 15's filter); Thinker's mod_stack_check is a pure read (veh.cpp)
+    return AiVisBombardScan(stack, type, a3, a4, a5, actor, reinterpret_cast<void*>(g_modStackCheck));
 }
 
 void __declspec(naked) StubBombardStackCheckT()
@@ -285,7 +299,8 @@ void __cdecl WrapDestroySkipT(int veh)
     g_thinkerVehSkip(veh);
 }
 
-// fix 3: the nerve gate. Live on the replay path: eax (state) and edi; EFLAGS dead.
+// fix 3: the nerve gate. Live on the replay path: eax (the attacker's state word); EFLAGS dead. (5.5 also kept a
+// pointer in edi there; 5.6 reloads that global, but the stub keeps every register except esi either way.)
 void __declspec(naked) StubNerveGateT()
 {
     __asm {
@@ -322,15 +337,18 @@ int __cdecl AskHastyT(int atk, int f, int local, int ctype, int defUnitWord)
     return AiVisAskHasty(atk, f, local, ctype, left, static_cast<int16_t>(defUnitWord & 0xFFFF));
 }
 
-// +0xA7980 `movzx eax, byte [ebp-0x125]` (7 bytes) -> here. Slots: [ebp-0xD8] attacker id, [ebp-0xF8] attacker
-// faction, [ebp-0x120] MapWin owner, [ebp-0xD4] combat_type, [ebp-0x128] defender unit id (word).
+// kAskSite `movzx eax, byte [ebp-0xD0]` (kAskSiteLen bytes) -> here. Slots (5.6 frame, from its disassembly):
+// [ebp-0xD8] attacker id (kWBf2AtkIdStore `mov [ebp-0xD8],edi`), [ebp-0xF8] attacker faction (kWBf2AtkFactionStore,
+// Vehs[atk].faction_id), [ebp-0x11C] MapWin owner (kWBf2MapWinOwnerStore, MapWin+0x23BD4), [ebp-0xD4] combat_type
+// (kWBf2CombatTypeLoad), [ebp-0x148] defender unit id (word, kWBf2DefUnitWord), [ebp-0xD0] the defending faction byte.
+// 5.5 had the owner at -0x120, the unit word at -0x128 and the faction byte at -0x125.
 void __declspec(naked) StubPreAttackT()
 {
     __asm {
         pushad
-        push dword ptr [ebp - 0x128]
+        push dword ptr [ebp - 0x148]
         push dword ptr [ebp - 0xD4]
-        push dword ptr [ebp - 0x120]
+        push dword ptr [ebp - 0x11C]
         push dword ptr [ebp - 0xF8]
         push dword ptr [ebp - 0xD8]
         call AskHastyT
@@ -338,7 +356,7 @@ void __declspec(naked) StubPreAttackT()
         test eax, eax
         popad
         jnz  cancel
-        movzx eax, byte ptr [ebp - 0x125]
+        movzx eax, byte ptr [ebp - 0xD0]
         jmp  dword ptr [g_tAskResume]
     cancel:
         mov  eax, 1
@@ -346,9 +364,10 @@ void __declspec(naked) StubPreAttackT()
     }
 }
 
-bool BytesAtT(uint32_t off, const char* hex)   // "8B 45 ..." against thinker.dll + off
+bool BytesAtT(const Witness& w)   // w.hex ("8B 45 ...") against thinker.dll + w.off
 {
-    const BYTE* p = g_base + off;
+    const BYTE* p = g_base + w.off;
+    const char* hex = w.hex;
     auto nib = [](char c) -> int {
         return c >= '0' && c <= '9' ? c - '0' : c >= 'A' && c <= 'F' ? c - 'A' + 10 : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
     };
@@ -369,7 +388,9 @@ int __cdecl AtWarUnit(int f1, int f2, const BYTE* veh)
     if (!r || !AiVisFactionFiltered(f1)) return r;
     const ptrdiff_t off = veh - g_vehs;
     if (off < 0 || off % kVehSize != 0) return r;
-    return AiVisHiddenStack(static_cast<int>(off / kVehSize), f1) ? 0 : r;
+    if (!AiVisHiddenStack(static_cast<int>(off / kVehSize), f1)) return r;
+    AiVisStat(f1, aivisstats::kAtWar);
+    return 0;
 }
 
 // has_pact(f1, Vehs[idx].faction_id) in allow_airdrop's loop: a unit f1 has never seen is no obstacle to a drop.
@@ -377,7 +398,9 @@ int __cdecl HasPactUnitIdx(int f1, int f2, int idx)
 {
     const int r = B(g_hasPact(f1, f2)) ? 1 : 0;
     if (r || !AiVisFactionFiltered(f1)) return r;
-    return AiVisHiddenStack(idx, f1) ? 1 : 0;
+    if (!AiVisHiddenStack(idx, f1)) return 0;
+    AiVisStat(f1, aivisstats::kAirdropPact);
+    return 1;
 }
 
 void __declspec(naked) StubHasPactIdxEbx()
@@ -426,9 +449,9 @@ void __declspec(naked) StubAtWarEsi()
 
 const StubSite kStubs[] = {
     // combat_move's artillery loop: `for (v = Vehs; v < Vehs + *VehCount; ++v)` -- v in ebx, movzx eax, byte [ebx+0xE]
-    { 0x60ED9, "ebx", &StubAtWarEbx, 0x60EC2, { 0x0F, 0xB6, 0x43, 0x0E } },
+    { kStubEbxSite, "ebx", &StubAtWarEbx, kStubEbxWitness, kStubEbxBytes, sizeof kStubEbxBytes },
     // move_upkeep's census: `veh = &Vehs[i]` in esi -- movzx eax, byte [esi+0xE] (the compare that jumps to this call)
-    { 0x66FAA, "esi", &StubAtWarEsi, 0x666FA, { 0x0F, 0xB6, 0x46, 0x0E } },
+    { kStubEsiSite, "esi", &StubAtWarEsi, kStubEsiWitness, kStubEsiBytes, sizeof kStubEsiBytes },
 };
 
 // Thinker's order_veh entry: aivis.cpp's bump, then Thinker's own function through the trampoline.
@@ -473,24 +496,8 @@ bool Retarget(BYTE* site, void* fn)
     return WriteCode(site, call, 5);
 }
 
-// Entry detour over the six relocatable prologue bytes: trampoline = those bytes + jmp back; entry = jmp hook + nop.
-void* DetourEntry6(BYTE* fn, void* hook)
-{
-    BYTE* tramp = static_cast<BYTE*>(VirtualAlloc(nullptr, 32, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
-    if (!tramp) return nullptr;
-    memcpy(tramp, fn, 6);
-    tramp[6] = 0xE9;
-    const int32_t back = static_cast<int32_t>((fn + 6) - (tramp + 11));
-    memcpy(tramp + 7, &back, 4);
-    FlushInstructionCache(GetCurrentProcess(), tramp, 11);
-    BYTE jmp[6] = { 0xE9, 0, 0, 0, 0, 0x90 };
-    const int32_t fwd = static_cast<int32_t>(static_cast<BYTE*>(hook) - (fn + 5));
-    memcpy(jmp + 1, &fwd, 4);
-    if (!WriteCode(fn, jmp, 6)) return nullptr;
-    return tramp;
-}
-
-// The same over `n` relocatable prologue bytes (5 <= n <= 16; the caller checked them): entry = jmp hook, nop-filled.
+// Entry detour over `n` relocatable prologue bytes (5 <= n <= 16; the caller checked them): trampoline = those bytes +
+// jmp back; entry = jmp hook, nop-filled.
 void* DetourEntryN(BYTE* fn, size_t n, void* hook)
 {
     if (n < 5 || n > 16) return nullptr;
@@ -510,28 +517,138 @@ void* DetourEntryN(BYTE* fn, size_t n, void* hook)
     return tramp;
 }
 
-// the mod_zoc_* entries hold their 5.5 prologues (the NearbyTiles immediates inside thinker.dll) and the call graph
-// still ties them together: mod_zoc_move -> mod_zoc_sea, and order_veh's gate calls mod_zoc_move twice in a row
+// the zoc_* entries hold their pinned prologues (the NearbyTiles immediates inside thinker.dll) and the call graph
+// still ties them together: zoc_move -> zoc_sea, and order_veh's gate calls zoc_move twice in a row
 bool ZocPortsLookRight(uintptr_t lo, uintptr_t hi)
 {
     const BYTE* a = g_base + kModZocAny;
     const BYTE* v = g_base + kModZocVeh;
     const BYTE* s = g_base + kModZocSea;
     uint32_t immA, immS;
-    memcpy(&immA, a + 2, 4);
-    memcpy(&immS, s + 5, 4);
+    memcpy(&immA, a + kModZocAnyImm, 4);
+    memcpy(&immS, s + kModZocSeaImm, 4);
     if (memcmp(a, kZocAnyHead, sizeof kZocAnyHead) != 0 || immA < lo || immA >= hi) return false;
     if (memcmp(v, kZocVehHead, sizeof kZocVehHead) != 0) return false;
     if (memcmp(s, kZocSeaHead, sizeof kZocSeaHead) != 0 || immS < lo || immS >= hi) return false;
     if (!IsCallTo(g_base + kSiteZocMoveGate, g_base + kModZocMove)) return false;
-    // mod_zoc_move's body: mapsq, then the base test, then its one call to mod_zoc_sea (scan its first 0xC0 bytes)
+    // zoc_move's body: mapsq, then the base test, then its one call to zoc_sea (scan its first 0xC0 bytes)
     bool seaCall = false;
     for (uint32_t i = 0; i + 5 <= 0xC0; ++i)
         if (IsCallTo(g_base + kModZocMove + i, s)) { seaCall = true; break; }
     return seaCall;
 }
 
+// ---- the network game's sync diagnostics: the reveal line ---------------------------------------------------------
+void* g_tNetRevealResume = nullptr;
+
+void __cdecl OnNetRevealT(int atk, int def, int before, int after) { NetSyncCombatReveal(atk, def, before, after); }
+
+// kNetRevealSite (kNetRevealSiteLen bytes) -> here. [ebp-0xD8] = the attacker id (kWBf2AtkIdStore, its only write);
+// esi = veh_atk; cl = the
+// defending faction; al = the byte Thinker writes; [esi+0x27] still the old one. Every register and EFLAGS kept.
+__declspec(naked) void StubNetRevealT()
+{
+    __asm {
+        pushfd
+        pushad
+        movzx edx, al
+        push  edx
+        movzx edx, byte ptr [esi + 0x27]
+        push  edx
+        movzx ecx, cl
+        push  ecx
+        push  dword ptr [ebp - 0xD8]
+        call  OnNetRevealT
+        add   esp, 16
+        popad
+        popfd
+        mov   dword ptr [ebp - 0x160], edx
+        mov   byte ptr [esi + 0x27], al
+        jmp   dword ptr [g_tNetRevealResume]
+    }
+}
+
 } // namespace
+
+// The network game's sync diagnostics, Thinker side (netsync.cpp). The pinned build only, every site byte-checked;
+// independent of the AI filter's groups (observation only), and run before InstallNetSync. Each piece goes in on its
+// own and the line names each; a detour's continuation is stored before its jump is written.
+namespace {
+bool DetourSlot(uint32_t off, const BYTE* head, size_t n, void* hook, void** slot)
+{
+    BYTE* fn = g_base + off;
+    if (n < 5 || n > 16 || memcmp(fn, head, n) != 0) return false;
+    BYTE* tramp = static_cast<BYTE*>(VirtualAlloc(nullptr, 32, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+    if (!tramp) return false;
+    memcpy(tramp, fn, n);
+    tramp[n] = 0xE9;
+    const int32_t back = static_cast<int32_t>((fn + n) - (tramp + n + 5));
+    memcpy(tramp + n + 1, &back, 4);
+    FlushInstructionCache(GetCurrentProcess(), tramp, n + 5);
+    *slot = tramp;
+    BYTE patch[16];
+    memset(patch, 0x90, sizeof patch);
+    patch[0] = 0xE9;
+    const int32_t fwd = static_cast<int32_t>(static_cast<BYTE*>(hook) - (fn + 5));
+    memcpy(patch + 1, &fwd, 4);
+    return WriteCode(fn, patch, n);
+}
+} // namespace
+
+void InstallThinkerNetSync()
+{
+    uintptr_t lo, hi;
+    if (!ThinkerLoaded()) return;                           // netsync.cpp's own line covers a game without Thinker
+    if (!NetSyncOn()) return;                               // [UIMod] DebugLog off: no detour and no line (netsync.cpp)
+    static const char kOff[] = "[uimod] thinker: network-game sync lines: NOT installed (not the supported Thinker "
+                               "build: no per-faction points, bombard orders, reveals or resynch lines)\n";
+    if (!ThinkerRange(&lo, &hi) || !ThinkerOnPin()) { UimodLog(kOff); return; }
+    g_base = reinterpret_cast<BYTE*>(lo);
+    const IMAGE_DOS_HEADER* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(g_base);
+    const IMAGE_NT_HEADERS32* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(g_base + dos->e_lfanew);
+    if (nt->FileHeader.TimeDateStamp != kStamp || nt->OptionalHeader.SizeOfImage != kSizeOfImage) { UimodLog(kOff); return; }
+
+    // the per-faction points: Thinker's two functions, as the engine's own hosts reach them
+    const bool up = TransfersTo(At(kVA_EngineFactionUpkeep), 0xE9, g_base + kThinkerFactionUpkeep) &&
+                    DetourSlot(kThinkerFactionUpkeep, kFactionUpkeepHead, sizeof kFactionUpkeepHead,
+                               NetSyncUpkeepWrapper(), NetSyncUpkeepNext());
+    const bool et = TransfersTo(At(kVA_EngineEnemyTurnSite), 0xE8, g_base + kThinkerEnemyTurn) &&
+                    DetourSlot(kThinkerEnemyTurn, kEnemyTurnHead, sizeof kEnemyTurnHead, NetSyncEnemyTurnWrapper(),
+                               NetSyncEnemyTurnNext());
+    // the resynch: the 12 calls through Thinker's NetDaemon_synch pointer in its net_upkeep resynch switch
+    uint32_t ptr = 0;
+    memcpy(&ptr, g_base + kNetSynchPtr, 4);
+    bool rs = ptr == reinterpret_cast<uintptr_t>(At(kVA_NetDaemonSynch));
+    for (uint32_t site : kNetResynchCalls) {
+        uint32_t abs = 0;
+        memcpy(&abs, g_base + site + 2, 4);
+        rs = rs && g_base[site] == 0xFF && g_base[site + 1] == 0x15 && abs == reinterpret_cast<uintptr_t>(g_base + kNetSynchPtr);
+    }
+    if (rs) NetSyncSetThinkerResynch(reinterpret_cast<uintptr_t>(g_base + kNetResynchCalls[0] + 6),
+                                     reinterpret_cast<uintptr_t>(g_base + kNetResynchCalls[kNumResynchCalls - 1] + 6));
+    // the bombard order: Thinker's action_destroy (the engine's is a jmp here)
+    const bool od = TransfersTo(At(kVA_EngineDestroy), 0xE9, g_base + kThinkerDestroy) &&
+                    DetourSlot(kThinkerDestroy, kDestroyHead, sizeof kDestroyHead, NetSyncDestroyWrapper(),
+                               NetSyncDestroyNext());
+    // the reveal: the battle wrapper first (it finishes the line), then the stub
+    const bool bw = DetourSlot(kModBattleFight2, kBattleFight2Head, sizeof kBattleFight2Head, NetSyncBattleWrapper(),
+                               NetSyncBattleNext());
+    const bool reveal = BytesAtT(kWBf2AtkIdStore) && BytesAtT(kWNetRevealOldVis) && BytesAtT(kWNetRevealStore);
+    bool rv = false;
+    if (reveal) {
+        static_assert(kNetRevealSiteLen >= 5 && kNetRevealSiteLen <= 16, "the reveal stub's jmp: 5..16 bytes");
+        g_tNetRevealResume = g_base + kNetRevealResume;
+        BYTE patch[16];
+        memset(patch, 0x90, sizeof patch);
+        patch[0] = 0xE9;
+        const int32_t rel = static_cast<int32_t>(reinterpret_cast<BYTE*>(&StubNetRevealT) - (g_base + kNetRevealSite + 5));
+        memcpy(patch + 1, &rel, 4);
+        rv = WriteCode(g_base + kNetRevealSite, patch, kNetRevealSiteLen);
+    }
+    auto ok = [](bool b) { return b ? "installed" : "NOT installed (unexpected bytes)"; };
+    Log("[uimod] thinker: network-game sync lines: upkeep points %s, ai points %s, resynch callers %s, bombard orders "
+        "%s, combat reveal line %s (after the battle: %s)\n", ok(up), ok(et), ok(rs), ok(od), ok(rv), ok(bw));
+}
 
 void InstallThinkerArtilleryGroups();   // below
 
@@ -561,8 +678,8 @@ void InstallThinkerAiVis()
     const IMAGE_DOS_HEADER* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(g_base);
     const IMAGE_NT_HEADERS32* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(g_base + dos->e_lfanew);
     if (nt->FileHeader.TimeDateStamp != kStamp || nt->OptionalHeader.SizeOfImage != kSizeOfImage) {
-        Log("[uimod] thinker: thinker.dll (stamp 0x%08X, image 0x%X) is not the 5.5 build this mod was measured on "
-            "(0x%08X, 0x%X) -> the AI perception filter is OFF for this game\n",
+        Log("[uimod] thinker: thinker.dll (stamp 0x%08X, image 0x%X) is not the " UIMOD_THINKER_SUPPORTED_VERSION
+            " build this mod was measured on (0x%08X, 0x%X) -> the AI perception filter is OFF for this game\n",
             static_cast<unsigned>(nt->FileHeader.TimeDateStamp), static_cast<unsigned>(nt->OptionalHeader.SizeOfImage),
             kStamp, kSizeOfImage);
         AiVisSetThinkerGroups(false, false, false, false);
@@ -575,17 +692,16 @@ void InstallThinkerAiVis()
     for (uint32_t s : kSitesStackSearch) if (!IsCallTo(g_base + s, g_base + kStackSearch))   bad = "a stack_search call site";
     for (uint32_t s : kSitesAllowCombat) if (!IsCallTo(g_base + s, g_base + kAllowCombat))   bad = "the allow_combat call site";
     for (const StubSite& st : kStubs)
-        if (!IsCallTo(g_base + st.site, g_base + kAtWar) || memcmp(g_base + st.witness, st.bytes, 4) != 0) bad = "a unit-loop at_war site";
-    if (!IsCallTo(g_base + kSitePillageFight, g_base + kModBattleFight) || memcmp(g_base + kPillageWitness, kPillageWitnessBytes, 4) != 0)
+        if (!IsCallTo(g_base + st.site, g_base + kAtWar) || memcmp(g_base + st.witness, st.bytes, st.n) != 0) bad = "a unit-loop at_war site";
+    if (!IsCallTo(g_base + kSitePillageFight, g_base + kModBattleFight) ||
+        memcmp(g_base + kPillageWitness, kPillageWitnessBytes, sizeof kPillageWitnessBytes) != 0)
         bad = "the pillage bombardment's combat call";
-    if (!IsCallTo(g_base + kSiteAirdropPact, g_base + kHasPact) || memcmp(g_base + kAirdropPactWitness, kAirdropPactWitnessBytes, 3) != 0)
+    if (!IsCallTo(g_base + kSiteAirdropPact, g_base + kHasPact) ||
+        memcmp(g_base + kAirdropPactWitness, kAirdropPactWitnessBytes, sizeof kAirdropPactWitnessBytes) != 0)
         bad = "allow_airdrop's has_pact site";
-    {
-        const BYTE* a = g_base + kThinkerAirdrop;
-        uint32_t imm; memcpy(&imm, a + 2, 4);
-        static const BYTE tail[4] = { 0x57, 0x56, 0x53, 0x83 };    // push edi ; push esi ; push ebx ; sub esp,..
-        if (a[0] != 0x55 || a[1] != 0xBA || imm < lo || imm >= hi || memcmp(a + 6, tail, 4) != 0) bad = "Thinker's action_airdrop prologue";
-    }
+    // the detoured bytes, then the next opcode: it proves an instruction starts where the copy ends
+    if (memcmp(g_base + kThinkerAirdrop, kThinkerAirdropPrologue, sizeof kThinkerAirdropPrologue) != 0)
+        bad = "Thinker's action_airdrop prologue";
     if (!TransfersTo(At(kVA_EngineAirdrop), 0xE9, g_base + kThinkerAirdrop)) bad = "the engine's action_airdrop jump (not to Thinker's)";
     uint32_t ptr; memcpy(&ptr, g_base + kEnemyMovePtr, 4);
     if (ptr != reinterpret_cast<uintptr_t>(At(kVA_EngineEnemyMove))) bad = "Thinker's enemy_move pointer";
@@ -595,8 +711,8 @@ void InstallThinkerAiVis()
     if (!TransfersTo(At(kVA_EngineOrderVeh), 0xE9, g_base + kOrderVeh)) bad = "the engine's order_veh jump (not to Thinker's order_veh)";
     if (!TransfersTo(At(kVA_EnemyVehCallSite), 0xE8, g_base + kModEnemyMove)) bad = "enemy_veh's call (not to Thinker's mod_enemy_move)";
     if (bad) {
-        Log("[uimod] thinker: %s does not hold the expected 5.5 bytes (another mod on thinker.dll?) -> the AI perception "
-            "filter is OFF for this game\n", bad);
+        Log("[uimod] thinker: %s does not hold the expected " UIMOD_THINKER_SUPPORTED_VERSION " bytes (another mod on "
+            "thinker.dll?) -> the AI perception filter is OFF for this game\n", bad);
         AiVisSetThinkerGroups(false, false, false, false);
         return;
     }
@@ -609,7 +725,8 @@ void InstallThinkerAiVis()
     g_allowCombat = reinterpret_cast<FAllowCombat>(g_base + kAllowCombat);
 
     // the bump first: without it a filtered unit walking into a hidden stack would attack it blind
-    g_orderVehTramp = reinterpret_cast<FOrder>(DetourEntry6(g_base + kOrderVeh, &HookThinkerOrderVeh));
+    static_assert(kOrderVehLen == sizeof kOrderVehPrologue, "order_veh's detour copies exactly the bytes it checks");
+    g_orderVehTramp = reinterpret_cast<FOrder>(DetourEntryN(g_base + kOrderVeh, kOrderVehLen, &HookThinkerOrderVeh));
     if (!g_orderVehTramp) {
         UimodLog("[uimod] thinker: order_veh detour failed -> the AI perception filter is OFF for this game\n");
         AiVisSetThinkerGroups(false, false, false, false);
@@ -622,28 +739,32 @@ void InstallThinkerAiVis()
     for (const StubSite& st : kStubs)    sites += Retarget(g_base + st.site, st.stub) ? 1 : 0;
     sites += Retarget(g_base + kSitePillageFight, &WrapPillageFight) ? 1 : 0;
     sites += Retarget(g_base + kSiteAirdropPact, &StubHasPactIdxEbx) ? 1 : 0;
-    void* airdropTramp = DetourEntry6(g_base + kThinkerAirdrop, AiVisAirdropWrapper());
+    static_assert(kThinkerAirdropDetourLen < sizeof kThinkerAirdropPrologue, "the airdrop check covers the copied bytes");
+    void* airdropTramp = DetourEntryN(g_base + kThinkerAirdrop, kThinkerAirdropDetourLen, AiVisAirdropWrapper());
     if (airdropTramp) AiVisAirdropSetNext(airdropTramp);
     else UimodLog("[uimod] thinker: action_airdrop detour failed -> airdrop diversion off under Thinker\n");
     // zone of control: Thinker's three ports onto the hidden-unit exemption (its planner and order_veh use these)
     const char* zocState = "NOT detoured";
     if (ZocPortsLookRight(lo, hi)) {
-        g_zocAnyTramp = reinterpret_cast<FZoc>(DetourEntryN(g_base + kModZocAny, 6, &HookThinkerZocAny));
-        if (g_zocAnyTramp) g_zocVehTramp = reinterpret_cast<FZoc>(DetourEntryN(g_base + kModZocVeh, 6, &HookThinkerZocVeh));
-        if (g_zocVehTramp) g_zocSeaTramp = reinterpret_cast<FZoc>(DetourEntryN(g_base + kModZocSea, 9, &HookThinkerZocSea));
+        static_assert(kModZocAnyImm + 4 <= kModZocAnyLen && kModZocSeaImm + 4 <= kModZocSeaLen &&
+                      kModZocVehLen == sizeof kZocVehHead, "the ZOC detours copy the bytes they check");
+        g_zocAnyTramp = reinterpret_cast<FZoc>(DetourEntryN(g_base + kModZocAny, kModZocAnyLen, &HookThinkerZocAny));
+        if (g_zocAnyTramp) g_zocVehTramp = reinterpret_cast<FZoc>(DetourEntryN(g_base + kModZocVeh, kModZocVehLen, &HookThinkerZocVeh));
+        if (g_zocVehTramp) g_zocSeaTramp = reinterpret_cast<FZoc>(DetourEntryN(g_base + kModZocSea, kModZocSeaLen, &HookThinkerZocSea));
         // the three are installed in order and each only after the one before it, so the count names which stand
         const int zocDone = (g_zocAnyTramp ? 1 : 0) + (g_zocVehTramp ? 1 : 0) + (g_zocSeaTramp ? 1 : 0);
         if (zocDone == 3) {
             zocState = "detoured";
         } else {
             if (zocDone > 0) zocState = "PARTIALLY detoured";
-            Log("[uimod] thinker: mod_zoc_* detour failed after %d of 3 (mod_zoc_any %s, mod_zoc_veh %s, mod_zoc_sea %s) -> "
+            Log("[uimod] thinker: zoc_* detour failed after %d of 3 (zoc_any %s, zoc_veh %s, zoc_sea %s) -> "
                 "undetected hidden units still exert zone of control on Thinker's AI%s\n", zocDone,
                 g_zocAnyTramp ? "detoured" : "not", g_zocVehTramp ? "detoured" : "not", g_zocSeaTramp ? "detoured" : "not",
                 zocDone > 0 ? " through the ones not detoured" : "");
         }
     } else {
-        UimodLog("[uimod] thinker: mod_zoc_* do not hold the expected 5.5 bytes -> undetected hidden units still exert zone of control on Thinker's AI\n");
+        UimodLog("[uimod] thinker: zoc_* do not hold the expected " UIMOD_THINKER_SUPPORTED_VERSION " bytes -> undetected hidden "
+                 "units still exert zone of control on Thinker's AI\n");
     }
     const uint32_t wrapper = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(AiVisEnemyMoveWrapper()));
     const bool ptrOk = WriteCode(g_base + kEnemyMovePtr, &wrapper, 4);
@@ -651,9 +772,9 @@ void InstallThinkerAiVis()
     const unsigned total = static_cast<unsigned>(sizeof kSitesNonAlly / 4 + sizeof kSitesStackSearch / 4 +
                                                  sizeof kSitesAllowCombat / 4 + sizeof kStubs / sizeof kStubs[0] + 2);
     const bool partial = static_cast<unsigned>(sites) != total || !ptrOk;
-    Log("[uimod] thinker: AI perception filter ported into thinker.dll 5.5%s: %d/%u planner sites re-pointed "
+    Log("[uimod] thinker: AI perception filter ported into thinker.dll " UIMOD_THINKER_SUPPORTED_VERSION "%s: %d/%u planner sites re-pointed "
         "(non_ally_in_tile, stack_search, allow_combat, two unit-loop at_war stubs, the pillage bombardment, allow_airdrop's pact check), order_veh bump detoured (trampoline %p), "
-        "engine enemy_move pointer %s, airdrop diversion on Thinker's action_airdrop %s, zone of control (mod_zoc_any/veh/sea) %s -> Thinker's AI plans against the units it has actually seen\n",
+        "engine enemy_move pointer %s, airdrop diversion on Thinker's action_airdrop %s, zone of control (zoc_any/veh/sea) %s -> Thinker's AI plans against the units it has actually seen\n",
         partial ? " PARTIALLY (a write failed; some planner paths still see hidden units)" : "", sites, total,
         g_orderVehTramp, ptrOk ? "wrapped" : "NOT wrapped (write failed)", airdropTramp ? "detoured" : "NOT detoured",
         zocState);
@@ -661,26 +782,29 @@ void InstallThinkerAiVis()
     AiVisThinkerHalfInstalled();                                // aivis.cpp Enabled(): under Thinker the filter needs this half
 }
 
-// The four 1.0.1 groups' Thinker halves (pinned to 5.5 by the checks above; each group all-or-nothing; every check of
-// every group runs before any of them writes, since fix 1's witnesses overlap fix 4's site).
+// The 1.0.1 groups' Thinker halves (pinned to 5.6 by the checks above; each group all-or-nothing; every check of every
+// group runs before any of them writes). Under Thinker fix 1 is not installed (owner 2026-11-24): Thinker's own attacker
+// reveal runs, so fixes 2..4 are the only groups here and nothing of fix 1 is checked or written in thinker.dll.
 void InstallThinkerArtilleryGroups()
 {
-    const bool chk1 = BytesAtT(kRevealSite, "83 BD 2C FF FF FF 01 0F 84 85 33 00 00") && BytesAtT(0xA73A3, "89 BD 28 FF FF FF") &&
-                      BytesAtT(0xA7980, "0F B6 85 DB FE FF FF 89 85 F8 FE FF FF") &&
-                      BytesAtT(0xAB3E0, "8B B5 F8 FE FF FF 89 34 24 E8") && BytesAtT(0xA9965, "8B B5 28 FF FF FF");
     const bool chk2 = IsCallTo(g_base + kBombScanCall, g_base + kModStackCheck) &&
-                      BytesAtT(0xA1373, "8B 7C 24 2C C7 44 24 10 FF FF FF FF C7 44 24 0C FF FF FF FF 89 7C 24 08 C7 44 24 04 0F 00 00 00 89 04 24") &&
-                      BytesAtT(0xA13A3, "8B 44 24 60");
+                      BytesAtT(kWBombScanArgs) &&       // the scan's argument stores: stack_check(stack, 15, owner, -1, -1)
+                      BytesAtT(kWPillageWitness);       // the firer, [esp+0x60]
     const bool pill = IsCallTo(g_base + kSitePillageFight, reinterpret_cast<const BYTE*>(&WrapPillageFight));   // ours since the install above
     const bool chk3 = pill && IsCallTo(g_base + kDestroySkipCall, g_base + kThinkerVehSkip) &&
-                      BytesAtT(0xA0AE9, "8B 44 24 60 89 04 24") && BytesAtT(0xA0AFA, "C7 00 00 00 00 00") &&
+                      BytesAtT(kWDestroySkipArgs) && BytesAtT(kWDestroyZeroFlags) &&
                       TransfersTo(At(kVA_EngineDestroy), 0xE9, g_base + kThinkerDestroy) &&
-                      BytesAtT(kNerveSite, "8B B5 44 FF FF FF 25 FF FF F7 FF 89 46 04") && BytesAtT(kNerveJoin, "A1");
+                      BytesAtT(kWNerveSite) && BytesAtT(kWNerveJoin) &&
+                      BytesAtT(kWNerveJoinNext);   // the join goes on: mov edx,[eax] ; mov eax,[ebp-0xBC]
     const bool chk4 = IsCallTo(g_base + kArtySpCall, g_base + kModBattleFight) &&
                       IsCallTo(g_base + kArtyNetCall, g_base + kModBattleFight) &&
-                      BytesAtT(kAskSite, "0F B6 85 DB FE FF FF 89 85 F8 FE FF FF") && BytesAtT(0xA7733, "0F 85 47 02 00 00") &&
-                      BytesAtT(kAskCancel, "8D 65 F0 59 5B 5E 5F 5D 8D 61 FC C3") &&
-                      BytesAtT(0xA7520, "66 89 85 D8 FE FF FF");   // the defender's unit id word, [ebp-0x128]
+                      BytesAtT(kWAskSite) && BytesAtT(kWAskJne) &&
+                      BytesAtT(kWAskCancel) &&
+                      BytesAtT(kWBf2AtkIdStore) &&        // the attacker id, [ebp-0xD8]
+                      BytesAtT(kWBf2CombatTypeLoad) &&    // combat_type, [ebp-0xD4] (mov eax,[ebp-0xD4])
+                      BytesAtT(kWBf2DefUnitWord) &&       // the defender's unit id word, [ebp-0x148]
+                      BytesAtT(kWBf2MapWinOwnerStore) &&  // MapWin's owner, [ebp-0x11C]
+                      BytesAtT(kWBf2AtkFactionStore);     // the attacker's faction, [ebp-0xF8]
 
     auto siteJmp = [](uint32_t off, size_t n, void* stub) -> bool {
         BYTE patch[16];
@@ -692,11 +816,7 @@ void InstallThinkerArtilleryGroups()
         return WriteCode(g_base + off, patch, n);
     };
 
-    bool ok1 = false, ok2 = false, ok3 = false, ok4 = false;
-    if (chk1) {
-        g_tRevealResume = g_base + kRevealResume;
-        ok1 = siteJmp(kRevealSite, 7, &StubCombatRevealT);
-    }
+    bool ok2 = false, ok3 = false, ok4 = false;
     if (chk2) {
         g_modStackCheck = reinterpret_cast<FStackCk5>(g_base + kModStackCheck);
         ok2 = Retarget(g_base + kBombScanCall, &StubBombardStackCheckT);
@@ -707,18 +827,18 @@ void InstallThinkerArtilleryGroups()
         g_tNerveJoin = g_base + kNerveJoin;
         // the record first (harmless alone), the nerve gate last: a failed write leaves nothing half-active (the duel
         // itself only runs when AiVisSetThinkerGroups reports this group on)
-        ok3 = Retarget(g_base + kDestroySkipCall, &WrapDestroySkipT) && siteJmp(kNerveSite, 6, &StubNerveGateT);
+        ok3 = Retarget(g_base + kDestroySkipCall, &WrapDestroySkipT) && siteJmp(kNerveSite, kNerveSiteLen, &StubNerveGateT);
     }
     if (chk4) {
         g_tAskResume = g_base + kAskResume;
         g_tAskCancel = g_base + kAskCancel;
         // the marks first (a mark nobody consumes is reset by its own wrapper), the ask stub last
         ok4 = Retarget(g_base + kArtySpCall, &WrapArtyFightT) && Retarget(g_base + kArtyNetCall, &WrapArtyFightT) &&
-              siteJmp(kAskSite, 7, &StubPreAttackT);
+              siteJmp(kAskSite, kAskSiteLen, &StubPreAttackT);
     }
-    if (!chk1 || !chk2 || !chk3 || !chk4)
-        Log("[uimod] thinker: 1.0.1 byte checks: reveal %s, bombard scan %s, duel %s, hasty ask %s (a failed group stays as Thinker has it)\n",
-            chk1 ? "ok" : "FAILED", chk2 ? "ok" : "FAILED", chk3 ? "ok" : "FAILED", chk4 ? "ok" : "FAILED");
+    if (!chk2 || !chk3 || !chk4)
+        Log("[uimod] thinker: 1.0.1 byte checks: bombard scan %s, duel %s, hasty ask %s (a failed group stays as Thinker has it)\n",
+            chk2 ? "ok" : "FAILED", chk3 ? "ok" : "FAILED", chk4 ? "ok" : "FAILED");
     // the duel never runs without the scan skip: otherwise a human (or a filtered AI) could duel a stack it never saw
-    AiVisSetThinkerGroups(ok1, ok2, ok3 && ok2, ok4);
+    AiVisSetThinkerGroups(false, ok2, ok3 && ok2, ok4);   // fix 1: Thinker's own
 }

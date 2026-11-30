@@ -40,6 +40,18 @@ F_NETMSG_POP, NETMSG = 0x47A890, 0x805338   # NetMsg_pop: thiscall (ecx = the ti
                                             # reads its label from the DEFAULT script file (its last arg is unused)
 F_SET_DEF_FILE, DEF_FILE = 0x6043D0, 0x9B8AA8   # BasePop_set_def_file(name) cdecl -> 0 / 3 (> 12 chars); char[13]
 F_ASK_RET = 0x506A70         # the fake fight's return path when it chains into AskHastyEngine
+CURRENT_TURN = 0x9A64D4      # what aivis.cpp's g_curTurn points at (the per-turn counters roll on it)
+DIR_DX, DIR_DY = 0x66EF50, 0x66EF74   # the engine's 8-direction offsets (zone of control's neighbours)
+F_T_SEARCH, F_T_ALLOW = 0x5FFF00, 0x5FFF10   # where these tests point Thinker's stack_search / allow_combat (fakes)
+F_ZOC = 0x5FFF20             # ... and the zoc_* hooks' trampolines (the original's answer)
+F_ORDER_TRAMP, F_T_NONALLY, F_T_ATWAR, F_T_HASPACT, F_AIRDROP_NEXT = 0x5FFF30, 0x5FFF40, 0x5FFF50, 0x5FFF60, 0x5FFF70
+F_VEH_WHO, F_ANYTHING_AT, F_SPOT_STACK, F_BASE_AT, F_DROP_RANGE = 0x500250, 0x5798E0, 0x5B58E0, 0x4E3A50, 0x500320
+F_LOG = 0x5FFF80             # where netsync.cpp's log pointer is aimed (the recorder)
+
+# the per-turn counters (aivisstats_core.h): Stats = turn, openState, lastState, humans, then int c[8][kKinds]
+_CORE = (SRC / "aivisstats_core.h").read_text(encoding="utf-8")
+KINDS = re.findall(r"^\s*(k\w+)", _CORE[_CORE.index("enum Kind {"):_CORE.index("    kKinds")], re.M)
+STATS_C = 16
 
 # ---- layouts: Thinker's packed headers are the reference (test_layouts_match_thinker pins every one) ----
 VEH_SIZE, FACTION_SIZE, UNIT_SIZE, MAP_SIZE = 0x34, 0x20CC, 0x34, 0x2C
@@ -121,14 +133,22 @@ def test_layouts_match_thinker():
 
 # ---- the machine ----------------------------------------------------------------------------------------------------
 
+
+def _skip_e2e(msg: str) -> None:
+    """A missing input is a skip, and a failure under LONGEVITY_REQUIRE_E2E."""
+    import os
+    if os.environ.get("LONGEVITY_REQUIRE_E2E"):
+        pytest.fail(msg + " -- LONGEVITY_REQUIRE_E2E is set, so this is a failure, not a skip.")
+    pytest.skip(msg)
+
 @pytest.fixture(scope="module")
 def build():
     pefile = pytest.importorskip("pefile")
     pytest.importorskip("unicorn")
     from pdbsyms import Pdb, image_symbols
     if not DLL.exists() or not PDB.exists():
-        pytest.skip("uimod.dll / uimod.pdb not built (src\\uimod\\build.bat)")
-    newest = max((SRC / n).stat().st_mtime for n in ("aivis.cpp", "aivis.h", "thinkeraivis.cpp"))
+        _skip_e2e("uimod.dll / uimod.pdb not built (src\\uimod\\build.bat)")
+    newest = max((SRC / n).stat().st_mtime for n in ("aivis.cpp", "aivis.h", "thinkeraivis.cpp", "thinker_pin.h"))
     assert DLL.stat().st_mtime >= newest, "uimod.dll is older than its sources: rebuild before trusting these tests"
     pe = pefile.PE(str(DLL))
     cv = [d.struct for d in pe.DIRECTORY_ENTRY_DEBUG if d.struct.Type == 2][0]   # CodeView: 'RSDS' + GUID + age
@@ -139,20 +159,24 @@ def build():
     syms = image_symbols(PDB, DLL, "\\aivis.obj")
     tsyms = image_symbols(PDB, DLL, "\\thinkeraivis.obj")
     thinker_state = image_symbols(PDB, DLL, "\\thinkerversion.obj")["g"]   # thinkerversion.cpp's `Detected g`
+    nsy = image_symbols(PDB, DLL, "\\netsync.obj")
+    # netsync.cpp's log pointer (its lines and the host's mask line) and its [UIMod] DebugLog flag
+    log_ptr = {"g_log": nsy["g_log"], "g_on": nsy["g_on"]}
     imports = {imp.address: imp.name.decode() for e in pe.DIRECTORY_ENTRY_IMPORT for imp in e.imports if imp.name}
-    return pe.OPTIONAL_HEADER.ImageBase, bytes(pe.get_memory_mapped_image()), syms, tsyms, imports, thinker_state
+    return (pe.OPTIONAL_HEADER.ImageBase, bytes(pe.get_memory_mapped_image()), syms, tsyms, imports, thinker_state,
+            log_ptr)
 
 
-_BOOLS = {"g_coreOk", "g_netOk", "g_netValid", "g_hostSentValid", "g_revealOk", "g_bombardOk", "g_duelOk", "g_askOk",
+_BOOLS = {"g_coreOk", "g_thinkerHalf", "g_netOk", "g_netValid", "g_hostSentValid", "g_revealOk", "g_bombardOk", "g_duelOk", "g_askOk",
           "g_duelFileOk"}
 
 
 class Game:
     """One fresh machine: the DLL, fake engine memory, fake engine functions."""
 
-    def __init__(self, build):
+    def __init__(self, build, debuglog=True):
         from unicorn import Uc, UC_ARCH_X86, UC_MODE_32, UC_HOOK_CODE
-        base, img, self.syms, self.tsyms, imports, thinker_state = build
+        base, img, self.syms, self.tsyms, imports, thinker_state, log_ptr = build
         uc = self.uc = Uc(UC_ARCH_X86, UC_MODE_32)
         uc.mem_map(base, (len(img) + 0xFFF) & ~0xFFF)
         uc.mem_write(base, img)
@@ -167,9 +191,14 @@ class Game:
         uc.hook_add(UC_HOOK_CODE, self._imp, begin=IMPS, end=IMPS + 0x1000)
         uc.hook_add(UC_HOOK_CODE, self._engine, begin=GAME_LO, end=GAME_HI)
         self.calls: list[tuple] = []
+        self.log: list[str] = []         # the lines netsync.cpp's log pointer writes (aimed at F_LOG below)
+        self.tick = 0                    # what the fake GetTickCount64 answers (ms)
         self.vehs: list[tuple[int, int]] = []
         self.veh_at_pick = "last"        # which stack member the fake veh_at returns (the rules must walk to the top)
         self.fight_ret, self.popp_ret, self.speed = 1, 0, 3
+        self.stack_ret = 7               # the fake stack_check's answer (the engine's, or Thinker's port)
+        self.search_ret, self.allow_ret = 1, 0   # the fake Thinker stack_search / allow_combat answers
+        self.nonally_ret, self.diplo_ret, self.drop_ret = 1, 1, 1   # non_ally_in_tile, at_war / has_pact, action_airdrop
         self.fight_declines = False      # the fake fight sets g_duelDeclined (the DUELHASTY "lose the turn" answer)
         self.fight_asks = None           # (ctype, defUnit): the fake fight reaches the pre-attack point
         self.error = None
@@ -193,10 +222,19 @@ class Game:
             self.uc.mem_write(UNITS + u * UNIT_SIZE, name + b"\0")
         self.uc.mem_write(UNITS + U_CLOAK_ARTY * UNIT_SIZE + U_ABILITY, struct.pack("<I", 0x04))   # ABL_CLOAKED
         self.w32(self.syms["g_vehs"], VEHS)
+        self.w32(log_ptr["g_log"], F_LOG)
+        # netsync.cpp's lines are DebugLog=1 only (NetSyncOn, at install, which these tests do not run): on by default
+        uc.mem_write(log_ptr["g_on"], bytes([1 if debuglog else 0]))
         self.w32(self.tsyms["g_vehs"], VEHS)
         self.w32(self.tsyms["g_battleFight"], F_FIGHT)
         # everything installed and in force for single player
         self.dll(g_coreOk=1, g_netOk=1, g_revealOk=1, g_bombardOk=1, g_duelOk=1, g_askOk=1, g_duelFileOk=1, g_local=1)
+        # the carrier rides message_data's entry: WrapUpkeepSend forwards through the trampoline pointer, which here
+        # is the fake engine's message_data itself
+        self.dll(g_msgDataNext=F_MSG)
+        # the per-turn counters are live (InstallAiVisibility points g_curTurn at CurrentTurn)
+        self.w32(CURRENT_TURN, 1)
+        self.dll(g_curTurn=CURRENT_TURN)
         self.humans(1)
         self.w32(CURPLAYER, 1)
 
@@ -223,6 +261,12 @@ class Game:
 
     def get(self, k):
         return self.r8(self.syms[k]) if k in _BOOLS else self.r32(self.syms[k])
+
+    def counts(self):
+        """The current turn's nonzero counts: {(faction, kind name): n} (aivisstats::Stats::c)."""
+        n = len(KINDS)
+        raw = struct.unpack(f"<{8 * n}i", self.uc.mem_read(self.syms["g_stats"] + STATS_C, 4 * 8 * n))
+        return {(f, KINDS[k]): raw[f * n + k] for f in range(8) for k in range(n) if raw[f * n + k]}
 
     def humans(self, *factions):
         self.uc.mem_write(FACTION_STATUS, bytes([sum(1 << f for f in factions)]))
@@ -341,11 +385,25 @@ class Game:
             uc.reg_write(UC_X86_REG_ESP, esp + 8)     # stdcall, one argument
             uc.reg_write(UC_X86_REG_EIP, ra)
             return
+        if name == "GetTickCount64":                  # netsync.cpp's writer stamps each write (stdcall, no args)
+            from unicorn.x86_const import UC_X86_REG_EDX
+            esp = uc.reg_read(UC_X86_REG_ESP)
+            ra = struct.unpack("<I", uc.mem_read(esp, 4))[0]
+            uc.reg_write(UC_X86_REG_EAX, self.tick & 0xFFFFFFFF)
+            uc.reg_write(UC_X86_REG_EDX, self.tick >> 32)
+            uc.reg_write(UC_X86_REG_ESP, esp + 4)
+            uc.reg_write(UC_X86_REG_EIP, ra)
+            return
         self.error = f"unexpected import call: {name}"
         uc.emu_stop()
 
     def _engine(self, uc, addr, size, _):
         from unicorn.x86_const import UC_X86_REG_ESP, UC_X86_REG_EIP, UC_X86_REG_EAX
+        if addr == F_LOG:
+            (p,) = self._args(uc, 1)
+            raw = bytes(uc.mem_read(p, 2048))
+            self.log.append(raw[:raw.index(b"\0")].decode("latin-1"))
+            return self._ret(uc, 0)
         if addr == F_VEH_AT:
             x, y = self._args(uc, 2)
             ids = [j for j, p in enumerate(self.vehs) if p == (x, y)]
@@ -357,7 +415,40 @@ class Game:
             return self._ret(uc, 0x7FFFFF00 | int(CAN_ARTY.get(unit, False)))   # junk above al
         if addr == F_STACK_CHECK:
             self.calls.append(("stack_check",) + self._args(uc, 5))
-            return self._ret(uc, 7)
+            return self._ret(uc, self.stack_ret)
+        if addr == F_T_SEARCH:
+            self.calls.append(("stack_search",) + self._args(uc, 5))
+            return self._ret(uc, self.search_ret)
+        if addr in (F_VEH_WHO, F_ANYTHING_AT):    # the faction of the tile's first unit, or -1
+            x, y = self._args(uc, 2)
+            ids = [j for j, p in enumerate(self.vehs) if p == (x, y)]
+            self.calls.append(("veh_who" if addr == F_VEH_WHO else "anything_at", x, y))
+            return self._ret(uc, self.vfield(ids[0], V_FACTION, "<B") if ids else -1)
+        if addr == F_SPOT_STACK:
+            self.calls.append(("spot_stack",) + self._args(uc, 2))
+            return self._ret(uc, 0)
+        if addr == F_BASE_AT:
+            return self._ret(uc, -1)
+        if addr == F_DROP_RANGE:
+            return self._ret(uc, 10)
+        if addr == F_ORDER_TRAMP:
+            self.calls.append(("order_veh",) + self._args(uc, 3))
+            return self._ret(uc, 1)
+        if addr == F_T_NONALLY:
+            self.calls.append(("non_ally",) + self._args(uc, 3))
+            return self._ret(uc, self.nonally_ret)
+        if addr in (F_T_ATWAR, F_T_HASPACT):
+            self.calls.append(("at_war" if addr == F_T_ATWAR else "has_pact",) + self._args(uc, 2))
+            return self._ret(uc, self.diplo_ret)
+        if addr == F_AIRDROP_NEXT:
+            self.calls.append(("airdrop",) + self._args(uc, 4))
+            return self._ret(uc, self.drop_ret)
+        if addr == F_ZOC:
+            self.calls.append(("zoc",) + self._args(uc, 3))
+            return self._ret(uc, 3)
+        if addr == F_T_ALLOW:
+            self.calls.append(("allow_combat",) + self._args(uc, 4))
+            return self._ret(uc, self.allow_ret)
         if addr == F_FIGHT:
             args = self._args(uc, 5)
             self.calls.append(("fight", args, dict(
@@ -554,7 +645,11 @@ def _scan_expect(units, owner, ff, passed, dip, n, firer, local, bomb_ok=True, d
         on = n is None and rule(7, True, bomb_ok, n)         # single machine only: a human's seen bits are local
     else:
         on = False                                    # natives: the cloak half is vanilla
-    return peace or (on and units[passed][0] != ff and hidden)
+    if peace:
+        return "kBombIneligible"
+    if on and units[passed][0] != ff and hidden:
+        return "kBombAiHidden" if firer.startswith("ai") else "kBombHumanHidden"
+    return None
 
 
 def _scan(build, units, *, owner, diplo="war", firer="human", net=None, passed=0, local=1, groups=None, base=False):
@@ -569,15 +664,18 @@ def _scan(build, units, *, owner, diplo="war", firer="human", net=None, passed=0
     if base:
         g.base_at(7, 5)
     r = g.call("BombardStackCheck", ids[passed], 15, owner, -1, -1, actor)
-    skip = _scan_expect(units, owner, ff, passed, _dip(diplo), NETS[net] if net else None, firer, local,
+    kind = _scan_expect(units, owner, ff, passed, _dip(diplo), NETS[net] if net else None, firer, local,
                         bomb_ok=bool((groups or {}).get("g_bombardOk", 1)),
                         duel_ok=bool((groups or {}).get("g_duelOk", 1)), base=base,
                         reveal_ok=bool((groups or {}).get("g_revealOk", 1)))
-    if skip:
-        assert r == 0 and not g.named("stack_check"), "skipped: the scan sees no stack here"
+    # the engine's own answer is asked either way (a pure read; on a skip it is the count's evidence)
+    assert g.named("stack_check") == [("stack_check", ids[passed], 15, owner, -1, -1)]
+    if kind:
+        assert r == 0, "skipped: the scan sees no stack here"
+        assert g.counts() == {(ff, kind): 1}, "one count of the skip's own kind, for the firer"
     else:
-        assert r == 7 and g.named("stack_check") == [("stack_check", ids[passed], 15, owner, -1, -1)], \
-            "the engine's own answer"
+        assert r == 7, "the engine's own answer"
+        assert g.counts() == {}, "nothing changed, nothing counted"
     return g
 
 
@@ -604,7 +702,7 @@ def test_scan_gates(build, firer, local, square, net, groups):
 def test_scan_passes_by_at_war_artillery_in_a_base(build):
     """No silent BLOCK (user 2026-11-15): a base square cannot take a fair duel, so the scan goes on."""
     g = _scan(build, SQUARES["foreign_arty"], owner=-1, base=True)
-    assert not g.named("stack_check")
+    assert g.counts() == {(1, "kBombIneligible"): 1}
 
 
 @pytest.mark.parametrize("duel_ok", [1, 0])
@@ -617,7 +715,10 @@ def test_scan_firer_that_cannot_bombard_passes_every_stack(build, duel_ok):
     actor = g.veh(5, 5, 1, U_PLAIN)
     stack = g.veh(7, 5, 2, U_ARTY)
     r = g.call("BombardStackCheck", stack, 15, -1, -1, -1, actor)
-    assert (r == 0 and not g.named("stack_check")) if duel_ok else r == 7
+    if duel_ok:
+        assert r == 0 and g.counts() == {(1, "kBombIneligible"): 1}
+    else:
+        assert r == 7 and g.counts() == {}
 
 
 def test_scan_hidden_stack_in_a_base_is_seen(build):
@@ -689,6 +790,7 @@ def test_duel_fights_only_at_mutual_war(build, diplo, pick):
     else:
         assert not _fought(g) and r == 0, "BLOCK: no shot"
         assert not g.named("netmsg"), "a BLOCK says nothing"
+    assert g.counts() == {(1, "kDuelFought" if mutual_war(_dip(diplo), 1, 2) else "kDuelBlocked"): 1}
     _restored(g)
     assert not g.named("veh_skip")
 
@@ -765,6 +867,8 @@ def test_duel_safe_cases(build, case, blocks, kw):
     g.veh_at_pick = "last"
     r = g.call("WrapBombardDuel", actor, kw.get("offset", 2), 0, 0, 0)
     assert bool(_fought(g)) is not blocks and (r == 0) is blocks
+    assert g.counts() == {(g.vfield(actor, V_FACTION, "<B"), "kDuelBlocked" if blocks else "kDuelFought"): 1}, \
+        "one count, for the firer's faction as the duel saw it"
     if case == "wraps_west_edge":
         assert ("veh_at", MAP_W - 2, 5) in g.calls
     if case == "wraps_east_edge":
@@ -778,6 +882,7 @@ def test_duel_safe_cases(build, case, blocks, kw):
 def test_duel_bad_offset_is_never_fought(build, offset):
     g, actor = _duel(build)
     assert g.call("WrapBombardDuel", actor, offset, 0, 0, 0) == 0 and not _fought(g)
+    assert g.counts() == {(1, "kDuelBlocked"): 1}
 
 
 @pytest.mark.parametrize("why", ["client_follows_100_host", "client_nothing_received", "host_before_first_broadcast",
@@ -792,6 +897,7 @@ def test_duel_is_vanilla_when_bit_8_is_not_in_force(build, why):
     assert r == 1 and at["flags"] == 0x13 and at["cur"] == 0x77 and at["moves"] == g.speed and at["in_duel"] == 0, \
         "vanilla: the stale flags, no restored moves, no duel marker"
     assert not g.named("netmsg"), "vanilla's own path: no notice"
+    assert g.counts() == {}, "the repair did not act: nothing counted"
 
 
 @pytest.mark.parametrize("ask_ok", [1, 0])
@@ -816,6 +922,7 @@ def test_duel_declined_loses_the_turn(build, thinker):
     assert g.named("veh_skip") == [("veh_skip", actor)], "the declined firer is skipped after the call"
     assert bool(g.vfield(actor, V_STATE) & HAS_MOVED) is thinker, "Thinker parity: HAS_MOVED"
     assert g.get("g_duelDeclined") == 0
+    assert g.counts() == {(1, "kDuelDeclined"): 1}
 
 
 @pytest.mark.parametrize("thinker", [False, True])
@@ -824,6 +931,7 @@ def test_duel_block_parity(build, thinker):
     r = g.call("WrapPillageFight" if thinker else "WrapBombardDuel", actor, 2, 0, 0, 0, thinker=thinker)
     assert r == 0 and not _fought(g)
     assert bool(g.vfield(actor, V_STATE) & HAS_MOVED) is thinker
+    assert g.counts() == {(1, "kDuelBlocked"): 1}
 
 
 def test_thinker_duel_is_thinkers_own_call_when_inactive(build):
@@ -843,8 +951,10 @@ def test_thinker_pillage_keeps_the_hidden_tile_block_first(build, at, offset, wr
     assert ("veh_at",) + wraps_to in g.calls
     if filter_on:
         assert r == 0 and not _fought(g)
+        assert g.counts() == {(1, "kPillage"): 1}
     else:
         assert r == 1 and _fought(g)[0][2]["flags"] == 2, "the filter off: the repaired duel"
+        assert g.counts() == {(1, "kDuelFought"): 1}
 
 
 @pytest.mark.parametrize("recorded,popp,asked,fought", [
@@ -867,6 +977,11 @@ def test_duel_chain_through_duelhasty(build, recorded, popp, asked, fought):
         assert not popps
     assert r == (1 if fought else 0)
     assert g.named("veh_skip") == ([] if fought else [("veh_skip", actor)])
+    # DUELHASTY's answer counts in both groups (the question, and what the duel did)
+    want = {(1, "kDuelFought" if fought else "kDuelDeclined"): 1}
+    if asked:
+        want[(1, "kHastyAssault" if popp == 0 else "kHastyAwait")] = 1
+    assert g.counts() == want
 
 
 # ---- fix 4: the ask (AskHastyEngine -> AskHastyCore) ----------------------------------------------------------------
@@ -916,7 +1031,9 @@ def test_ask_hasty(build, case, answer):
     popps = g.named("popp")
     if not asks:
         assert r == 0 and not popps and not g.named("says")
+        assert g.counts() == {}, "no question, nothing counted"
         return
+    assert g.counts() == {(o.get("f", 1), "kHastyAssault" if answer == 0 else "kHastyAwait"): 1}
     redirect = o.get("mark", 1) == 2
     assert popps == [("popp", "uimod_duel" if redirect else "SCRIPT", "DUELHASTY" if redirect else "HASTY",
                       "bad_sm.pcx")]
@@ -1019,6 +1136,69 @@ def test_upkeep_send_advertises_installed_groups_and_latches(build, groups, loca
     assert g.get("g_hostSent") == mask and g.get("g_hostSentValid") == 1
 
 
+@pytest.mark.parametrize("thinker_half, bombard, reveal, on", [
+    (1, 1, 0, True),    # the pinned Thinker: fix 1 not installed, bit 6 rides the bombard group alone (owner, option B)
+    (1, 0, 0, False),   # the pinned Thinker without the bombard group (its check failed): off -- never without it
+    (1, 0, 1, False),   # ... whatever the reveal flag says
+    (0, 1, 1, True),    # no Thinker: the engine's bombard + reveal groups
+    (0, 1, 0, False),   # no Thinker, the engine reveal failed its check: off
+    (0, 0, 1, False),   # no Thinker, no bombard group: off
+])
+def test_bit6_follows_the_bombard_group_under_the_pinned_thinker(build, thinker_half, bombard, reveal, on):
+    """Owner 2026-11-24, option B: bit 6 (the AI half of the bombard scan: an AI firer's scan skips a stack it has not
+    detected) needs the bombard group, plus the combat reveal only where fix 1 is ours to install (no Thinker). Under
+    the pinned Thinker fix 1 is not installed (thinkeraivis.cpp reports reveal = false) and Thinker 5.6 writes the
+    attacker's seen bit on every machine itself. Off the pin the Thinker half never installs (g_bombardOk false)."""
+    src = (SRC / "thinkeraivis.cpp").read_text(encoding="utf-8")
+    assert "AiVisSetThinkerGroups(false, ok2, ok3 && ok2, ok4);" in src, "what the Thinker half reports"
+    state = dict(g_revealOk=reveal, g_bombardOk=bombard, g_duelOk=bombard, g_askOk=1, g_local=1, g_thinkerHalf=thinker_half)
+    # advertised (or not) in the host's broadcast
+    g = Game(build)
+    g.dll(**state)
+    g.net(dict(server=1))
+    g.call("WrapUpkeepSend", 0x4303, 0, 0, 0, 0, 0)
+    (msg,) = g.named("message_data")
+    assert bool(msg[5] & 1 << 6) is on
+    assert bool(msg[5] & 1 << 7) is bool(bombard) and bool(msg[5] & 1 << 8) is bool(bombard)
+    assert bool(msg[5] & 1 << 5) is bool(reveal)
+    # a client: in force exactly when the host sent bit 6 AND its own groups install it
+    for host_bit6 in (0, 1):
+        g = Game(build)
+        _world(g, "war")
+        g.dll(**state)
+        g.net(dict(server=0, mask=(0x1E0 if host_bit6 else 0x1A0) | 1))
+        g.humans(3)
+        actor = g.veh(5, 5, 1, U_ARTY)
+        stack = g.veh(7, 5, 2, U_CLOAK_ARTY)
+        skipped = g.call("BombardStackCheck", stack, 15, -1, -1, -1, actor) == 0
+        assert (g.counts() == {(1, "kBombAiHidden"): 1}) is skipped
+        assert skipped is (on and bool(host_bit6)), (host_bit6, skipped)
+    # in force (or not): single player, an AI firer at a stack of a human it has not detected
+    g = Game(build)
+    _world(g, "war")
+    g.dll(**state)
+    g.humans(3)
+    actor = g.veh(5, 5, 1, U_ARTY)
+    stack = g.veh(7, 5, 2, U_CLOAK_ARTY)
+    if on:
+        assert g.call("BombardStackCheck", stack, 15, -1, -1, -1, actor) == 0
+        assert g.counts() == {(1, "kBombAiHidden"): 1}
+    else:
+        assert g.call("BombardStackCheck", stack, 15, -1, -1, -1, actor) == 7 and g.named("stack_check")
+        assert g.counts() == {}
+
+
+def test_bit6_off_the_pin_stands_down_with_the_bombard_group(build):
+    """Off the pinned build the Thinker half installs nothing: g_bombardOk and g_thinkerHalf stay false, so bit 6 is
+    neither advertised nor in force, whatever the (engine-half) reveal flag says."""
+    g = Game(build)
+    g.dll(g_revealOk=0, g_bombardOk=0, g_duelOk=0, g_askOk=0, g_local=1, g_thinkerHalf=0)
+    g.net(dict(server=1))
+    g.call("WrapUpkeepSend", 0x4303, 0, 0, 0, 0, 0)
+    (msg,) = g.named("message_data")
+    assert not msg[5] & 0x1E0
+
+
 def test_upkeep_send_on_a_client_passes_through(build):
     g = Game(build)
     g.net(dict(server=0, mask=0x1F))
@@ -1051,7 +1231,11 @@ def test_host_rules_follow_the_broadcast_not_the_checkbox(build):
     assert g.call("BombardStackCheck", stack, 15, -1, -1, -1, actor) == 7, "the next broadcast switches it off"
 
 
-@pytest.mark.parametrize("ret,resets", [(0x51BC14, True), (0x51AD08, True), (0x51C5D9, False), (0x515441, False)])
+# prefs.cpp's PrefWin_build hook passes g_desktopInitRet: 0 on every game start / load (the engine's desktop_init or
+# Thinker 5.6's own), and the return address only from the two wrapped desktop_init calls that are not a game start.
+# (0x51AD08 was a frame-walk artefact -- it returns from 0x51BBA0, not from desktop_init -- and 0x51BC14, a game load's
+# desktop_init return, never reaches the hook under this design: both dropped.)
+@pytest.mark.parametrize("ret,resets", [(0, True), (0x51C5D9, False), (0x515441, False)])
 def test_game_start_resets_the_masks(build, ret, resets):
     g = Game(build)
     g.net(dict(server=0, mask=ALL, sent=ALL))
@@ -1095,24 +1279,275 @@ def test_thinker_scan_passes_the_territory_owner(build):
     actor = g.veh(5, 5, 1, U_ARTY)
     partner = g.veh(7, 5, 5, U_ARTY)          # treaty partner's artillery in its own territory: skipped
     assert g.call("BombardStackCheckT", partner, 15, 5, 2, -1, actor, thinker=True) == 0
+    assert g.counts() == {(1, "kBombIneligible"): 1}, "Thinker's own answer was nonzero: the skip changed it"
     enemy = g.veh(9, 5, 2, U_ARTY)            # at war, owner 2 (a4 names the treaty partner): Thinker's answer
     assert g.call("BombardStackCheckT", enemy, 15, 2, 5, -1, actor, thinker=True) == 7
-    assert g.named("stack_check") == [("stack_check", enemy, 15, 2, 5, -1)]
+    assert g.named("stack_check") == [("stack_check", partner, 15, 5, 2, -1), ("stack_check", enemy, 15, 2, 5, -1)]
+    assert g.counts() == {(1, "kBombIneligible"): 1}, "a stack the scan sees is not counted"
 
 
-def test_second_duel_without_a_new_record_blocks(build):
-    g, actor = _duel(build)
-    assert g.call("WrapBombardDuel", actor, 2, 0, 0, 0) == 1 and len(_fought(g)) == 1
-    g.calls.clear()
-    assert g.call("WrapBombardDuel", actor, 2, 0, 0, 0) == 0 and not _fought(g), "the record is one-shot"
+# ---- the per-turn counters count only an answer the filter CHANGED (owner 2026-11-27, option A) ------------------------
+# At these sites the filter answers without the original, so the original (a pure read) is asked too and the answer
+# counted only when it differs. These cases pin that for each, both ways, against the engine's (fake) answer.
 
-
-def test_host_ignores_a_stale_mask_until_it_broadcasts(build):
-    """After a game start the host's latch is invalid; the old mask's bits must not apply."""
+@pytest.mark.parametrize("square", ["foreign_hidden", "pact_partner_arty", "foreign_arty"])
+@pytest.mark.parametrize("firer", ["ai", "human"])
+def test_scan_skip_the_scan_would_pass_anyway_is_not_counted(build, square, firer):
+    """stack_check answers 0 (nothing type 15 counts): the skip changes nothing, so nothing is counted."""
     g = Game(build)
-    _world(g, "treaty")
-    g.net(dict(server=1))
-    g.dll(g_hostSent=ALL)                     # stale bits left by an earlier session
+    _world(g, "war")
+    if firer == "ai":
+        g.humans(3)
+    g.stack_ret = 0
     actor = g.veh(5, 5, 1, U_ARTY)
-    peaceful = g.veh(7, 5, 2, U_ARTY)
-    assert g.call("BombardStackCheck", peaceful, 15, -1, -1, -1, actor) == 7, "vanilla until the first broadcast"
+    ids = [g.veh(7, 5, fac, unit, vis=2 if seen else 0) for fac, unit, seen in SQUARES[square]]
+    assert g.call("BombardStackCheck", ids[0], 15, -1, -1, -1, actor) == 0
+    assert g.named("stack_check") == [("stack_check", ids[0], 15, -1, -1, -1)]
+    assert g.counts() == {}
+
+
+@pytest.mark.parametrize("thinker", [False, True])
+def test_scan_counts_with_either_original(build, thinker):
+    g = Game(build)
+    _world(g, "war")
+    g.humans(3)
+    if thinker:
+        g.w32(g.tsyms["g_modStackCheck"], F_STACK_CHECK)
+    fn = "BombardStackCheckT" if thinker else "BombardStackCheck"
+    actor = g.veh(5, 5, 1, U_ARTY)
+    hidden = g.veh(7, 5, 2, U_CLOAK_ARTY)
+    assert g.call(fn, hidden, 15, -1, -1, -1, actor, thinker=thinker) == 0
+    g.stack_ret = 0
+    assert g.call(fn, hidden, 15, -1, -1, -1, actor, thinker=thinker) == 0
+    assert g.counts() == {(1, "kBombAiHidden"): 1}, "one changed answer of two"
+
+
+def _planner(build, *, seen=False, own=False):
+    g = Game(build)
+    _world(g, "war")
+    g.humans(3)                               # faction 1 plans as an AI; 2 is the cloaked unit's owner
+    g.dll(g_viewer=1)
+    unit = g.veh(7, 5, 1 if own else 2, U_CLOAK_ARTY, vis=2 if seen else 0)
+    return g, unit
+
+
+@pytest.mark.parametrize("ret,counted", [(7, True), (-3, True), (0, False)])
+def test_engine_planner_stack_check_counts_only_a_change(build, ret, counted):
+    """WrapStackCheck answers 0 for an unseen hidden stack; counted only when stack_check would not have (type 8
+    can answer a negative number: still a change)."""
+    g, unit = _planner(build)
+    g.stack_ret = ret
+    assert g.call("WrapStackCheck", unit, 8, -1, -1, -1) == 0
+    assert g.named("stack_check") == [("stack_check", unit, 8, -1, -1, -1)]
+    assert g.counts() == ({(1, "kEnginePlanner"): 1} if counted else {})
+
+
+@pytest.mark.parametrize("seen,own", [(True, False), (False, True)])
+def test_engine_planner_stack_check_passes_a_visible_stack(build, seen, own):
+    g, unit = _planner(build, seen=seen, own=own)
+    assert g.call("WrapStackCheck", unit, 1, -1, -1, -1) == 7
+    assert g.counts() == {}
+
+
+def _thinker_planner(build, seen=False):
+    g = Game(build)
+    _world(g, "war")
+    g.humans(3)
+    g.w32(g.tsyms["g_stackSearch"], F_T_SEARCH)
+    g.w32(g.tsyms["g_allowCombat"], F_T_ALLOW)
+    g.veh(7, 5, 2, U_CLOAK_ARTY, vis=2 if seen else 0)
+    return g
+
+
+@pytest.mark.parametrize("ret,counted", [(1, True), (0x7FFFFF01, True), (0x7FFFFF00, False), (0, False)])
+def test_thinker_stack_search_counts_only_a_change(build, ret, counted):
+    """The filter answers "nothing there"; counted only when stack_search would have found something (a GCC bool:
+    only al counts)."""
+    g = _thinker_planner(build)
+    g.search_ret = ret
+    assert g.call("WrapStackSearch", 7, 5, 1, 0, 0, thinker=True) == 0
+    assert g.named("stack_search") == [("stack_search", 7, 5, 1, 0, 0)]
+    assert g.counts() == ({(1, "kStackSearch"): 1} if counted else {})
+
+
+@pytest.mark.parametrize("ret,counted", [(0, True), (0x7FFFFF00, True), (0x7FFFFF01, False), (1, False)])
+def test_thinker_allow_combat_counts_only_a_change(build, ret, counted):
+    g = _thinker_planner(build)
+    g.allow_ret = ret
+    assert g.call("WrapAllowCombat", 7, 5, 1, 0, thinker=True) == 1
+    assert g.named("allow_combat") == [("allow_combat", 7, 5, 1, 0)]
+    assert g.counts() == ({(1, "kAllowCombat"): 1} if counted else {})
+
+
+def test_thinker_planner_passes_a_seen_stack_uncounted(build):
+    g = _thinker_planner(build, seen=True)
+    assert g.call("WrapStackSearch", 7, 5, 1, 0, 0, thinker=True) == 1
+    assert g.call("WrapAllowCombat", 7, 5, 1, 0, thinker=True) == 0
+    assert g.counts() == {}
+
+
+# ---- zone of control: natives keep the engine's answer (owner 2026-11-27) ---------------------------------------------
+
+HOOKS = [(fn, tramp, thinker) for thinker, names in ((False, ("HookZocAny", "HookZocVeh", "HookZocSea")),
+                                                   (True, ("HookThinkerZocAny", "HookThinkerZocVeh", "HookThinkerZocSea")))
+         for fn, tramp in zip(names, ("g_zocAnyTramp", "g_zocVehTramp", "g_zocSeaTramp"))]
+
+
+def _zoc(build, tramp, thinker):
+    g = Game(build)
+    _world(g, "war")
+    g.humans(2)                               # faction 2 (the cloaked unit's owner) is human
+    for d in range(8):
+        g.w32(DIR_DX + 4 * d, TABLE_X[d + 1])
+        g.w32(DIR_DY + 4 * d, TABLE_Y[d + 1])
+    g.veh(6, 4, 2, U_CLOAK_ARTY)              # (5,5)'s direction-0 neighbour; unseen by everyone
+    sq = g.tile(6, 4)
+    g.uc.mem_write(sq + 2, bytes([2]))       # owner nibble
+    g.w32(sq + M_ITEMS, 2)                    # units on it
+    g.w32((g.tsyms if thinker else g.syms)[tramp], F_ZOC)   # the original answers 3 (faction 2's zone)
+    return g
+
+
+@pytest.mark.parametrize("fn,tramp,thinker", HOOKS, ids=[h[0] for h in HOOKS])
+def test_zoc_natives_keep_the_engine_answer(build, fn, tramp, thinker):
+    g = _zoc(build, tramp, thinker)
+    assert g.call(fn, 5, 5, 0, thinker=thinker) == 3, "natives: vanilla (the hidden-unit exemption is not theirs)"
+    assert g.named("zoc") == [("zoc", 5, 5, 0)]
+    assert g.counts() == {}
+
+
+@pytest.mark.parametrize("fn,tramp,thinker", HOOKS, ids=[h[0] for h in HOOKS])
+def test_zoc_an_ai_faction_is_exempted_and_counted(build, fn, tramp, thinker):
+    g = _zoc(build, tramp, thinker)
+    assert g.call(fn, 5, 5, 1, thinker=thinker) == 0, "an unseen human cloaked unit exerts none on faction 1"
+    assert g.counts() == {(1, "kZoc"): 1}
+
+
+# ---- every other family counts only the answer it changed (audit 2026-11-27, round 2: executed, not source shape) -----
+
+def _filtered(build, *, seen=False, own=False, at=(7, 5), unit=U_CLOAK_ARTY, owner=2):
+    """Faction 1 an AI with the filter on; one unit of `owner` (2, a human) on `at`, hidden unless `seen` / `own`."""
+    g = Game(build)
+    _world(g, "war")
+    g.humans(owner if owner > 0 else 7)
+    u = g.veh(*at, 1 if own else owner, unit, vis=2 if seen else 0)
+    return g, u
+
+
+NEG = 0xFFFFFFFF
+
+
+@pytest.mark.parametrize("fn", ["WrapVehAt", "WrapVehWho", "WrapAnythingAt"])
+@pytest.mark.parametrize("case", ["hidden", "seen", "own", "plain_unit", "empty"])
+def test_engine_planner_tile_primitives_count_only_a_change(build, fn, case):
+    g = Game(build)
+    _world(g, "war")
+    g.humans(2)
+    g.dll(g_viewer=1)
+    if case != "empty":
+        g.veh(7, 5, 1 if case == "own" else 2, U_PLAIN if case == "plain_unit" else U_CLOAK_ARTY,
+              vis=2 if case == "seen" else 0)
+    r = g.call(fn, 7, 5)
+    if case == "hidden":
+        assert r == NEG and g.counts() == {(1, "kEnginePlanner"): 1}
+    else:
+        original = -1 if case == "empty" else (0 if fn == "WrapVehAt" else (1 if case == "own" else 2))
+        assert r == original & NEG and g.counts() == {}, "the engine's answer, uncounted"
+
+
+def test_engine_planner_counts_nothing_outside_a_plan(build):
+    g, _u = _filtered(build)
+    g.dll(g_viewer=-1)
+    assert g.call("WrapVehAt", 7, 5) == 0 and g.counts() == {}
+
+
+@pytest.mark.parametrize("ret,seen,want,counted", [(1, False, 0, True), (0x7FFFFF01, False, 0, True),
+                                                    (0, False, 0, False), (0x7FFFFF00, False, 0, False),
+                                                    (1, True, 1, False)])
+def test_thinker_non_ally_in_tile_counts_only_a_change(build, ret, seen, want, counted):
+    g, _u = _filtered(build, seen=seen)
+    g.w32(g.tsyms["g_nonAlly"], F_T_NONALLY)
+    g.nonally_ret = ret
+    assert g.call("WrapNonAllyInTile", 7, 5, 1, thinker=True) == want
+    assert g.counts() == ({(1, "kNonAlly"): 1} if counted else {})
+
+
+@pytest.mark.parametrize("ret,seen,aligned,want,counted", [(1, False, True, 0, True), (0, False, True, 0, False),
+                                                            (1, True, True, 1, False), (1, False, False, 1, False)])
+def test_thinker_at_war_unit_counts_only_a_change(build, ret, seen, aligned, want, counted):
+    g, u = _filtered(build, seen=seen)
+    g.w32(g.tsyms["g_atWar"], F_T_ATWAR)
+    g.diplo_ret = ret
+    assert g.call("AtWarUnit", 1, 2, VEHS + u * VEH_SIZE + (0 if aligned else 2), thinker=True) == want
+    assert g.counts() == ({(1, "kAtWar"): 1} if counted else {})
+
+
+@pytest.mark.parametrize("ret,seen,want,counted", [(0, False, 1, True), (1, False, 1, False), (0, True, 0, False)])
+def test_thinker_airdrop_pact_counts_only_a_change(build, ret, seen, want, counted):
+    g, u = _filtered(build, seen=seen)
+    g.w32(g.tsyms["g_hasPact"], F_T_HASPACT)
+    g.diplo_ret = ret
+    assert g.call("HasPactUnitIdx", 1, 2, u, thinker=True) == want
+    assert g.counts() == ({(1, "kAirdropPact"): 1} if counted else {})
+
+
+def _dirs(g):
+    for d in range(8):
+        g.w32(DIR_DX + 4 * d, TABLE_X[d + 1])
+        g.w32(DIR_DY + 4 * d, TABLE_Y[d + 1])
+
+
+@pytest.mark.parametrize("case", ["hidden", "seen", "human_mover", "filter_off"])
+def test_bump_counts_a_discovery_only(build, case):
+    g, u = _filtered(build, seen=case == "seen", at=(6, 4))
+    _dirs(g)
+    g.w32(g.tile(6, 4) + M_ITEMS, 2)
+    g.w32(g.syms["g_orderVehTramp"], F_ORDER_TRAMP)
+    if case == "filter_off":
+        g.dll(g_local=0)
+    mover = g.veh(5, 5, 3 if case == "human_mover" else 1, U_PLAIN)
+    if case == "human_mover":
+        g.humans(2, 3)
+    r = g.call("HookOrderVeh", mover, 0, 0)
+    if case == "hidden":
+        assert r == 0 and g.named("spot_stack") == [("spot_stack", u, 1)] and not g.named("order_veh")
+        assert g.counts() == {(1, "kBump"): 1}
+    else:
+        assert r == 1 and g.named("order_veh") and not g.named("spot_stack")
+        assert g.counts() == {}
+
+
+@pytest.mark.parametrize("case,faction,want", [("ai_hidden", 1, 1), ("ai_seen", 1, 0), ("ai_filter_off", 1, 0),
+                                               ("human_filter_off", 3, 1), ("natives", 0, 0), ("own_tile", 2, 0)])
+def test_path_counts_each_tile_it_opened(build, case, faction, want):
+    g, _u = _filtered(build, seen=case == "ai_seen")
+    g.uc.mem_write(g.tile(7, 5) + 2, bytes([2]))
+    if case.endswith("filter_off"):
+        g.dll(g_local=0)
+    if faction == 3:
+        g.humans(2, 3)
+    assert g.call("PathTileHidden", g.tile(7, 5), faction) == want
+    assert g.counts() == ({(faction, "kPath"): 1} if want else {})
+
+
+@pytest.mark.parametrize("flags,counted", [(3, True), (2, True), (1, False)])
+def test_airdrop_diversion_counts_the_executing_call_only(build, flags, counted):
+    """A network game checks with flags 1 and then executes with 2: one drop, one count."""
+    g, _u = _filtered(build)
+    g.uc.mem_write(g.syms["g_airdropOk"], b"\x01")
+    g.dll(g_airdropOn=1, g_airdropNext=F_AIRDROP_NEXT)
+    g.w32(CURPLAYER, 3)                       # not the acting player's machine: no popup in this fake
+    _dirs(g)
+    drop = g.veh(5, 5, 1, U_PLAIN)
+    assert g.call("WrapActionAirdrop", drop, 7, 5, flags) == 1
+    assert [c[4] for c in g.named("airdrop")] == [flags & ~3, flags], "the silent probe, then the real call"
+    assert g.counts() == ({(1, "kAirdropDivert"): 1} if counted else {})
+
+
+def test_airdrop_onto_a_seen_stack_is_not_counted(build):
+    g, _u = _filtered(build, seen=True)
+    g.uc.mem_write(g.syms["g_airdropOk"], b"\x01")
+    g.dll(g_airdropOn=1, g_airdropNext=F_AIRDROP_NEXT)
+    drop = g.veh(5, 5, 1, U_PLAIN)
+    assert g.call("WrapActionAirdrop", drop, 7, 5, 3) == 1
+    assert g.named("airdrop") == [("airdrop", drop, 7, 5, 3)] and g.counts() == {}

@@ -47,6 +47,7 @@
 #include "portrait_law.h"
 #include "prefs.h"          // UimodPcave2Range
 #include "prewarm.h"
+#include "uimodlog.h"
 
 #include <windows.h>
 #include <cstdarg>
@@ -427,7 +428,7 @@ void OnFactionArtLoadedInner(int f)
         static int lastBaked[8] = { -1, -1, -1, -1, -1, -1, -1, -1 };
         if (baked != lastBaked[f]) {
             lastBaked[f] = baked;
-            Logf("[uimod] portrait: faction %d (%s): %d of 4 portrait slots replaced\n", f, g_factionName[f], baked);
+            UimodDbgf("[uimod] portrait: faction %d (%s): %d of 4 portrait slots replaced\n", f, g_factionName[f], baked);
         }
         // The first faction load is where the palette and g exist (not at Init): snapshot them and start the
         // background pre-bake of every replacement image, this faction's measured parameters first.
@@ -537,7 +538,7 @@ void ArtCorePreInner(const BYTE* scratch, const BYTE* esp, const BYTE* ebp)
             // what still takes the patcher's re-blit (which names belong in IsEventPictureName is measured here)
             static char seen[24][32];
             static int nSeen = 0;
-            if (Rd<int>(esp, 0x14) > Rd<int>(esp, 0x18) && nSeen < 24) {
+            if (nSeen < 24 && UimodDebugLogOn() && Rd<int>(esp, 0x14) > Rd<int>(esp, 0x18)) {
                 bool known = false;
                 for (int i = 0; i < nSeen; ++i) known = known || _stricmp(seen[i], base) == 0;
                 if (!known) {
@@ -842,11 +843,10 @@ int  PortraitCustomGet() { return g_custom; }
 // [DebugLog] the portrait settings behind the next screenshots
 void LogOptions(const char* why)
 {
-    char msg[160];
-    _snprintf_s(msg, sizeof msg, _TRUNCATE,
-                "[uimod] portrait: settings (%s): user portraits %d, HD pack %d (installed %d), scanlines %d (brightness kept)\n",
-                why, g_custom, g_hd, portrait_files::PackInstalled() ? 1 : 0, g_scan);
-    UimodDbg(msg);
+    if (!UimodDebugLogOn()) return;           // a development line: not even the pack's file check without it
+    const int installed = portrait_files::PackInstalled() ? 1 : 0;
+    UimodDbgf("[uimod] portrait: settings (%s): user portraits %d, HD pack %d (installed %d), scanlines %d (brightness kept)\n",
+              why, g_custom, g_hd, installed, g_scan);
 }
 
 // The pack is used only while it is INSTALLED (its manifest present): files dropped into portraits\hd\ by hand,
@@ -974,7 +974,7 @@ void InstallSmoothPortraits()
     BYTE* core = reinterpret_cast<BYTE*>(lo + kOffArtCore);
     if (lo + kOffArtCore + sizeof kArtCoreEntry <= hi && memcmp(core, kArtCoreEntry, sizeof kArtCoreEntry) == 0) {
         Detour(core, g_trampArtCore, HookArtCore, sizeof kArtCoreEntry);
-        UimodLog("[uimod] portrait: replacement native-life portraits armed (thunk_art_core)\n");
+        UimodDbg("[uimod] portrait: replacement native-life portraits armed (thunk_art_core)\n");   // the re-blit line is the summary
     } else {
         UimodLog("[uimod] portrait: unexpected bytes at thunk_art_core -> no replacement native-life portraits\n");
     }

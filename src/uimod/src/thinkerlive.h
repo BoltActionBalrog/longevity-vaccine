@@ -35,13 +35,15 @@ inline bool Readable(const void* p, size_t len)
     return reinterpret_cast<uintptr_t>(p) + len <= end;
 }
 
-// What a module calls itself, from the string `p` points at. Only a pointer INTO the image [lo, hi), to committed
-// readable memory, is followed; the read stops at the end of that region and of the image, and at 64 bytes; a string
-// with no terminator inside that span is not a label. `*why` (optional) names the reason when there is none.
-inline Label ReadLabel(const char* p, uintptr_t lo, uintptr_t hi, const char** why = nullptr)
+// A string another module left a pointer to, copied into `out` (cap bytes, terminator included). Only a pointer INTO
+// the image [lo, hi), to committed readable memory, is followed; the read stops at the end of that region, of the
+// image, and at `cap` bytes; a string whose terminator is not inside that span is refused, and so is any cap below 2
+// (even an empty string). False (and `out` "" when cap > 0) when there is none; `*why` (optional) names the reason.
+inline bool ReadString(const char* p, uintptr_t lo, uintptr_t hi, char* out, size_t cap, const char** why = nullptr)
 {
-    auto no = [&](const char* w) { if (why) *why = w; return Label(); };
+    auto no = [&](const char* w) { if (why) *why = w; if (cap) out[0] = '\0'; return false; };
     if (why) *why = nullptr;
+    if (cap < 2) return no("no room");
     const uintptr_t a = reinterpret_cast<uintptr_t>(p);
     if (a < lo || a >= hi) return no("the pointer is not inside the image");
     MEMORY_BASIC_INFORMATION mbi;
@@ -51,11 +53,22 @@ inline Label ReadLabel(const char* p, uintptr_t lo, uintptr_t hi, const char** w
     uintptr_t end = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
     if (end > hi) end = hi;
     size_t n = end - a;
-    if (n > 64) n = 64;
+    if (n > cap) n = cap;
     size_t len = 0;
     while (len < n && p[len]) ++len;
     if (len == n) return no("the string has no terminator inside the readable span");
-    const Label l = thinkercheck::ParseLabel(p, n);
+    memcpy(out, p, len);
+    out[len] = '\0';
+    return true;
+}
+
+// What a module calls itself, from the string `p` points at: ReadString with at most 64 bytes (terminator
+// included), then ParseLabel.
+inline Label ReadLabel(const char* p, uintptr_t lo, uintptr_t hi, const char** why = nullptr)
+{
+    char s[64];
+    if (!ReadString(p, lo, hi, s, sizeof s, why)) return Label();
+    const Label l = thinkercheck::ParseLabel(s, sizeof s);
     if (l.kind == thinkercheck::LabelKind::Unrecognised && why) *why = "the string is not a Thinker Mod label";
     return l;
 }

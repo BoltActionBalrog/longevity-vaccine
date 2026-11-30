@@ -5,7 +5,8 @@ The base game's AI pick (probe 0x59F120, loop 0x5A29B9..0x5A2A3E) treats capture
 fills slots first-free (mon_killed_faction 0x477A60), so the AI frees the wrong faction -- one that is alive, whose
 bases and units setup_player then deletes.  The fix replaces the loop with a jump to a stub that asks
 leaderfree::Pick (the base game's own preference rule on the faction each slot really holds) and hands back the loop's
-exact post-state.  Under Thinker Mod it writes nothing (Thinker replaces probe() and fixes this itself).
+exact post-state.  Under Thinker Mod the module applies nothing (owner 2026-11-24): Thinker replaces probe(), fixes the
+pick itself and, from 5.6, the jailer's message too.
 
 Pinned here:
   1. the bytes the DLL checks are the shipped exe's, and our own bake leaves them alone;
@@ -16,10 +17,11 @@ Pinned here:
   4. Unicorn on the stub (assembled from the source text): every register and loop local at 0x5A2A3E equals the
      pristine loop's, and the pick function gets (prober, jailer);
   5. Thinker: it replaces probe() unconditionally, carries its own fix, no Thinker write touches our site, and the
-     pick stands down on thinker.dll before reading or writing any of its code;
-  6. the jailer's message: every byte it checks in the exes and in thinker.dll 5.5, the one write after all the checks,
-     both call stubs in Unicorn (arguments, rescuer source, the caller's registers), which side gets which text, and the
-     text's limits (fixed line buffer, the same image as the rescuer);
+     module stands down under Thinker before any code access and writes nothing in thinker.dll;
+  6. the jailer's message (base game): every byte it checks in the exes, the one write after all the checks, the call
+     stub in Unicorn (arguments, rescuer source, the caller's registers), which side gets which text, and the text's
+     limits (fixed line buffer, the same image as the rescuer); under Thinker, 5.6 shows the jailer its own text --
+     the reason the module installs nothing there;
   7. the homeless probe: the one byte, base game only, in the real code;
   8. the landing search: the checked bytes, the hook's place (no branch into it, no register carried past it), the
      draw band and the shuffle against the game's own code, the passes against a reference, and whole searches run
@@ -435,14 +437,21 @@ def test_thinker_carries_its_own_fix(thinker_src):
     """Premise of 'nothing to add under Thinker': its probe() picks real, eliminated captives (Thinker fix 27)."""
     probe = (thinker_src / "probe.cpp").read_text(encoding="utf-8")
     assert probe.count("captured_leaders(tgt_fc_id)") >= 2                 # the AI's choice and the free itself
-    assert "!is_alive(plr_id)" in probe and "Monuments[faction_id].data2[i][7]" in probe
+    # 5.6 names the slot Monuments[f].events[15 + i].param2 (5.5: data2[i][7]): the same dword, Monument +0x350 + i * 0x38
+    assert "!is_alive(plr_id)" in probe and "Monuments[faction_id].events[15 + i].param2" in probe
+    types = (thinker_src / "engine_types.h").read_text(encoding="utf-8")
+    ev = re.search(r"struct MonumentEvent \{(.*?)\};", types, re.S).group(1)
+    fields = re.findall(r"int32_t (\w+);", ev)
+    assert len(fields) == 14 and fields.index("param2") == 2 and fields.index("achieved") == 4     # 0x38 bytes; +8; +0x10
+    assert re.search(r"struct Monument \{\s*MonumentEvent events\[21\];", types)
+    assert 15 * 0x38 + 8 == 205 * 4 + 7 * 4 and 15 * 0x38 + 0x10 == 205 * 4 + 9 * 4                 # = 5.5's data2[0][7] / [9]
     assert "reset_captured_leader(tgt_fc_id, capture_id)" in probe
 
 
 def test_the_shipped_thinker_dll_replaces_probe_and_never_names_our_site(need_local):
-    """The release binary, not just the v5.5 source: patch_setup's straight-line store of E9 at 0x59F120 (mov byte
+    """The release binary, not just the source: patch_setup's straight-line store of E9 at 0x59F120 (mov byte
     [0x59F120], 0xE9; mov dword [0x59F121], rel32) is present, and no 32-bit constant in the DLL falls in the loop."""
-    dll = need_local(ROOT.parent / "refs" / "thinker-release" / "v5.5" / "thinker.dll", "the Thinker 5.5 release").read_bytes()
+    dll = need_local(T.pinned_thinker_dll(), "the pinned Thinker release").read_bytes()
     assert dll.count(bytes.fromhex("C605 20F15900 E9 C705 21F15900")) == 1
     hits = [i for i in range(len(dll) - 3)
             if LOOP <= struct.unpack_from("<I", dll, i)[0] < RESUME or 0x5A3C74 <= struct.unpack_from("<I", dll, i)[0] < 0x5A3C82]
@@ -458,18 +467,34 @@ def test_no_thinker_write_or_guard_touches_our_site(thinker, bak_path):
 
 
 def test_stands_down_under_thinker_before_any_code_access():
-    """Under Thinker the pick is never touched: the only thing that branch may do is the pinned message half."""
+    """Under Thinker nothing is touched: the branch logs one line and returns (owner 2026-11-24)."""
     body = SRC[SRC.index("void InstallLeaderFreeFix()"):]
     gate = body.index("if (ThinkerLoaded())")
     assert gate < body.index("memcmp(") and gate < body.index("VirtualProtect(") and gate < body.index("At(")
-    assert re.match(r"if \(ThinkerLoaded\(\)\) \{\s*UimodLog\([^;]*;\s*InstallFreedMessageThinker\(\);\s*return;\s*\}", body[gate:]), "must return"
+    assert re.match(r'if \(ThinkerLoaded\(\)\) \{\s*UimodLog\("[^;]*\);\s*return;\s*\}', body[gate:]), "log once, then return"
     # ThinkerLoaded() is decided in InstallThinkerCompat(): it must run first.
     assert INIT.index("InstallThinkerCompat();") < INIT.index("InstallLeaderFreeFix();")
 
 
+def test_nothing_in_the_module_reaches_into_thinker_dll():
+    """The Thinker half is gone (owner 2026-11-24: 5.6 carries the jailer fix, our PR #132): no thinker.dll offset, no
+    ThinkerRange / ThinkerOnPin / PE-header read, no Thinker stub -- ThinkerLoaded() is the module's only Thinker call."""
+    code = "\n".join(line.split("//")[0] for line in SRC.splitlines())
+    for needle in ("ThinkerRange", "ThinkerOnPin", "thinkerversion.h", '"version.h"', "UIMOD_THINKER", "IMAGE_NT_HEADERS",
+                   "IMAGE_DOS_HEADER", "StubFreedThinker", "InstallFreedMessageThinker", "Abs32At", "kTh", "0x54D0"):
+        assert needle not in code, needle
+    for off in ("0xAE90F", "0xAE904", "0x116DBC", "0x133420", "0x13367B", "0xA842E", "0xAE698",      # 5.6
+                "0x8122F", "0x81220", "0xE3728", "0xFDE38", "0xFDE26", "0x7A0CE", "0x81007"):     # 5.5
+        assert off not in SRC, off
+    assert code.count("ThinkerLoaded()") == 1, "the stand-down gate is the module's one Thinker question"
+    assert re.findall(r'#include "thinker\w*\.h"', SRC) == ['#include "thinkercompat.h"']
+
+
 # ---------------------------------------------------------------------------------------------- 6. the jailer's message
 MSG_GATE, MSG_PUSH, MSG_CALL, NETMSG = 0x5A3CE3, 0x5A3D36, 0x5A3D40, 0x50B9E0
-TH_CALL, TH_PUSHES, TH_PTR, TH_LABEL, TH_IMAGE, TH_SET, TH_READ = 0x8122F, 0x81220, 0xE3728, 0xFDE38, 0xFDE26, 0x7A0CE, 0x81007
+# Thinker 5.6's own message in its probe() (read by the tests below; nothing of ours is written there)
+TH_CALL, TH_PUSHES, TH_LABEL, TH_IMAGE = 0xAE90F, 0xAE904, 0x133420, 0x13367B
+TH_LABEL2, TH_PROBE, TH_PROBE_END = 0x13342A, 0xA83D0, 0xAF660   # "WILLYFREE2"; probe() and the next function
 
 
 def _body(name: str) -> str:
@@ -500,68 +525,56 @@ def test_message_bytes_are_the_shipped_exes(bak_path, baked_exe):
 @pytest.fixture(scope="module")
 def th_dll(need_local):
     import pefile
-    p = need_local(ROOT.parent / "refs" / "thinker-release" / "v5.5" / "thinker.dll", "the Thinker 5.5 release")
+    p = need_local(T.pinned_thinker_dll(), "the pinned Thinker release")
     pe = pefile.PE(str(p))
     return pe, bytes(pe.get_memory_mapped_image()), pe.OPTIONAL_HEADER.ImageBase
 
 
-def test_the_pin_is_the_supported_thinker(th_dll):
-    pe, _, _ = th_dll
-    v = (ROOT.parent / "src" / "uimod" / "src" / "version.h").read_text(encoding="utf-8")
-    assert int(re.search(r"THINKER_SUPPORTED_STAMP (0x[0-9A-Fa-f]+)", v).group(1), 16) == pe.FILE_HEADER.TimeDateStamp
-    assert int(re.search(r"THINKER_SUPPORTED_IMAGE_SIZE (0x[0-9A-Fa-f]+)", v).group(1), 16) == pe.OPTIONAL_HEADER.SizeOfImage
-    for name in ("kThCall     = 0x8122F", "kThPushes   = 0x81220", "kThPointer  = 0xE3728", "kThLabel    = 0xFDE38",
-                 "kThImage    = 0xFDE26", "kThSetSlot  = 0x7A0CE", "kThReadSlot = 0x81007"):
-        assert SRC.count(name) == 1, name
-
-
-def test_every_thinker_byte_the_module_checks(th_dll):
+def test_5_6_shows_the_jailer_its_own_text(th_dll, thinker_src, need_local):
+    """Why the module installs nothing under Thinker: 5.6 picks WILLYFREE for the rescuer and WILLYFREE2 (the same text
+    as our WILLYFREE1) for anyone else who sees it -- source, its modmenu.txt, and the release binary."""
     _, img, base = th_dll
-    abs32 = lambda off: struct.pack("<I", base + off)
-    assert img[TH_CALL:TH_CALL + 6] == b"\xFF\x15" + abs32(TH_PTR)
-    assert img[TH_PUSHES:TH_PUSHES + 8] == b"\xC7\x44\x24\x04" + abs32(TH_IMAGE)
-    assert img[TH_PUSHES + 8:TH_PUSHES + 15] == b"\xC7\x04\x24" + abs32(TH_LABEL)
-    assert img[TH_LABEL:TH_LABEL + 10] == b"WILLYFREE\0" and img[TH_IMAGE:TH_IMAGE + 18] == b"fac_escape_sm.pcx\0"
-    assert struct.unpack_from("<I", img, TH_PTR)[0] == NETMSG
-    assert _array("kExpectThSetSlot") == img[TH_SET:TH_SET + 6] and _array("kExpectThReadSlot") == img[TH_READ:TH_READ + 6]
-    # the message is reached once, and only through the gate that compares the slot with the current player
-    assert img.count(abs32(TH_LABEL)) == 1
-    gate = img[0x8100D:0x81029]
-    assert b"\x8B\x80\xD4\x3B\x02\x00" in gate and b"\x39\xD0\x0F\x84" in gate and b"\x39\xF0\x0F\x84" in gate   # cOwner vs edx (slot), esi (target)
+    probe = " ".join((thinker_src / "probe.cpp").read_text(encoding="utf-8").split())
+    assert ('parse_says(3, get_noun(veh_fc_id), -1, -1); // Fix: the faction holding a captured leader being told that it '
+            'had liberated that leader // when another faction\'s probe team broke into its headquarters and freed the leader. '
+            'NetMsg_pop_2(veh_fc_id == MapWin->cOwner ? "WILLYFREE" : "WILLYFREE2", "fac_escape_sm.pcx");') in probe
+    menu = need_local(T.pinned_thinker_dll().parent / "modmenu.txt", "the pinned Thinker release").read_text(
+        encoding="utf-8", errors="replace").replace("\r\n", "\n")
+    ours = re.search(r'kFreedScript\[\] =\s*(.*?)";\n', SRC, re.S).group(1) + '"'
+    ours = "".join(re.findall(r'"((?:[^"\\]|\\.)*)"', ours)).replace("\\r\\n", "\n")
+    body = lambda text, label: text.split(f"#{label}\n", 1)[1].split("\n\n", 1)[0]
+    assert body(menu, "WILLYFREE2") == body(ours, "WILLYFREE1")
+    # the binary: ebx = [ebp-0x54D0] (veh_fc_id); label = cOwner == ebx ? WILLYFREE : WILLYFREE2; image as before
+    assert img[TH_LABEL2:TH_LABEL2 + 11] == b"WILLYFREE2\0" and img.count(struct.pack("<I", base + TH_LABEL2)) == 1
+    assert img.count(struct.pack("<I", base + TH_LABEL)) == 1
+    assert img[0xAE8B8:0xAE8BE] == b"\x8B\x9D\x30\xAB\xFF\xFF"                            # mov ebx, [ebp-0x54D0]
+    assert img[0xAE8F2:0xAE904] == (b"\xB8" + struct.pack("<I", base + TH_LABEL2) + b"\x39\x99\xD4\x3B\x02\x00\x75\x05"
+                                    + b"\xB8" + struct.pack("<I", base + TH_LABEL))
+    assert img[TH_PUSHES:TH_PUSHES + 8] == b"\xC7\x44\x24\x04" + struct.pack("<I", base + TH_IMAGE)
 
 
 def test_nothing_of_ours_or_thinkers_touches_the_message_sites(thinker, bak_path):
-    """No Thinker write or guard lands on the base-game sites; no other uimod table patches the Thinker site."""
+    """No Thinker write or guard lands on the base-game sites; no uimod source patches Thinker's message site."""
     img = T.Image(bak_path)
     for lo, hi in [(MSG_GATE, MSG_GATE + 14), (MSG_PUSH, MSG_PUSH + 15)]:
         hits = [(hex(w.addr), w.kind) for w in thinker["writes"] if w.addr < hi and lo < w.addr + max(1, T.footprint(w, img))]
         assert hits == []
     for f in UIMOD.glob("*.cpp"):
+        text = f.read_text(encoding="utf-8", errors="replace")
+        for needle in ("0xAE90F", "0xAE904", "0x116DBC", "0x8122F", "0x81220", "0xE3728"):
+            assert needle not in text, (f.name, needle)
         if f.name != "leaderfree.cpp":
-            text = f.read_text(encoding="utf-8", errors="replace")
-            for needle in ("0x8122F", "0x81220", "0xE3728"):
-                assert needle not in text, (f.name, needle)
             assert "0x5A3D40" not in text and "0x5A3CE3" not in text, f.name
 
 
-# The Thinker half has five: the startup check's "not the supported build" gate (reduced mode) comes first.
-@pytest.mark.parametrize("name,failures", [("void InstallFreedMessageThinker()", 5), ("void InstallFreedMessageBaseGame()", 3)])
+@pytest.mark.parametrize("name,failures", [("void InstallFreedMessageBaseGame()", 3)])
 def test_every_failure_leaves_without_writing(name, failures):
     """Each failed check logs and RETURNS; the file comes only after the bytes verified; the flag only after the file."""
     body = _body(name)
     assert len(re.findall(r'UimodLog\("[^;]*?\);\s*return;', body, re.S)) == failures
     assert body.count("WriteCode(") == 1 and body.count("BuildFreedScript()") == 1
     assert body.index("BuildFreedScript()") < body.index("g_freedTextReady = true;") < body.index("WriteCode(")
-    assert "reinterpret_cast<uintptr_t>(call) + 5" in body       # rel32 is from the end of the 5-byte call, in both
-
-
-def test_the_thinker_half_checks_everything_before_its_one_write():
-    body = _body("void InstallFreedMessageThinker()")
-    write = body.index("WriteCode(")
-    build = body.index("BuildFreedScript()")
-    for must in ("TimeDateStamp != kThStamp", "SizeOfImage != kThImageSize", "if (!ok)", "kExpectThSetSlot", "kExpectThReadSlot"):
-        assert body.index(must) < build < write, must
-    assert "BYTE e8[6] = { 0xE8, 0, 0, 0, 0, 0x90 }" in body       # the 6-byte FF 15 becomes E8 rel32 + nop
+    assert "reinterpret_cast<uintptr_t>(call) + 5" in body       # rel32 is from the end of the 5-byte call
 
 
 def test_the_engine_functions_we_call_are_where_we_say_and_thinker_leaves_them_alone(thinker, bak_path):
@@ -585,21 +598,6 @@ def test_the_jailer_path_restores_the_gender_defaults():
     body = _body("int __cdecl ShowFreed")
     get, parse, restore = body.index("savedGender = *gender"), body.index("At(kVA_ParseSays)"), body.index("*gender = savedGender")
     assert get < parse < restore < body.index("At(kVA_Popp)") and "*plural = savedPlural" in body
-
-
-def test_thinker_site_has_one_way_in_and_no_branch_into_its_bytes(th_dll):
-    """Decoded from probe()'s entry: the message block is entered only from its two gate branches."""
-    capstone = pytest.importorskip("capstone")
-    _, img, base = th_dll
-    md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_32)
-    ins = list(md.disasm(img[0x7A070:0x82000], base + 0x7A070))
-    addrs = {x.address - base for x in ins}
-    assert TH_CALL in addrs and TH_CALL + 6 in addrs and not any(TH_CALL < a < TH_CALL + 6 for a in addrs)
-    into = [(x.address - base, int(x.op_str, 16) - base) for x in ins if x.mnemonic.startswith(("j", "call")) and x.op_str.startswith("0x")
-            and 0x811AA <= int(x.op_str, 16) - base <= TH_CALL + 5]
-    assert sorted(into) == [(0x8101B, 0x811AA), (0x81023, 0x811AA)]
-    slot_writes = [x.address - base for x in ins if x.bytes[:2] in (b"\x89\x85", b"\x89\x8D", b"\x89\x95", b"\x89\x9D", b"\x89\xB5", b"\x89\xBD") and x.bytes[2:6] == b"\x30\xAB\xFF\xFF"]
-    assert sorted(slot_writes) == [TH_SET, 0x810E3]                  # veh_fc_id at entry, and the write-back after the site
 
 
 def test_message_decision(core):
@@ -649,7 +647,7 @@ def test_homeless_bytes_are_the_shipped_exes(bak_path, baked_exe):
 
 def test_the_homeless_fix_is_base_game_only_and_one_byte():
     install = _body("void InstallLeaderFreeFix()")
-    assert install.index("if (ThinkerLoaded())") < install.index("InstallFreedMessageThinker();") < install.index("return;")
+    assert install.index("if (ThinkerLoaded())") < install.index("return;")
     assert "InstallHomelessProbeFix();" not in install[:install.index("return;")]    # never reached under Thinker
     assert SRC.count("InstallHomelessProbeFix();") == 1
     assert install.index("memcmp(loop") < install.index("InstallHomelessProbeFix();")   # behind the pick's own byte checks too
@@ -685,13 +683,15 @@ def test_the_shipped_thinker_free_deletes_nothing_before_the_join(th_dll):
     capstone = pytest.importorskip("capstone")
     _, img, base = th_dll
     md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_32)
-    ins = list(md.disasm(img[0x7A070:0x81265], base + 0x7A070))
+    ins = list(md.disasm(img[TH_PROBE:TH_PROBE_END], base + TH_PROBE))
     by_addr = {x.address - base: n for n, x in enumerate(ins)}
-    VEH_KILL_TH, KILL_TH, JOIN, AFTER_LANDING = 0x8AD80, 0x8E240, 0x7B9CA, 0x7C08A
+    # Thinker 5.6 (5.5: veh_kill 0x8AD80, kill 0x8E240, join 0x7B9CA, after-landing 0x7C08A)
+    VEH_KILL_TH, KILL_TH, JOIN, AFTER_LANDING, SETUP_PLAYER_TH = 0xBAF40, 0xBDF20, 0xA9D1A, 0xAA194, 0x2BB80
     def calls_to(target):
         return sorted(x.address - base for x in ins if x.mnemonic == "call" and x.op_str == hex(base + target))
-    assert calls_to(VEH_KILL_TH) == [0x7BA76, 0x7D94E, 0x7FFA4] and calls_to(KILL_TH) == [0x7A6DC, 0x7C929, 0x7FF15]
-    assert AFTER_LANDING in by_addr and img[AFTER_LANDING - 5] == 0xE8                  # right after the mod_setup_player call
+    assert calls_to(VEH_KILL_TH) == [0xA9DC6, 0xABD00, 0xAE575] and calls_to(KILL_TH) == [0xA8A3C, 0xAAC69, 0xADE95]
+    assert calls_to(SETUP_PLAYER_TH) == [AFTER_LANDING - 5]                              # right after the mod_setup_player call
+    assert AFTER_LANDING in by_addr and img[AFTER_LANDING - 5] == 0xE8
     seen, todo, deletions = set(), [AFTER_LANDING], []
     while todo:
         n = by_addr[todo.pop()]
@@ -708,12 +708,12 @@ def test_the_shipped_thinker_free_deletes_nothing_before_the_join(th_dll):
             if x.mnemonic.startswith("j"):
                 assert x.op_str.startswith("0x"), (hex(at), x.op_str)            # no indirect jump on this path
                 t = int(x.op_str, 16) - base
-                if 0x7A070 <= t < 0x81265:
+                if TH_PROBE <= t < TH_PROBE_END:
                     todo.append(t)
                 if x.mnemonic == "jmp":
                     break
             n += 1
-    assert 0x8122F in seen and deletions == []                                        # the walk really covers the free's message
+    assert TH_CALL in seen and deletions == []                                        # the walk really covers the free's message
 
 
 @pytest.mark.parametrize("fixed,home,killed", [(False, -1, True), (False, 5, False), (True, -1, False), (True, 5, False)])
@@ -750,7 +750,7 @@ def test_homeless_branch_in_the_real_code(bak_path, fixed, home, killed):
     assert struct.unpack("<i", uc.mem_read(MARK, 4))[0] == (veh if killed else -1)
 
 
-@pytest.mark.parametrize("stub,reg_rescuer", [("StubFreedBaseGame", True), ("StubFreedThinker", False)])
+@pytest.mark.parametrize("stub,reg_rescuer", [("StubFreedBaseGame", True)])
 def test_message_stubs_pass_the_arguments_and_keep_the_callers_registers(stub, reg_rescuer):
     pytest.importorskip("unicorn", reason="unicorn absent -- the stub emulation is unverified")
     from keystone import KS_ARCH_X86, KS_MODE_32, Ks

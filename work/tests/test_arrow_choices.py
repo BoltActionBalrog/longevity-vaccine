@@ -20,12 +20,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import install as inst              # noqa: E402
 import installer_exit as ix         # noqa: E402
 import thinker_flow as tf           # noqa: E402
+import version as ver               # noqa: E402
 
 inst._load_modules()
 
 pytestmark = pytest.mark.usefixtures("install_globals")
 
 KEYS = " Up/Down: move   Enter: choose"
+TS = ver.THINKER_SUPPORTED_VERSION      # the pinned Thinker build
 
 
 def _keys(monkeypatch, *keys):
@@ -208,7 +210,7 @@ def test_the_changelog_is_an_untitled_arrow_choice(tmp_path, monkeypatch, capsys
     _keys(monkeypatch, "enter")
     tf.offer_changelog(g, 1999999999)
     out = capsys.readouterr().out
-    assert f"\n{KEYS}\n -> Open the Thinker Mod 5.5 changelog\n    Don't open it\n" in out
+    assert f"\n{KEYS}\n -> Open the Thinker Mod {TS} changelog\n    Don't open it\n" in out
     assert ix.RULE not in out and "CHANGELOG" not in out
     assert len(opened) == 1
 

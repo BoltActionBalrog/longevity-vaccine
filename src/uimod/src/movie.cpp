@@ -22,6 +22,7 @@
 #include "caption.h"
 #include "vidmode.h"
 #include "gpuscale.h"
+#include "uimodlog.h"
 
 void UimodLog(const char* msg);   // init.cpp: uimod.log + debugger
 
@@ -423,14 +424,14 @@ void WidenAffinity()
     if (g_affinity.active) return;
     DWORD_PTR sys = 0;
     const DWORD_PTR before = CurrentProcessMask(&sys);
-    if (!moviepace::IsPinned(before, sys)) { LogAffinity("not pinned, left alone", before, sys); return; }
+    if (!moviepace::IsPinned(before, sys)) { if (UimodDebugLogOn()) LogAffinity("not pinned, left alone", before, sys); return; }
     DWORD_PTR after = before;
     for (int attempt = 0; attempt < 3; ++attempt) {
         SetProcessMaskNt(sys);
         after = CurrentProcessMask();
         if (moviepace::WidenTook(before, after)) {
             moviepace::OnWidened(g_affinity, before, after);
-            LogAffinity("widened", before, after);
+            if (UimodDebugLogOn()) LogAffinity("widened", before, after);      // routine; its failure is the player's
             StartWatchdog();
             return;
         }
@@ -449,9 +450,10 @@ void RestoreAffinity()
             SetProcessMaskNt(g_affinity.pinned);
             back = CurrentProcessMask();
         }
-        LogAffinity(moviepace::RestoreTook(g_affinity, back) ? "restored" : "could NOT be restored", cur, back, g_affinity.repins);
+        if (!moviepace::RestoreTook(g_affinity, back)) LogAffinity("could NOT be restored", cur, back, g_affinity.repins);
+        else if (UimodDebugLogOn()) LogAffinity("restored", cur, back, g_affinity.repins);
     } else {
-        LogAffinity("already re-pinned, left alone", g_affinity.wide, cur, g_affinity.repins);
+        if (UimodDebugLogOn()) LogAffinity("already re-pinned, left alone", g_affinity.wide, cur, g_affinity.repins);
     }
     g_affinity = moviepace::AffinityState();
 }
@@ -789,7 +791,7 @@ void DecodeAndPlay(const char* name, const char* path, HWND hwnd, int scrW, int 
         if (!skip && haveHeld) { scaleToBack(held); present(); haveHeld = false; }
         if (started && !skip) holdUntil(lastTargetMs + frameMs);
     }
-    {
+    if (UimodDebugLogOn()) {                     // per movie: a development line (uimodlog.h)
         char l[260];
         _snprintf_s(l, sizeof l, _TRUNCATE,
                     "[uimod] movie pacing: %s threads=%d shown=%u skipped=%u discard_entries=%u dropped_packets=%u max_late=%.0fms "

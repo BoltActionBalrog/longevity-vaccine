@@ -22,7 +22,7 @@
 //                       equals it. Switching Thinker builds does NOT bring it back.
 //   close box / Alt+F4  ENDS THE PROCESS: no game, no installer, nothing written (user 2026-11-14). Esc does nothing.
 // When the game starts on another build, the rest of the DLL runs in reduced mode: ThinkerOnPin() is false and
-// nothing of ours touches thinker.dll.
+// nothing of ours touches thinker.dll, except the two base-screen chains (no address inside it; thinkercompat.cpp).
 //
 // Where it runs: PreInit (init.cpp), on the main thread, outside the loader lock, before PRACX's own init. Thinker's
 // DllMain has always returned by then -- the bootstrap's own LoadLibrary calls serialise behind the loader lock, even

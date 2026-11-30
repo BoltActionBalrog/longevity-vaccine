@@ -1,4 +1,4 @@
-r"""src\uimod\src\thinkertext.cpp re-anchors the lines Thinker 5.5 draws into the base screen by swapping Thinker's two
+r"""src\uimod\src\thinkertext.cpp re-anchors the lines Thinker draws into the base screen by swapping Thinker's two
 engine text-writer function pointers for caller-aware wrappers, driven by a hand-written table of call sites. This
 module checks that table against thinker.dll itself:
 
@@ -10,12 +10,11 @@ module checks that table against thinker.dll itself:
   * the law: the C++ anchor arithmetic is popup_scale_floor (floor(v * g / 16)) from scaling_laws.py, checked on the
     probe-measured anchors at the baseline resolutions.
 
-The DLL lives outside the repo (the Thinker workspace, or SMACX_THINKER_DLL); absent it skips (a failure under
-LONGEVITY_REQUIRE_E2E). Cheap: byte scans only.
+The DLL is the official release of the pinned build (thinker_overlap.pinned_thinker_dll(): refs\thinker-release\<tag>,
+or SMACX_THINKER_DLL); absent it skips (a failure under LONGEVITY_REQUIRE_E2E). Cheap: byte scans only.
 """
 from __future__ import annotations
 
-import os
 import re
 import struct
 import sys
@@ -25,9 +24,10 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 CPP = ROOT / "src" / "uimod" / "src" / "thinkertext.cpp"
-DEFAULT_DLL = Path(r"D:\SmacxThinker\game\thinker.dll")
 sys.path.insert(0, str(ROOT / "work" / "scripts"))
 import scaling_laws as L  # noqa: E402
+import thinker_overlap as T  # noqa: E402
+import thinker_pin_src as PS  # noqa: E402  (the .cpp plus the generated thinker_pin.h names it reads)
 
 
 def _const(src: str, name: str) -> int:
@@ -45,10 +45,10 @@ def _const(src: str, name: str) -> int:
 
 @pytest.fixture(scope="module")
 def table() -> dict:
-    src = CPP.read_text(encoding="utf-8")
+    src = PS.source("thinkertext.cpp")
     rows = [(int(m.group(1), 16), m.group(2), m.group(3))
             for m in re.finditer(r"\{\s*(0x[0-9A-Fa-f]+),\s*(kPtr\w+),\s*'([SPLN])',\s*\"", src)]
-    assert len(rows) == 9, "nine Thinker call sites through the two writer pointers were measured in 5.5"
+    assert len(rows) == 9, "nine Thinker call sites through the two writer pointers (measured in 5.5, re-measured in 5.6)"
     return {"stamp": _const(src, "kStamp"), "size": _const(src, "kSizeOfImage"),
             "ptrs": {"kPtrWriteL3": (_const(src, "kPtrWriteL3"), _const(src, "kVA_WriteL3")),
                      "kPtrWriteRightL5": (_const(src, "kPtrWriteRightL5"), _const(src, "kVA_WriteRightL5"))},
@@ -58,8 +58,8 @@ def table() -> dict:
 @pytest.fixture(scope="module")
 def dll(need_local) -> dict:
     pefile = pytest.importorskip("pefile")
-    path = Path(os.environ.get("SMACX_THINKER_DLL", str(DEFAULT_DLL)))
-    need_local(path, "thinker.dll 5.5 (the Thinker workspace, or SMACX_THINKER_DLL)")
+    path = T.pinned_thinker_dll()
+    need_local(path, "the pinned Thinker release (refs/thinker-release, or SMACX_THINKER_DLL)")
     p = pefile.PE(str(path))
     text = next(s for s in p.sections if s.Name.startswith(b".text"))
     return {"img": bytes(p.get_memory_mapped_image()), "base": p.OPTIONAL_HEADER.ImageBase,
@@ -93,8 +93,33 @@ def test_table_lists_every_call_through_either_pointer(table, dll):
         f"{sorted(f'+{s:X}' for s, _p, _m in table['rows'])} -- an unlisted caller is unplaced")
 
 
+def test_the_shared_check_never_reads_g_base():
+    """In-game defect 2026-11-24 (on the 5.6 pin Thinker's satellite lines drew in the native font): the font chain
+    asks ThinkerTextWillPlace() BEFORE InstallThinkerText sets g_base, and IsCallThrough built the pointer address from
+    g_base, so every site check failed there and the chain chose the engine's font. CheckText and everything it calls
+    must work from the base it is handed."""
+    src = PS.source("thinkertext.cpp")
+    def body(head):
+        b = src[src.index(head):]
+        return b[:b.index("\n}\n")]
+    for head in ("TextGate CheckText(", "bool IsCallThrough(", "bool ThinkerTextWillPlace()"):
+        assert "g_base" not in body(head), head
+    assert "IsCallThrough(b, b + s.site, s.ptr)" in body("TextGate CheckText(")
+
+
+def test_no_other_reference_to_either_pointer(table, dll):
+    """A caller need not be `FF 15 [ptr]`: 5.6's probe() calls through a pointer as `mov edx,[ptr] ; call edx`. Every
+    dword in .text equal to a pointer's address must be one of the table's `FF 15` operands (review 2026-11-24)."""
+    lo, hi = dll["text"]
+    listed = {site + 2 for site, _p, _m in table["rows"]}
+    for name, (off, _va) in table["ptrs"].items():
+        needle = struct.pack("<I", dll["base"] + off)
+        refs = {lo + m.start() for m in re.finditer(re.escape(needle), dll["img"][lo:hi])}
+        assert refs <= listed, f"{name}: references not in the table: {sorted(f'+{r:X}' for r in refs - listed)}"
+
+
 def test_pop_label_format_is_where_the_table_says(dll):
-    src = CPP.read_text(encoding="utf-8")
+    src = PS.source("thinkertext.cpp")
     label, ref = _const(src, "kLabelPopSize"), _const(src, "kLabelPopSizeRef")
     img = dll["img"]
     assert img[label:label + 23] == b"Pop: %d / %d / %d / %d\x00", "label_pop_size's default text (gui.cpp) at +%X" % label
@@ -105,11 +130,29 @@ def test_pop_label_format_is_where_the_table_says(dll):
     assert refs == [ref], f"the painter's format reference: {[hex(r) for r in refs]}"
 
 
+def test_each_fixed_anchor_row_names_the_line_its_site_draws(dll):
+    """Each row's label must be the line its site draws (the swapped pop-boom / nerve-staple labels, 2026-11-25). The
+    rows with a literal anchor "(690, y)" are checked against the bytes: the site's own argument stores, within the 0x30
+    bytes before the call, must be `mov [esp+4], 690` and `mov [esp+8], y`; and y names the line as Thinker's
+    basewin.cpp writes it (Pop at 423 - 42, pop boom at 423 - 21, nerve staple at 423)."""
+    src = PS.source("thinkertext.cpp")
+    rows = [(int(m.group(1), 16), m.group(2), int(m.group(3)), int(m.group(4)))
+            for m in re.finditer(r"\{\s*(0x[0-9A-Fa-f]+),\s*kPtr\w+,\s*'[SPLN]',\s*\"([^\"]*)\((\d+), (\d+)\)", src)]
+    line_at = {423 - 42: "Pop:", 423 - 21: "pop boom", 423: "nerve staple"}
+    assert sorted(y for _s, _w, _x, y in rows) == sorted(line_at), rows
+    img = dll["img"]
+    for site, what, x, y in rows:
+        assert what.startswith(line_at[y]), f"+{site:X} draws the line at y={y} ({line_at[y]}), labelled {what!r}"
+        win = img[site - 0x30:site]
+        assert b"\xc7\x44\x24\x04" + struct.pack("<I", x) in win, f"+{site:X}: no x = {x} store before the call"
+        assert b"\xc7\x44\x24\x08" + struct.pack("<I", y) in win, f"+{site:X}: no y = {y} store before the call"
+
+
 def test_modes_are_the_measured_ones(table):
     modes = {site: mode for site, _p, mode in table["rows"]}
-    assert modes[0x1466C] == "P", "the eco-damage line arrives with the engine's scaled x,y (our chain)"
-    assert modes[0x3E59A] == "L", "the version label is screen-anchored and decided separately"
-    assert modes[0x14C9E] == "N", "the Pop: T/W/D/S line is re-anchored AND renumbered with the would-be totals"
+    assert modes[0x1416C] == "P", "the eco-damage line arrives with the engine's scaled x,y (our chain)"
+    assert modes[0x6CB1A] == "L", "the version label is screen-anchored and decided separately"
+    assert modes[0x1479E] == "N", "the Pop: T/W/D/S line is re-anchored AND renumbered with the would-be totals"
     assert sum(1 for m in modes.values() if m in "SN") == 7
 
 

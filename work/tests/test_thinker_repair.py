@@ -1,9 +1,9 @@
 """W9 (user-approved 2026-11-16): a setup or update run in a folder where this installer put Thinker Mod in place,
 whose thinker.dll is still the recorded one, but some of the recorded release files are missing (an "Also
 uninstall" that stopped part-way, say). It offers to put them back -- only them: a file the player changed is never
-replaced -- with "Also repair and update Thinker Mod 5.5" / "Only update Longevity Vaccine". Each written to fail
-first. The synthetic Thinker files of the other tests stand in for 5.5: the compiled pin's DLL hash is pointed at
-them."""
+replaced -- with "Also repair and update Thinker Mod <the pin>" / "Only update Longevity Vaccine". Each written to
+fail first. The synthetic Thinker files of the other tests stand in for the pinned release: the compiled pin's DLL
+hash is pointed at them."""
 from __future__ import annotations
 
 import json
@@ -18,26 +18,28 @@ sys.path.insert(0, str(_SCRIPTS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import install as inst              # noqa: E402
+import thinker_data as td          # noqa: E402
 import installer_exit as ix         # noqa: E402
 import thinker_flow as tf           # noqa: E402
 import thinker_state as st          # noqa: E402
 import thinker_update as tu         # noqa: E402
 from test_arrow_choices import KEYS, _keys  # noqa: E402
+from test_thinker_flow import TS  # noqa: E402
 from test_thinker_install_review import _first_install_plan  # noqa: E402
 from test_thinker_update import KNOWN, NEW, _folder  # noqa: E402
 from test_uninstall_thinker_packs import _installed_thinker  # noqa: E402
 
 pytestmark = pytest.mark.usefixtures("install_globals", "synthetic_pin")
 
-NOTES = ["Thinker Mod 5.5 in this game folder is missing 2 of its files.", "",
-         "This installer can download Thinker Mod 5.5 and put the missing files back. Files you changed are not "
+NOTES = [f"Thinker Mod {TS} in this game folder is missing 2 of its files.", "",
+         f"This installer can download Thinker Mod {TS} and put the missing files back. Files you changed are not "
          "touched."]
-ROWS = [" -> Also repair and update Thinker Mod 5.5", "    Only update Longevity Vaccine"]
+ROWS = [f" -> Also repair and update Thinker Mod {TS}", "    Only update Longevity Vaccine"]
 
 
 @pytest.fixture
 def damaged(tmp_path, monkeypatch):
-    """Thinker 5.5 put in place by this installer, two of its files since removed."""
+    """The pinned Thinker put in place by this installer, two of its files since removed."""
     game, _ = _installed_thinker(tmp_path)
     (game / "thinker.exe").unlink()
     (game / "basenames" / "hive.txt").unlink()
@@ -111,7 +113,7 @@ def test_without_asking_it_says_so_and_goes_on(damaged, monkeypatch, capsys, how
         args = _args(no_prompt=True)
     step = tf.update_preflight(game, args, None, fresh=True, lv="1.0.0", persist_issued=False)
     assert step.prep is None and prepared == []
-    assert ("  Thinker Mod 5.5 is missing 2 of its files. Run the installer again in a console window to put them "
+    assert (f"  Thinker Mod {TS} is missing 2 of its files. Run the installer again in a console window to put them "
             "back.\n") in capsys.readouterr().out
 
 
@@ -149,9 +151,9 @@ def test_a_repair_puts_back_only_the_missing_files(tmp_path, capsys):
     (game / "thinker.exe").unlink()
     staged_dir = _folder(tmp_path / "staged", NEW)
     staged = {rel: staged_dir.joinpath(*rel.split("/")) for rel in NEW}
-    p = tu.plan(game, "5.5.0", staged, known=KNOWN, old_stock=None, ts="5.5", from_label=st.parse_label("Thinker Mod v5.5"))
-    prep = tf.Prepared(game, tf.compiled_pin(), tf.compiled_meta(), types.SimpleNamespace(label=st.parse_label("Thinker Mod v5.5")),
-                       p, "5.5", st.OTHER)
+    p = tu.plan(game, td.PIN_VERSION, staged, known=KNOWN, old_stock=None, ts=TS, from_label=st.parse_label(f"Thinker Mod v{TS}"))
+    prep = tf.Prepared(game, tf.compiled_pin(), tf.compiled_meta(), types.SimpleNamespace(label=st.parse_label(f"Thinker Mod v{TS}")),
+                       p, TS, st.OTHER)
     tf.as_repair(prep, ["thinker.exe"])
     assert [a.rel for a in prep.plan.changes()] == ["thinker.exe"] and prep.plan.user_ini is None
     tf.commit(prep, route="A")
@@ -162,12 +164,12 @@ def test_a_repair_puts_back_only_the_missing_files(tmp_path, capsys):
     assert (game / "thinker_user.ini").read_bytes() == b"[thinker]\r\nretired=1\r\n"
     assert tu.older_backups(game) == []                                 # no empty "copies of your files" set
     assert not (game / tf.RECORD_FILE).exists()                         # no changelog offer for a repair
-    assert tf.summary_lines(prep) == ["  Thinker Mod 5.5: 1 missing file put back"]
+    assert tf.summary_lines(prep) == [f"  Thinker Mod {TS}: 1 missing file put back"]
 
 
 def test_the_summary_line_for_several(tmp_path):
-    prep = types.SimpleNamespace(repair=2, ts="5.5")
-    assert tf.summary_lines(prep) == ["  Thinker Mod 5.5: 2 missing files put back"]
+    prep = types.SimpleNamespace(repair=2, ts=TS)
+    assert tf.summary_lines(prep) == [f"  Thinker Mod {TS}: 2 missing files put back"]
 
 
 def test_the_verdicts_say_nothing_more_of_a_repair():

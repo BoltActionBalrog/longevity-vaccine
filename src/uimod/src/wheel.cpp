@@ -22,6 +22,8 @@
 #include "modernctl.h"
 #include "prefs.h"
 #include "update.h"
+#include "aivis.h"
+#include "uimodlog.h"
 
 #include <windows.h>
 #include <cstdint>
@@ -141,10 +143,12 @@ bool ThinkerOwnsWheel(HWND game)
     static int logged = -1;
     if (logged != static_cast<int>(owns)) {
         logged = static_cast<int>(owns);
-        UimodLog(owns ? "[uimod] wheel: Thinker's window procedure takes the wheel first -> its workshop / Datalinks / "
-                        "report scrolling is left to it\n"
-                      : "[uimod] wheel: thinker.dll is loaded but the game window's procedure is not Thinker's -> uimod "
-                        "handles the workshop / Datalinks / report wheel\n");
+        if (owns)                                // the expected state under Thinker: a development line
+            UimodDbg("[uimod] wheel: Thinker's window procedure takes the wheel first -> its workshop / Datalinks / "
+                     "report scrolling is left to it\n");
+        else                                     // an anomaly: a player's report needs it
+            UimodLog("[uimod] wheel: thinker.dll is loaded but the game window's procedure is not Thinker's -> uimod "
+                     "handles the workshop / Datalinks / report wheel\n");
     }
     return owns;
 }
@@ -210,6 +214,7 @@ LRESULT CALLBACK GetMsgProc(int code, WPARAM wParam, LPARAM lParam)
     if (code == HC_ACTION) WinLinesPoll();       // one GPU re-present per batch of engine window lines (winlines.cpp)
     if (code == HC_ACTION) UpdatePoll();        // one-shot: consume the update check's answer (update.cpp)
     if (code == HC_ACTION) PrefsBubblePoll();   // the Longevity sliders' value bubble ends with the press
+    if (code == HC_ACTION) AiVisStatsPoll();    // the cloak filter's per-turn counts, written for a finished turn (aivis.cpp)
     if (code == HC_ACTION && wParam == PM_REMOVE) {
         MSG* m = reinterpret_cast<MSG*>(lParam);
         UpdateOnMessage(m);                     // the update prompt's trigger message; a turn's first input
@@ -240,12 +245,9 @@ LRESULT CALLBACK GetMsgProc(int code, WPARAM wParam, LPARAM lParam)
                 uint32_t vtbl = 0;
                 if (t) memcpy(&vtbl, t, sizeof vtbl);
                 ok = t && (t[kWinShown] & 1) && vtbl != kConsoleWinVtbl;
-                if (!ok) {
-                    char buf[160];
-                    snprintf(buf, sizeof buf, "[uimod] wheel: synthetic arrow dropped: target %p vtbl %08X shown %d\n",
-                             static_cast<const void*>(t), vtbl, t ? (t[kWinShown] & 1) : 0);
-                    UimodDbg(buf);
-                }
+                if (!ok)
+                    UimodDbgf("[uimod] wheel: synthetic arrow dropped: target %p vtbl %08X shown %d\n",
+                              static_cast<const void*>(t), vtbl, t ? (t[kWinShown] & 1) : 0);
             }
             if (!ok) m->message = WM_NULL;
         }
@@ -311,7 +313,7 @@ void InstallWheelBackbufferCursor()
     }
     void* fn = reinterpret_cast<void*>(&WheelScreenToClient);
     memcpy(At(kVA_WheelStcCell), &fn, sizeof fn);   // .pcave2 is RWX; one aligned 4-byte store
-    UimodLog("[uimod] wheel: exe wheel heads take PRACX's mapped cursor as-is when windowed\n");
+    UimodDbg("[uimod] wheel: exe wheel heads take PRACX's mapped cursor as-is when windowed\n");   // per site
 }
 
 } // namespace

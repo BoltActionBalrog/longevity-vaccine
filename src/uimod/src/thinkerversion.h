@@ -14,8 +14,9 @@ void ThinkerStartupCheck(bool preInit);
 // thinker.dll is in the process (decided once, by ThinkerStartupCheck).
 bool ThinkerPresent();
 
-// thinker.dll is in the process AND it is the pinned build. Everything of ours that calls into, chains into or
-// patches thinker.dll is installed only when this is true ("reduced mode" otherwise).
+// thinker.dll is in the process AND it is the pinned build. Everything of ours that calls into or patches
+// thinker.dll is installed only when this is true ("reduced mode" otherwise). The two base-screen chains are the
+// exception: they hold no address inside thinker.dll and run beside any build (thinkercompat.cpp).
 bool ThinkerOnPin();
 
 // thinker.dll's image range [lo, hi) when present; false otherwise.

@@ -15,9 +15,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import install as inst              # noqa: E402
 import installer_exit as ix         # noqa: E402
+import thinker_data as td           # noqa: E402
 import thinker_flow as tf           # noqa: E402
 import thinker_update as tu         # noqa: E402
-from test_thinker_flow import World  # noqa: E402
+from test_thinker_flow import TS, World  # noqa: E402
 from test_thinker_install_review import _first_install_plan  # noqa: E402
 
 pytestmark = [pytest.mark.usefixtures("install_globals"),
@@ -109,7 +110,7 @@ def test_a_backward_roll_leaves_a_file_the_player_put_back_by_hand(tmp_path):
     g = tmp_path / "g"
     g.mkdir()
     (g / "thinker.dll").write_bytes(b"Thinker 5.4, extracted by hand after the crash")
-    acts = [{"rel": "thinker.dll", "kind": "add", "old": "", "new": "0" * 64}]       # the change added 5.5
+    acts = [{"rel": "thinker.dll", "kind": "add", "old": "", "new": "0" * 64}]       # the change added the pin's
     assert tu._roll(g, acts, g / "no-set", False) == tu.LOST
     assert (g / "thinker.dll").read_bytes().startswith(b"Thinker 5.4")
 
@@ -166,19 +167,19 @@ def test_a_manifest_that_does_not_verify_is_discarded_from_staging(tmp_path, mon
 # ---------------------------------------------------------------- LOW-2: a Ctrl-C past the pass says what stays
 
 def test_a_ctrl_c_with_a_committed_thinker_change_says_it_stays(tmp_path, capsys):
-    prep = types.SimpleNamespace(committed=True, ts="5.5")
+    prep = types.SimpleNamespace(committed=True, ts=TS)
 
     def run(g, a):
         tf.LAST_COMMITTED = prep
         raise KeyboardInterrupt
     with pytest.raises(KeyboardInterrupt):
         inst._saying_thinker_state(run, tmp_path, None)
-    assert ("  Thinker Mod 5.5 was installed and stays in the game folder. Run the installer again to finish "
+    assert (f"  Thinker Mod {TS} was installed and stays in the game folder. Run the installer again to finish "
             "installing Longevity Vaccine.") in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("prep", [types.SimpleNamespace(committed=False, ts="5.5"),
-                                  types.SimpleNamespace(committed=True, ts="5.5", state_said=True), None],
+@pytest.mark.parametrize("prep", [types.SimpleNamespace(committed=False, ts=TS),
+                                  types.SimpleNamespace(committed=True, ts=TS, state_said=True), None],
                          ids=["put-back", "already-said", "no-change"])
 def test_a_ctrl_c_says_nothing_of_thinker_when_nothing_of_it_stays(tmp_path, capsys, prep):
     def run(g, a):
@@ -196,7 +197,7 @@ def test_a_fix_thinker_ctrl_c_leaves_no_download(tmp_path, monkeypatch):
 
     def stopped(game_dir, args):
         stg.mkdir(parents=True)
-        (stg / "thinker-5.5.0.zip").write_bytes(b"zip")
+        (stg / f"thinker-{td.PIN_VERSION}.zip").write_bytes(b"zip")
         raise KeyboardInterrupt
     monkeypatch.setattr(tf, "_fix_thinker", stopped)
     with pytest.raises(KeyboardInterrupt):
@@ -207,7 +208,7 @@ def test_a_fix_thinker_ctrl_c_leaves_no_download(tmp_path, monkeypatch):
 def test_a_fix_thinker_ctrl_c_after_its_commit_says_thinker_is_in_place(tmp_path, monkeypatch, capsys):
     """User-approved 2026-11-15 (X_cj, a Ctrl-C in finish): "  Thinker Mod 5.5 is in place. Run the installer again to
     finish the change." -- the version is the pinned build's label."""
-    prep = types.SimpleNamespace(committed=True, ts="5.5")
+    prep = types.SimpleNamespace(committed=True, ts=TS)
 
     def stopped(game_dir, args):
         tf.LAST_COMMITTED = prep
@@ -215,10 +216,10 @@ def test_a_fix_thinker_ctrl_c_after_its_commit_says_thinker_is_in_place(tmp_path
     monkeypatch.setattr(tf, "_fix_thinker", stopped)
     with pytest.raises(KeyboardInterrupt):
         tf.fix_thinker(tmp_path / "game", types.SimpleNamespace())
-    assert "  Thinker Mod 5.5 is in place. Run the installer again to finish the change.\n" in capsys.readouterr().out
+    assert f"  Thinker Mod {TS} is in place. Run the installer again to finish the change.\n" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("prep", [None, types.SimpleNamespace(committed=False, ts="5.5")], ids=["none", "put-back"])
+@pytest.mark.parametrize("prep", [None, types.SimpleNamespace(committed=False, ts=TS)], ids=["none", "put-back"])
 def test_a_fix_thinker_ctrl_c_with_nothing_committed_says_nothing_of_it(tmp_path, monkeypatch, capsys, prep):
     tf.LAST_COMMITTED = types.SimpleNamespace(committed=True, ts="9.9")      # a stale one from an earlier call
 

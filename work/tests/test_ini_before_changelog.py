@@ -23,12 +23,13 @@ import install as inst              # noqa: E402
 import installer_exit as ix         # noqa: E402
 import thinker_flow as tf           # noqa: E402
 from test_thinker_author_changes import FALLBACK, NOTE, _install  # noqa: E402
+from test_thinker_flow import TS  # noqa: E402
 from test_thinker_install_choices import Menu  # noqa: E402
 
 pytestmark = pytest.mark.usefixtures("install_globals", "synthetic_pin")
 
 INI = ["Skip", "Open Thinker.ini"]
-CL = ["Open the Thinker Mod 5.5 changelog", "Don't open it"]
+CL = [f"Open the Thinker Mod {TS} changelog", "Don't open it"]
 
 
 @pytest.fixture(autouse=True)
@@ -121,7 +122,7 @@ def test_never_after_a_repair(tmp_path, monkeypatch, capsys):
     game, _ = _install(tmp_path, changelog=True)
     _console(monkeypatch)
     m = Menu(monkeypatch, 1)
-    tf.report_change(game, types.SimpleNamespace(repair=2, ts="5.5"), _args())
+    tf.report_change(game, types.SimpleNamespace(repair=2, ts=TS), _args())
     _closing(game)
     assert [c["options"] for c in m.calls] == [CL] and NOTE not in capsys.readouterr().out
 
@@ -185,7 +186,7 @@ def test_fix_thinker_asks_it_after_the_verdict(tmp_path, monkeypatch):
     from test_thinker_flow import World
     w = World(tmp_path, monkeypatch, answers=[""])                     # the change only
     assert w.run() == ix.EXIT_OK
-    assert [a[0] for a in w.asked] == [["Update Thinker Mod to 5.5", "Keep Thinker Mod 5.4"]]
+    assert [a[0] for a in w.asked] == [[f"Update Thinker Mod to {TS}", "Keep Thinker Mod 5.4"]]
     w.answers[:] = [""]
     _closing(w.g)
     assert w.asked[1][0] == INI

@@ -56,6 +56,9 @@ extern int  g_cursor_hot_x[12];                // addr: 0x0093AA10  observed  ho
 extern int  g_cursor_hot_y[12];                // addr: 0x0093AA40  observed  hotspot y per cursor sprite
 extern int  g_cursor_cut_guard;                // addr: 0x009BC494  observed  load_cursors returns at once while non-zero
 extern void load_fixed_sprites(void);         // addr: 0x00455E80  thinker   parent UI bootstrap; sole caller of load_interface
+extern void load_terrain(void);               // addr: 0x00451C50  thinker   TEXTURE/RAINFALL/glow/TER1WRECK/TER1.PCX -> map terrain sprites
+extern struct Sprite g_uranium_sprite;        // addr: 0x0078A700  observed  LM_URANIUM tile overlay, TER1.PCX (822,253) 100x62
+extern struct Sprite g_geothermal_sprite;     // addr: 0x0078A72C  observed  LM_GEOTHERMAL tile overlay, TER1.PCX (822,190) 100x62
 extern void load_menu(void);                  // addr: 0x00402F40  guess     menu.pcx (main menu)
 extern void load_faction_art(int faction);    // addr: 0x00453710  thinker   cdecl; <faction>.pcx -> 37 Sprites at g_faction_sprites[faction]
 extern void show_credits(void);               // addr: 0x00428DF0  thinker   View Credits entry: new CreditsWin(0x2D6C) + load_credits_a; callers top_menu/Console_menu_proc/Console_on_key_click/end_of_game
@@ -64,8 +67,9 @@ extern void load_credits_a(struct CreditsWin* self); // addr: 0x004289F0  observ
 extern void credits_load_text(struct CreditsWin* self); // addr: 0x00428880  observed  thiscall; reads CREDITS text section into lines[512] @+0xA1C, tracks max Font_width @+0x1230
 extern void credits_draw(struct CreditsWin* self); // addr: 0x00428C00  observed  fastcall; per-tick scroller draw: fill(9) + centred lines offset by +0xA14 + 8x2px fade bands + composite
 extern void credits_tick(struct CreditsWin* self); // addr: 0x00428DD0  observed  cdecl timer cb (0x616350, 30ms): ++[+0xA14]; credits_draw
-extern void load_credits_b(struct InterludeWin* self, char* section); // addr: 0x0045F2E0  observed  thiscall RET 4; INTERLUDE screen: fullscreen win + credits[2].pcx via Buffer_load_pcx into +0xA54 + wrapped text block (rect from +0x474 client, 1/6 insets, L clamp 0x19, INTERLUDE21/22 +0x32)
-extern void interlude(int event_id, const char* text, int a3, int a4); // addr: 0x005230E0  thinker  cdecl; story-event screen -> load_credits_b @0x52398F
+extern void Interlude_exec(struct InterludeWin* self, char* section); // addr: 0x0045F2E0  thinker  thiscall RET 4; INTERLUDE screen: fullscreen win + credits[2].pcx via Buffer_load_pcx into +0xA54 + wrapped text block (rect from +0x474 client, 1/6 insets, L clamp 0x19, INTERLUDE21/22 +0x32)
+extern void Interlude_on_redraw(struct InterludeWin* self); // addr: 0x0045F5C0  thinker  thiscall; backdrop copy_4 centred + Buffer_write_strings(text_list, text_rect L, T, R-L)
+extern void interlude(int event_id, const char* text, int a3, int a4); // addr: 0x005230E0  thinker  cdecl; story-event screen -> Interlude_exec @0x52398F
 // field: CreditsWin +0xA14 int tick_counter        scroll offset source (1/tick native)
 // field: CreditsWin +0xA18 int line_count
 // field: CreditsWin +0xA1C char* lines[512]        CREDITS text lines (mem_get'd)
@@ -103,7 +107,7 @@ extern void BorderButton_ctor_2(void* self);  // addr: 0x0062C030  observed  thi
 extern void Win_init(struct GraphicWin* self, int x, int y, int w, int h, int flags, void* parent); // addr: 0x005EBD80  thinker  thiscall; -> Buffer_init(w,h)
 extern void Win_close(struct Win* self);                                         // addr: 0x005EB640  thinker   thiscall; teardown: hide, close children, unlink from parent, +0x9C = 0
 extern void GraphicWin_close(struct GraphicWin* self);                           // addr: 0x005D4E40  thinker   thiscall; Win_close + free canvas Buffer +0x444
-extern void Win_update_window_to_buffer(struct Win* self, void* buf);           // addr: 0x005F8140  thinker   thiscall; composites the window into buf
+extern void Win_update_window_to_buffer(struct Win* self, struct Buffer* buf); // addr: 0x005F8140  thinker   thiscall RET 4; composites the window into buf (+0x9C bit0 set for the call, then restored)
 extern void Win_center();                      // addr: 0x005ED5C0  thinker   thiscall
 extern void Win_init_class();                  // addr: 0x005F01F0  observed  also WRITES ScreenWidth/Height
 extern int  WinMain();                         // addr: 0x0045F950  observed  stdcall RET 0x10; reads ini "Video Mode" + "DirectDraw"
@@ -525,7 +529,8 @@ extern void MapWin_draw_map(struct Console* self, int a2); // addr: 0x0046A550  
 extern void MapWin_draw_base_names(struct Console* self); // addr: 0x00467DE0  thinker  thiscall; base name + "(production)" line via +0x1EEC8 font, landmark loop via +0x1EF20 font, text out Buffer_write_cent_l_8
 extern void MapWin_on_redraw();                // addr: 0x0046B1D0  thinker  thiscall
 extern int  MapWin_gen_map(struct Console* self, int faction, int units_only); // addr: 0x00469CA0  thinker  thiscall; renders the tile window under the current clip
-extern void MapWin_gen_terrain_poly();          // addr: 0x004632D0  thinker  thiscall; per-tile terrain + overlay sprites at SCALE (zoom+16)/16
+extern int  MapWin_gen_terrain_poly(struct Buffer* dst, struct Console* con, int zoom, int faction, int a5, int flags, int x, int y, int px, int py); // addr: 0x004632D0  thinker  cdecl; per-tile terrain + overlay sprites at SCALE (zoom+16)/16
+extern int  Texture_draw_coast_2();             // addr: 0x00623F80  thinker  thiscall RET 0x20; shoreline/water quadrant fill inside the tile diamond, canvas write-only
 extern int  MapWin_pixel_to_tile(struct Console* self, int px, int py, int* tx, int* ty); // addr: 0x00463040  thinker  thiscall RET 0x10; 0 = on-map tile written, 1 = off-map/outside window
 extern void MapWin_set_center(struct Console* self, int x, int y, int flag); // addr: 0x0046B1F0  thinker  thiscall; stores the centre tile, calls MapWin_draw_map
 extern void Console_center(void);              // addr: 0x00515400  observed  cdecl; MapWin_set_center(map cursor x/y, 1); called by BaseWin_exit
@@ -1097,6 +1102,8 @@ extern int  g_screen_hdc_refs;                                                 /
 extern HWND g_main_hwnd;                                                       // addr: 0x009B7B28  observed  GetDC arg in Win_flip_rect
 extern struct Sprite* g_cursor_on_screen;                                      // addr: 0x009B7A2C  observed  the software cursor's sprite now drawn (Win_update_cursor; PaintMain blits it 1:1)
 extern struct Buffer g_cursor_save_under;                                      // addr: 0x009B6F08  observed  the software cursor's save-under; Buffer_init to the sprite canvas on a sprite change
+extern int  Win_ctor(struct Win* self);                                        // addr: 0x005EB3D0  thinker   thiscall; vtable 0x66FDD0, +0x9C = 0
+extern void Win_update_back_to_window(struct Win* self, struct Buffer* buf); // addr: 0x005F7EC0  thinker   thiscall RET 4; +0x9C bit0 cleared for the call, then restored
 extern int  Win_is_visible(struct Win* self);                                  // addr: 0x005F7E90  thinker   thiscall
 extern void GraphicWin_compute_min_size(struct GraphicWin* self);             // addr: 0x005D7030  observed  min w/h from frame corner sprites; early-returns for buttons
 extern void slide_show(struct GraphicWin* win, int flags);                     // addr: 0x0045D440  thinker   cdecl; in-game slide-window painter: settled rail strips via Sprite_draw_2 1/1 (sites 0x45D82C/0x45D851/0x45D875/0x45D8A9) into win+0x444; animation loop draws them to SCREEN buf 0x9b7490 (sites 0x45D6BA/0x45D6DD/0x45D6FF/0x45D728); window ptr [ebp+8], rect L/T/R/B at [ebp-0x1c..-0x10]
@@ -1331,6 +1338,13 @@ extern int  SecretProjects[64];                                                /
 extern int  SaveFileVersion;                                                   // addr: 0x009A6810  thinker   save_daemon stores 12
 extern void auto_save(void);                                                   // addr: 0x005ABD20  thinker   cdecl; rotates saves\auto\Alpha Centauri Autosave N.sav (Thinker 5.5 write_jumps here)
 extern int  load_game(int a1, int a2);                                         // addr: 0x005AAAB0  thinker   cdecl
+extern void* WinFileBox_save(void* self);                                     // addr: 0x00634C30  observed  thiscall; OPENFILENAMEA with hwndOwner 0 -> GetSaveFileNameA (via 0x6501F6); returns self or 0
+extern void* WinFileBox_open(void* self);                                     // addr: 0x00634CF0  observed  thiscall; as WinFileBox_save, GetOpenFileNameA (via 0x6501FC)
+extern int  save_map();                                                       // addr: 0x005ABB90  thinker   cdecl; editor map save; always WinFileBox_save; pref "Latest Map"
+extern void* iat_GetSaveFileNameA;                                            // addr: 0x00669394  observed  IAT comdlg32!GetSaveFileNameA (PRACX wraps it)
+extern void* iat_GetOpenFileNameA;                                            // addr: 0x00669398  observed  IAT comdlg32!GetOpenFileNameA (PRACX wraps it)
+extern char* g_prefs_file;                                                    // addr: 0x006900CC  observed  prefs_get_2's ini file (GetPrivateProfileStringA)
+extern char* g_prefs_section;                                                 // addr: 0x006900D0  observed  prefs_get_2's ini section
 extern char* FileDlg_save_modal(struct FileDlg* self);                         // addr: 0x00613D50  observed  fastcall(ecx); returns self+0x208 (path) or 0 when cancelled ([+0x638]==300); restores CWD
 extern void FileDlg_ctor(void* self);                                          // addr: 0x00407350  observed  thiscall; GraphicWin+Dialog+ListBox+edit+2 BaseButton ctor
 extern void FileDlg_layout(void* self);                                        // addr: 0x00407410  observed  thiscall; hardcoded window/rect geometry; fills 17-dword rect array
@@ -1560,7 +1574,7 @@ extern int  OptionList_calc_reserve(/*ecx*/ void* self);                   // ad
 // ============================================================================
 extern struct GraphicWin NetWin;                                               // addr: 0x0080A6F8  thinker   static lobby window object (>=0x7734 bytes); vtable 0x0066CCEC
 extern void NetWin_ctor(void* self);                                           // addr: 0x00481C50  observed  thiscall; static-init stub 0x47AFF0; subobjects: chat TextScroll, EditLine, Strings, 2x FlatButton
-extern int  NetWin_setup_lobby(void* self);                                    // addr: 0x00482490  observed  thiscall; builds window (GraphicWin_init(0,0,800,600) @0x482604 <- PUSH 0x320/0x258 @0x4825FB/0x4825F6, Win_center @0x48260B), fills rect table, runs modal; sole caller multiplayer_init @0x58DBDA
+extern int  NetWin_exec(void* self);                                    // addr: 0x00482490  observed  thiscall; builds window (GraphicWin_init(0,0,800,600) @0x482604 <- PUSH 0x320/0x258 @0x4825FB/0x4825F6, Win_center @0x48260B), fills rect table, runs modal; sole caller multiplayer_init @0x58DBDA
 extern void NetWin_draw(void* self);                                           // addr: 0x00481AD0  observed  vtable+0x30 content draw; also called by NetDaemon roster refresh @0x52E32F/0x52E8A6/0x537CB9/0x537EB5/0x537F2B
 extern void NetWin_draw_settings(void* self);                                  // addr: 0x00480900  observed  left settings panel; row pitch = Buffer_text_line_height; arrow sprite [0x788040] x8
 extern void NetWin_draw_players(void* self);                                   // addr: 0x00480370  observed  players header + roster rows; lock frames 0x78DCA8/0x78DCF8; toggle sprites [0x7AC048]/[0x7AC074] native 1:1
@@ -1577,7 +1591,8 @@ extern char g_mp_slots[];                                                      /
 // field: g_mp_slots +0x3   char  faction_pick   -1 = Random
 // field: g_mp_slots +0x178 int   faction_password   0 = none
 extern void mp_defaults_init(void* self);                                      // addr: 0x00481E90  observed  thiscall; pure MP-defaults data init (Thinker write_byte 0x481EE0/E7/EE/F5); caller multiplayer_init @0x58DB57
-extern int  multiplayer_init(void);                                            // addr: 0x0058DB30  thinker   callers: top_menu @0x58E904, control_game @0x52AC68; calls NetWin_setup_lobby @0x58DBDA; lobby retcheck cmp eax,esi(=1)/jl @0x58DBDF
+extern int  multiplayer_init(void);                                            // addr: 0x0058DB30  thinker   callers: top_menu @0x58E904, control_game @0x52AC68; calls NetWin_exec @0x58DBDA; lobby retcheck cmp eax,esi(=1)/jl @0x58DBDF
+extern int  system_init(void);                                                 // addr: 0x0058F040  thinker   cdecl; one-time UI init
 extern int  top_menu(int a1);                                                  // addr: 0x0058E360  thinker   builds/reuses TopMenuWin (GraphicWin_ctor+GraphicWin_init(0,0,ScreenW,ScreenH)) + picks [x]opening[a|b].pcx by ScreenW==800 / SMACX flag [0x9A6488]
 extern int  change_opening(char* pcx_name);                                    // addr: 0x00589A30  thinker   cdecl; Buffer_load_pcx to local, then Buffer_copy_3 stretch to TopMenuWin FULL W*H @0x589AE8 (anamorphic at wide res; accepted as-is 2026-07-04)
 extern void close_opening(void);                                               // addr: 0x00589B20  thinker   5 callers
@@ -1857,7 +1872,6 @@ extern int32_t g_sprite_scale_runs[];         // addr: 0x009B3AD8  observed  mas
 extern struct Sprite g_buffer_blit_sprite;    // addr: 0x009B3A50  observed  Buffer_draw_2's stack-less sprite view of its src Buffer (name=0, data+4, key+8, pitch+0xC, w+0x10, h+0x14)
 extern unsigned char g_ui_transparency_key;   // addr: 0x00696D14  observed  = 9; GraphicWin_fill bg + sprite-extract key
 extern int32_t g_banner_animating;            // addr: 0x0068526C  observed  1 while the TURN COMPLETE flic loops (set @MainWin_turn_banner_refresh)
-extern int32_t g_console_mode_id;             // addr: 0x007CD11C  observed  selected M/I/TOOLBAR mode button id (0x3E8/0x3E9/0x3EA)
 extern int32_t GameState;                     // addr: 0x009A64C0  thinker   bit 0x40 scenario editor, 0x80 omniscient view, bit 2 turn-banner animating
 extern struct Sprite* g_default_btn_frame_sprites[27]; // addr: 0x009B8E44  observed  9 frame pieces x 3 states; FlatButton_ctor defaults +0xAE0.. from it
 extern struct Sprite g_btn_art_default[3][3];   // addr: 0x0077A8E0  observed  default FlatButton TL/T/TR art per state
@@ -2129,6 +2143,7 @@ extern struct CouncilWindow* CouncilWin;                              // addr: 0
 extern void CouncilWin_ctor(int* self);                               // addr: 0x00428620  observed  fastcall; GraphicWin_ctor + Spot + 6 Font_ctor + FlatButton[6] array-ctor @+0xD94 stride 0xB4C
 extern void CouncilWin_dtor(int* self);                               // addr: 0x00428550  observed  thiscall
 extern void CouncilWin_exec(int* self, int proposal, int a3);         // addr: 0x00427230  observed  thiscall; seed table +0xBA4..+0xD10 + 6 Font_init + GraphicWin_init 812x min(395,SH-strip) @0x427A1D + modal loop
+extern void council(int faction, int proposal, int candidate);       // addr: 0x00428350  thinker   cdecl; the one engine caller of CouncilWin_exec (E8 @0x4284CA)
 extern void CouncilWin_repaint(void* self);                           // addr: 0x00426AA0  observed  fastcall(ecx); backdrop d690/d5a0 + proposal panel + 7 columns + ELECTED banner
 extern void CouncilWin_draw_column(void* self, int faction);          // addr: 0x00425DB0  observed  thiscall RET 4; frame d528 + portrait sd2 1:1 + 2 name lines + logo + vote chip (da28/d9d8/da00/d528) + votes label
 extern void CouncilWin_draw_proposal(void* self);                     // addr: 0x00426470  observed  fastcall(ecx); console propbox: d618 header + d528 body + tally rows
@@ -2689,6 +2704,13 @@ extern void spot_loc(int x, int y, int faction_id);                  // addr: 0x
 extern int  stack_check(int veh_id, int type, int a3, int a4, int a5); // addr: 0x005B9580  thinker  cdecl
 extern int  net_upkeep_phase(int phase);                             // addr: 0x00528EA0  thinker  cdecl; barrier, server sends 0x4303
 extern void net_upkeep(void);                                        // addr: 0x005290A0  thinker  cdecl
+extern void net_end_of_turn(void);                                   // addr: 0x00529F30  thinker  cdecl
+extern void do_checksums(int when);                                  // addr: 0x0051E760  thinker  cdecl; 0 end of turn, 1 session, 4 upkeep
+extern void NetDaemon_game_checksum(struct NetDaemon* self, struct FullChecksum* out); // addr: 0x0052F8E0  thinker  thiscall RET 4
+extern void NetDaemon_synch(struct NetDaemon* self, int16_t type, int id, int a4, int a5, char* a6, int uDelay, int16_t a8); // addr: 0x00532E00  thinker  thiscall RET 0x1C
+extern struct GameChecksum MasterChecksum;                           // addr: 0x0093A008  thinker  21 dwords
+extern struct GameChecksum RemoteChecksum[8];                        // addr: 0x0093A510  thinker  by faction, stride 0x54
+extern int  MapAreaTiles;                                            // addr: 0x00949884  thinker  map squares
 extern void message_data(int msg, int dest, int p1, int p2, int p3, int p4); // addr: 0x00592EE0  thinker  cdecl; 0x20-byte msg
 extern int  NetDaemon_process_message();                              // addr: 0x00534400  thinker  thiscall; msg ptr = arg1
 extern int  g_net_is_server;                                         // addr: 0x0093E8C0  observed  nonzero on the host
@@ -2819,6 +2841,8 @@ extern void bitmask(int bit, int* index, int* mask);                // addr: 0x0
 extern int  has_abil(int unit_id, uint32_t ability);                // addr: 0x005BF1F0  thinker  cdecl
 extern int  has_fac(int fac_id, int base_id, int queued);           // addr: 0x00421670  thinker  cdecl
 extern int  VehAttackFlags;                                         // addr: 0x0093E904  thinker  order_veh arg 3
+extern int  VehDrawAttackID;                                        // addr: 0x00689F28  thinker  attacker veh id for the battle draw
+extern struct CWeapon Weapon[26];                                   // addr: 0x0094AE60  thinker  weapon table
 extern int  ProbeHasAlgoEnhancement;                                // addr: 0x00945B30  thinker  probe state
 extern int  ProbeTargetFactionID;                                   // addr: 0x00945B34  thinker  probe state
 extern int  ProbeTargetHasHSA;                                      // addr: 0x00945B38  thinker  probe state
@@ -2858,6 +2882,7 @@ extern int  SaveFileMenu;                                            // addr: 0x
 extern void game_close(int a1);                                      // addr: 0x0058F430  thinker  cdecl; stop_timers + labels/Strings shutdown (Thinker 5.5 write_jumps here)
 extern void system_close(void);                                      // addr: 0x0058F250  thinker  cdecl; release_sound, backbuffer, Console_close, Path/map shutdown
 extern void desktop_close(void);                                     // addr: 0x0058EFF0  thinker  cdecl
+extern void mapwin_system_shutdown(void);                            // addr: 0x004710E0  thinker  cdecl; called by every desktop teardown
 extern int  desktop_init(int a1);                                    // addr: 0x0058EE60  thinker  cdecl; builds all in-game windows incl. PrefWin_build
 extern int  map_menu(int quick);                                     // addr: 0x0058D6B0  thinker  cdecl; MAPMENU strip via SetupWin_do_menu_2 @0x58D74E
 extern int  BasePop_exec_3(struct BasePop* self, int a2, void* fn);  // addr: 0x00602600  thinker  thiscall; Win_set_modal(flag,fn,0); returns [+0xA40] reply, or -1 (flags&0x40 / callback abort)

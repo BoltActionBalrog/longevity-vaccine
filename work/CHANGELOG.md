@@ -1,6 +1,22 @@
 # Longevity Vaccine — Changelog
 
-UI Scaling + HD Cinematics for Sid Meier's Alpha Centauri.
+## 1.0.3
+
+### Thinker Mod
+- Longevity Vaccine now supports Thinker Mod 5.6, and updating installs it.
+- With Thinker Mod, Cloaked Transport Hides Its Cargo is greyed out ("Unavailable under Thinker") because of compatibility restrictions.
+- For the same reason, with Thinker Mod a Geosynchronous Survey Pod detects cloaked enemies only on the nine squares around its base that the base game uses, instead of anywhere in the base's radius.
+- The Planetary Council no longer crashes beside Thinker Mod development builds.
+
+### Base-game fixes
+- Uranium and geothermal art no longer leaves stray pieces floating in the water beside a coast.
+
+### UI fixes
+- Windows' own Save and Load dialogs now open in front of the game instead of hidden behind it, where the game froze until you pressed Alt+F4. The game uses them when WindowsFileBox=1 is set in Alpha Centauri.ini (in place of its own file picker), when it saves from some screens away from the map, and for the scenario editor's map save.
+- Story interlude text now wraps in a readable column on widescreen and ultrawide screens instead of running across most of the screen.
+
+### Mod settings
+- With AI Cannot See Cloaked Units on, your undetected cloaked and submarine units still let rival factions move past them without giving themselves away through zone of control, but native life is held by their zone of control again, as in the base game.
 
 ## 1.0.2
 

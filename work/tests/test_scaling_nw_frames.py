@@ -7,7 +7,7 @@ nw_lock_icon_x, plus the panel stripe law panel_fill_pixel (fix 28 v2) they exte
 Layers:
   1. the laws themselves (no image);
   2. the small thunks' arithmetic under Unicorn against the law at every g 1..64 (the yaml bytes as baked);
-  3. the REAL image's lobby (checkbox_emu.lobby: NetWin_setup_lobby + NetWin_draw on the baked exe):
+  3. the REAL image's lobby (checkbox_emu.lobby: NetWin_exec + NetWin_draw on the baked exe):
      - baked == ORACLE pixel for pixel (the oracle = the band-map thickener path the popup family ships,
        assemble_nw_frames.ORACLE, dropped into the image's memory at boot) -- the strongest check.  It is an
        equivalence UNDER THE LOBBY'S CONDITIONS (g <= 40 so K <= 2, every rect inside the buffer, a backdrop on the

@@ -1,7 +1,7 @@
 """The Thinker choices as arrow-key lists (user 2026-11-15, feat/thinker-install):
 
 * B, the new screen: a setup run in a folder with no thinker.dll offers Thinker Mod ("Only install Longevity
-  Vaccine" first, the marker on it; "Also install Thinker Mod 5.5" downloads, installs and sets the folder up);
+  Vaccine" first, the marker on it; "Also install Thinker Mod <the pin>" downloads, installs and sets the folder up);
 * C, Q1 (setup and updater runs) and D, journey R: the recommended change first, the marker on it;
 * the rows keep their own colours (the marker alone shows the choice); Ctrl-C still stops with nothing changed.
 
@@ -28,7 +28,7 @@ import install as inst              # noqa: E402
 import installer_exit as ix         # noqa: E402
 import thinker_flow as tf           # noqa: E402
 import thinker_state as st          # noqa: E402
-from test_thinker_flow import World, _dll, _game  # noqa: E402
+from test_thinker_flow import TS, World, _dll, _game  # noqa: E402
 
 pytestmark = pytest.mark.usefixtures("install_globals")     # install.py's run-wide globals reset per test
 
@@ -38,7 +38,7 @@ NEW_NOTES = [
     "",
     "Thinker Mod is only recommended for players who want a more challenging experience than vanilla Alpha Centauri.",
     "",
-    "This installer can download Thinker Mod 5.5 and set it up for you.",
+    f"This installer can download Thinker Mod {TS} and set it up for you.",
     "",
     "Thinker Mod is a project by Induktio and is not affiliated with Longevity Vaccine. Learn more here: "
     "https://github.com/induktio/thinker/blob/master/Details.md",          # for players new to Thinker (user 2026-11-16)
@@ -84,7 +84,7 @@ def test_the_new_screen_reads_as_ruled_and_starts_on_only_install(tmp_path, monk
     c = m.calls[0]
     assert c["title"] == "Thinker Mod" and c["title_kind"] == "keys" and c["at"] == 0
     assert c["notes"] == NEW_NOTES
-    assert c["options"] == ["Only install Longevity Vaccine", "Also install Thinker Mod 5.5"]
+    assert c["options"] == ["Only install Longevity Vaccine", f"Also install Thinker Mod {TS}"]
 
 
 def test_also_install_downloads_and_plans_the_pinned_build(tmp_path, monkeypatch, prepared):
@@ -141,10 +141,10 @@ def test_the_new_screen_colours(tmp_path, monkeypatch, prepared):
     c = m.calls[0]
     assert c["notes"][2] == (f"Thinker Mod is only recommended for players who want a {Y}more challenging{X} experience "
                              "than vanilla Alpha Centauri.")
-    assert c["notes"][4] == f"This installer can download Thinker Mod {G}5.5{X} and set it up for you."
+    assert c["notes"][4] == f"This installer can download Thinker Mod {G}{TS}{X} and set it up for you."
     assert c["notes"][6] == (f"Thinker Mod is a project by {B}Induktio{X} and is not affiliated with Longevity Vaccine. "
                              f"Learn more here: {B}https://github.com/induktio/thinker/blob/master/Details.md{X}")
-    assert c["options"] == ["Only install Longevity Vaccine", f"Also install {B}Thinker Mod{X} {G}5.5{X}"]
+    assert c["options"] == ["Only install Longevity Vaccine", f"Also install {B}Thinker Mod{X} {G}{TS}{X}"]
 
 
 def test_the_real_menu_draws_the_block_and_moves_the_marker(tmp_path, monkeypatch, capsys, prepared):
@@ -166,7 +166,7 @@ def test_the_real_menu_draws_the_block_and_moves_the_marker(tmp_path, monkeypatc
     assert lines[i + 1:i + 1 + n] == [(" " + t) if t else " " for t in NEW_NOTES]
     # user 2026-11-15: the keys on their own line directly above the first option
     assert lines[i + 1 + n:i + 1 + n + 5] == [ix.RULE, " Up/Down: move   Enter: choose",
-                                             " -> Only install Longevity Vaccine", "    Also install Thinker Mod 5.5",
+                                             " -> Only install Longevity Vaccine", f"    Also install Thinker Mod {TS}",
                                              ix.RULE]
     assert out.count("Up/Down: move   Enter: choose") == 1      # a redraw rewrites the rows, never the keys line
 
@@ -181,7 +181,7 @@ def test_also_install_sets_the_folder_up_for_thinker_before_the_patch_pass(tmp_p
     g = _empty(tmp_path)
     shutil.copy2(bak_path, g / "terranx_PRACX.exe")
     calls = []
-    prep = types.SimpleNamespace(new=True, ts="5.5", committed=False, dll=None, direction=st.OTHER)
+    prep = types.SimpleNamespace(new=True, ts=TS, committed=False, dll=None, direction=st.OTHER)
     monkeypatch.setattr(tf, "prepare", lambda *a, **k: calls.append(("prepare", k)) or prep)
 
     def commit(p, route, exe=None):
@@ -191,7 +191,7 @@ def test_also_install_sets_the_folder_up_for_thinker_before_the_patch_pass(tmp_p
         p.committed = True
     monkeypatch.setattr(tf, "commit", commit)
     monkeypatch.setattr(tf, "finish", lambda p: calls.append(("finish",)))
-    monkeypatch.setattr(tf, "summary_lines", lambda p: ["  Thinker Mod 5.5: installed (28 files added)"])
+    monkeypatch.setattr(tf, "summary_lines", lambda p: [f"  Thinker Mod {TS}: installed (28 files added)"])
     monkeypatch.setattr(tf, "undo", lambda p: pytest.fail("nothing failed, so nothing is undone"))
     monkeypatch.setattr(ix, "can_ask", lambda: False)
     monkeypatch.setattr(inst, "module_catalogue", lambda gd, a: ([], None))
@@ -208,7 +208,7 @@ def test_also_install_sets_the_folder_up_for_thinker_before_the_patch_pass(tmp_p
     assert rc.ini_get(g, rc.KEY_TARGET) == "pracx_thinker"
     assert inst._LAUNCH_EXE is not None and inst._LAUNCH_EXE.name == "thinker.exe"
     assert inst._VERDICT == ("INSTALLATION SUCCESSFUL",
-                             f"Longevity Vaccine {inst.ver.VERSION} is installed. Thinker Mod 5.5 was installed.")
+                             f"Longevity Vaccine {inst.ver.VERSION} is installed. Thinker Mod {TS} was installed.")
     # the play note: no "as before" for a Thinker Mod this run installed (user 2026-11-15: "Yes, change it")
     monkeypatch.setattr(inst, "find_shortcut_to", lambda exe: None)
     said = []
@@ -219,10 +219,10 @@ def test_also_install_sets_the_folder_up_for_thinker_before_the_patch_pass(tmp_p
 
 
 @pytest.mark.parametrize("label,direction,verdict", [
-    (b"Thinker Mod v5.4", st.UP, " Thinker Mod was updated to 5.5."),
-    (b"Thinker Mod v5.8", st.DOWN, " Thinker Mod was downgraded to 5.5."),
+    (b"Thinker Mod v5.4", st.UP, f" Thinker Mod was updated to {TS}."),
+    (b"Thinker Mod v5.8", st.DOWN, f" Thinker Mod was downgraded to {TS}."),
     (b"Thinker Mod develop build", st.OTHER,
-     " Thinker Mod 5.5 was installed in place of your development build of Thinker Mod."),
+     f" Thinker Mod {TS} was installed in place of your development build of Thinker Mod."),
 ], ids=["up", "down", "other"])
 def test_a_setup_that_changes_thinker_builds_its_verdict(tmp_path, bak_path, monkeypatch, label, direction, verdict):
     """Walkthrough Part 3 (2026-11-15): a first install over an existing Thinker Mod, "Also update" chosen, crashed
@@ -235,7 +235,7 @@ def test_a_setup_that_changes_thinker_builds_its_verdict(tmp_path, bak_path, mon
     shutil.copy2(bak_path, g / "terranx_PRACX.exe")
     _s, dll = st.classify(g, "0" * 64)
     calls = []
-    prep = types.SimpleNamespace(new=False, ts="5.5", committed=False, dll=dll, direction=direction)
+    prep = types.SimpleNamespace(new=False, ts=TS, committed=False, dll=dll, direction=direction)
     monkeypatch.setattr(tf, "prepare", lambda *a, **k: calls.append(("prepare", k)) or prep)
 
     def commit(p, route, exe=None):
@@ -243,7 +243,7 @@ def test_a_setup_that_changes_thinker_builds_its_verdict(tmp_path, bak_path, mon
         p.committed = True
     monkeypatch.setattr(tf, "commit", commit)
     monkeypatch.setattr(tf, "finish", lambda p: calls.append(("finish",)))
-    monkeypatch.setattr(tf, "summary_lines", lambda p: ["  Thinker Mod 5.5: updated"])
+    monkeypatch.setattr(tf, "summary_lines", lambda p: [f"  Thinker Mod {TS}: updated"])
     monkeypatch.setattr(tf, "undo", lambda p: pytest.fail("nothing failed, so nothing is undone"))
     monkeypatch.setattr(ix, "can_ask", lambda: False)
     monkeypatch.setattr(inst, "module_catalogue", lambda gd, a: ([], None))
@@ -365,17 +365,17 @@ def test_a_first_install_says_installing_and_keeps_no_empty_backup(tmp_path, mon
     monkeypatch.setattr(fetch, "download", download)
     with pytest.raises(ix.InstallerError) as e:
         tf.prepare(_empty(tmp_path), tf.compiled_pin(), tf.compiled_meta(), "1.0.0", route="B", fresh=True)
-    assert "  Installing Thinker Mod 5.5" in said and not any("->" in s for s in said)
+    assert f"  Installing Thinker Mod {TS}" in said and not any("->" in s for s in said)
     assert "so nothing was installed" in e.value.message
     # summary and finish of a first install
     bdir = tmp_path / "game" / "LongevityMods" / "backups" / "thinker-other-1"
     bdir.mkdir(parents=True)
     report = types.SimpleNamespace(added=28, replaced=0, kept_or_merged=1, backup_dir=bdir, older_backups=0)
     plan = types.SimpleNamespace(kept_alphax=True, ini=None, user_ini=None, actions=[])
-    prep = tf.Prepared(tmp_path / "game", tf.compiled_pin(), tf.compiled_meta(), None, plan, "5.5", st.OTHER,
+    prep = tf.Prepared(tmp_path / "game", tf.compiled_pin(), tf.compiled_meta(), None, plan, TS, st.OTHER,
                        report=report, committed=True, new=True)
     assert tf.summary_lines(prep) == [
-        "  Thinker Mod 5.5: installed (28 files added)",
+        f"  Thinker Mod {TS}: installed (28 files added)",
         "  Kept as it is: alphax.txt (your rules file in the game folder; Thinker Mod's copy is optional)"]
     monkeypatch.setattr(tf.tu, "finish", lambda g: None)
     tf.finish(prep)
@@ -389,7 +389,7 @@ def test_journey_r_other_form_and_its_cancel_line(tmp_path, monkeypatch):
     with pytest.raises(ix.InstallerError) as e:
         w.run()
     options, notes = w.asked[0]
-    assert options == ["Replace your development build of Thinker Mod with Thinker Mod 5.5",
+    assert options == [f"Replace your development build of Thinker Mod with Thinker Mod {TS}",
                        "Keep your development build of Thinker Mod"]
     assert notes[-1] == tf.project_line()                  # no "If you choose 'Keep ...'" (user 2026-11-15)
     assert e.value.title == "UPDATE CANCELLED" and e.value.message.startswith(
@@ -402,12 +402,12 @@ def test_journey_r_options_are_coloured_by_the_prompt_line_rule(tmp_path, monkey
     w = World(tmp_path, monkeypatch, label=b"Thinker Mod v5.8", answers=["n"])
     with pytest.raises(ix.InstallerError):
         w.run()
-    assert w.asked[0][0] == [f"Downgrade {B}Thinker Mod{X} from {R}5.8{X} to {G}5.5{X}", f"Keep {B}Thinker Mod{X} {R}5.8{X}"]
+    assert w.asked[0][0] == [f"Downgrade {B}Thinker Mod{X} from {R}5.8{X} to {G}{TS}{X}", f"Keep {B}Thinker Mod{X} {R}5.8{X}"]
     w2 = World(tmp_path / "d", monkeypatch, label=b"Thinker Mod develop build", answers=["n"]) \
         if (tmp_path / "d").mkdir() is None else None
     with pytest.raises(ix.InstallerError):
         w2.run()
-    assert w2.asked[0][0] == [f"Replace your {R}development build of Thinker Mod{X} with {B}Thinker Mod{X} {G}5.5{X}",
+    assert w2.asked[0][0] == [f"Replace your {R}development build of Thinker Mod{X} with {B}Thinker Mod{X} {G}{TS}{X}",
                               f"Keep your {R}development build of Thinker Mod{X}"]
 
 
@@ -441,7 +441,7 @@ def test_only_the_fatal_sentences_stay(tmp_path):
     _t, notes, _o = tf.q1_texts(dll, "1.0.0", tf.compiled_pin(), tf.compiled_meta(), fresh=True, fatal=True)
     assert notes[-3:] == [tf.project_line(), "", "Longevity Vaccine 1.0.0 does not start with your Thinker Mod 5.4, "
                                                  "so if you cancel, nothing is installed."]
-    assert tf.thinker_block("first", ["can"], st.UP, "5.5")[-2:] == ["", tf.project_line()]
+    assert tf.thinker_block("first", ["can"], st.UP, TS)[-2:] == ["", tf.project_line()]
 
 
 @pytest.mark.parametrize("label,answers", [(b"Thinker Mod v5.4", ["n"]), (b"Thinker Mod v5.8", ["n"]),

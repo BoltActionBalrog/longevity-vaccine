@@ -2,26 +2,26 @@
 // THINKER PILLAGE-BOMBARDMENT PROBE -- OBSERVER ONLY, function-ENTRY hosts only, writes nothing.
 //
 // Question (2026-10-30): does the uimod.dll fix for Thinker's post-pillage bombardment fire in a real game?
-// Thinker's action_destroy (veh_action.cpp ~651; thinker.dll 5.5 +0xA0AC0) is the pillage routine. When an AI
+// Thinker's action_destroy (veh_action.cpp ~661; thinker.dll 5.6 +0xD30D0, 5.5 +0xA0AC0) is the pillage routine. When an AI
 // land unit pillages an at-war tile, a coin flip (do_combat) adds a BOMBARDMENT: the 24 tiles within two of the
 // pillager are scanned (TableOffsetX/Y 1..24) and the first stack of the TERRITORY OWNER holding a bombardable
-// unit is shelled through mod_battle_fight(veh, offset, 1, 1, 0) at +0xA13C4 -- found with Thinker's own veh_at,
+// unit is shelled through mod_battle_fight(veh, offset, 1, 1, 0) at +0xD39FC -- found with Thinker's own veh_at,
 // i.e. an undetected cloaked stack was hit blind. uimod.dll (thinkeraivis.cpp WrapPillageFight) retargets that one
 // call: hidden from the acting faction -> no shot (returns 0; Thinker returns right after the call either way).
 //
 //   PILLAGE   action_destroy entry: who pillages what tile (unit, faction, target square), and on leave whether the
 //             bombardment call was reached at all (tails on the coin, or no owner stack within two -> "no shot").
-//   BOMBARD   the retargeted call's entry (live E8 operand at +0xA13C4: uimod.dll = the fix is installed; still
+//   BOMBARD   the retargeted call's entry (live E8 operand at +0xD39FC: uimod.dll = the fix is installed; still
 //             mod_battle_fight = NOT installed, the vanilla blind shot is measured instead): the target square from
 //             the offset table, the stack there and its verdict under the stack rule (hidden-unseen / seen / plain).
-//   SHOT      mod_battle_fight entry (+0xAD450) reached from inside that call: the shell was fired.
+//   SHOT      mod_battle_fight entry (+0xDFA00) reached from inside that call: the shell was fired.
 //   BLOCKED   the call returned without reaching mod_battle_fight on a hidden-unseen stack: the fix worked.
 //
 // Hosts: three function ENTRIES (Thinker's action_destroy and mod_battle_fight -- their live first bytes must be
-// the plain `55 57 56 53` GCC prologue -- and the call's live target). thinker.dll is pinned to 5.5 by its PE
-// TimeDateStamp (0x6A821052); any other build -> nothing attached. Vehs[] is read where Thinker relocated it.
+// the plain `55 57 56 53` GCC prologue -- and the call's live target). thinker.dll is pinned to the official 5.6 by
+// its PE TimeDateStamp (0x6B05ED2E); any other build -> nothing attached. Vehs[] is read where Thinker relocated it.
 // Planner hosts (added 2026-10-30 after runs with "pillages 0" on a staged scenario): Thinker's mod_enemy_veh
-// entry (+0xAED10, the per-unit turn; counter only) and combat_move entry (+0x5E050, the combat planner that
+// entry (+0xE12A0, the per-unit turn; counter only) and combat_move entry (+0x8BC00, the combat planner that
 // holds the pillage order; cdecl, arg1 = veh id). For every AI combat unit that starts its move on a
 // sensor/airbase/borehole tile outside its own territory it logs a PLANNER line (owner, at-war, weapon offense,
 // flags, order) and, on return, what the planner chose instead of pillaging -- so a run without PILLAGE lines
@@ -75,16 +75,19 @@ const VA_MapTiles = 0x94A30C, VA_MapHalfX = 0x68FAF0, VA_MapAreaX = 0x949870, VA
 const VA_MapToggleFlat = 0x94988C, VA_ChassisTriad = 0x94A379, VA_FactionStatus = 0x9A64E8;
 const VA_CurrentTurn = 0x9A64D4;
 
-// thinker.dll 5.5 (thinkeraivis.cpp pins; TimeDateStamp 0x6A821052, SizeOfImage 0x19F000)
-const THINKER_STAMP = 0x6A821052;
-const OFF_action_destroy = 0xA0AC0, OFF_pillage_call = 0xA13C4, OFF_pillage_witness = 0xA13A3, OFF_mod_battle_fight = 0xAD450;
-// Planner hosts (static call-graph of thinker.dll 5.5, 2026-10-30; capstone sweep of .text):
-//   mod_enemy_turn (+0xAEEB0, engine site 0x528289) calls mod_enemy_veh (+0xAED10) DIRECTLY per unit, so that entry
+// the official thinker.dll 5.6 (thinkeraivis.cpp pins; TimeDateStamp 0x6B05ED2E, SizeOfImage 0x1DB000). Re-measured
+// 2026-11-24 from the 5.5 offsets (5.5: action_destroy +0xA0AC0, call +0xA13C4, witness +0xA13A3, mod_battle_fight
+// +0xAD450, mod_enemy_turn +0xAEEB0, mod_enemy_veh +0xAED10, mod_enemy_move +0xAECE0, combat_move +0x5E050,
+// net_action_destroy +0x691B0; stamp 0x6A821052) by disassembly of the official DLL; heads below are unchanged.
+const THINKER_STAMP = 0x6B05ED2E;
+const OFF_action_destroy = 0xD30D0, OFF_pillage_call = 0xD39FC, OFF_pillage_witness = 0xD39DB, OFF_mod_battle_fight = 0xDFA00;
+// Planner hosts (static call-graph, 2026-10-30 on 5.5, re-checked on 5.6; capstone sweep of .text):
+//   mod_enemy_turn (+0xE1430, engine site 0x528289) calls mod_enemy_veh (+0xE12A0) DIRECTLY per unit, so that entry
 //   fires; the engine's own enemy_turn/enemy_veh (sites 0x579703/0x579362) are bypassed and mod_enemy_move's
-//   out-of-line copy (+0xAECE0) is never called (the 14:36 run: 0 calls there).
-//   combat_move = +0x5E050 (size 0x5520; the only caller of net_action_destroy +0x691B0, which calls action_destroy),
+//   out-of-line copy (+0xE1270) has no direct caller (the 14:36 run on 5.5: 0 calls there).
+//   combat_move = +0x8BC00 (the only caller of net_action_destroy +0x96E90, which calls action_destroy),
 //   head `8D 4C 24 04 83 E4 F0 B8` (lea ecx,[esp+4]; and esp,-16; mov eax,..). cdecl, arg1 = veh id.
-const OFF_mod_enemy_veh = 0xAED10, OFF_combat_move = 0x5E050;
+const OFF_mod_enemy_veh = 0xE12A0, OFF_combat_move = 0x8BC00;
 const ENEMY_VEH_HEAD = [0x57, 0x31, 0xFF, 0x56, 0x53, 0x83, 0xEC, 0x10];
 const COMBAT_MOVE_HEAD = [0x8D, 0x4C, 0x24, 0x04, 0x83, 0xE4, 0xF0, 0xB8];
 const GCC_PROLOGUE = [0x55, 0x57, 0x56, 0x53];
@@ -278,7 +281,7 @@ function install() {
   const stamp = peStamp(thinker);
   log("thinker.dll base " + thinker.base + " size 0x" + thinker.size.toString(16) + " TimeDateStamp 0x" + stamp.toString(16) +
       (uimod ? "; uimod.dll base " + uimod.base : "; uimod.dll NOT loaded") + "; game turn " + turn());
-  if (stamp !== THINKER_STAMP) { log("ERROR: not thinker.dll 5.5 (0x" + THINKER_STAMP.toString(16) + ") -- the 5.5 offsets do not apply; nothing installed."); return; }
+  if (stamp !== THINKER_STAMP) { log("ERROR: not thinker.dll 5.6 (0x" + THINKER_STAMP.toString(16) + ") -- the 5.6 offsets do not apply; nothing installed."); return; }
 
   // Vehs[] (Thinker relocates it)
   const sel = VA(VA_VehSelOperand);
@@ -293,7 +296,7 @@ function install() {
   let bad;
   if ((bad = bytesAre(fDestroy, GCC_PROLOGUE)) !== null) { log("ERROR: action_destroy +0x" + OFF_action_destroy.toString(16) + " live bytes " + bad + " are not the GCC prologue -> nothing installed."); return; }
   if ((bad = bytesAre(fFight, GCC_PROLOGUE)) !== null) { log("ERROR: mod_battle_fight +0x" + OFF_mod_battle_fight.toString(16) + " live bytes " + bad + " are not the GCC prologue -> nothing installed."); return; }
-  if ((bad = bytesAre(thinker.base.add(OFF_pillage_witness), WITNESS)) !== null) { log("ERROR: the bombardment witness bytes are " + bad + " -> not the 5.5 layout; nothing installed."); return; }
+  if ((bad = bytesAre(thinker.base.add(OFF_pillage_witness), WITNESS)) !== null) { log("ERROR: the bombardment witness bytes are " + bad + " -> not the 5.6 layout; nothing installed."); return; }
   if (site.readU8() !== 0xE8) { log("ERROR: +0x" + OFF_pillage_call.toString(16) + " is not a call -> nothing installed."); return; }
   const target = site.add(5 + site.add(1).readS32());
   fixInstalled = inModule(uimod, target);
@@ -355,7 +358,7 @@ function install() {
   // the planner observer: why an AI unit on a pillage-able tile did or did not pillage
   const fEnemyVeh = thinker.base.add(OFF_mod_enemy_veh);
   if ((bad = bytesAre(fEnemyVeh, ENEMY_VEH_HEAD)) !== null) {
-    log("WARN: mod_enemy_veh +0x" + OFF_mod_enemy_veh.toString(16) + " live bytes " + bad + " are not the 5.5 head -> unit-turn counter disabled.");
+    log("WARN: mod_enemy_veh +0x" + OFF_mod_enemy_veh.toString(16) + " live bytes " + bad + " are not the pinned head -> unit-turn counter disabled.");
   } else {
     Interceptor.attach(fEnemyVeh, {
       onEnter(args) {
@@ -367,7 +370,7 @@ function install() {
   }
   const fCombatMove = thinker.base.add(OFF_combat_move);
   if ((bad = bytesAre(fCombatMove, COMBAT_MOVE_HEAD)) !== null) {
-    log("WARN: combat_move +0x" + OFF_combat_move.toString(16) + " live bytes " + bad + " are not the 5.5 head -> PLANNER lines disabled (pillage hosts still installed).");
+    log("WARN: combat_move +0x" + OFF_combat_move.toString(16) + " live bytes " + bad + " are not the pinned head -> PLANNER lines disabled (pillage hosts still installed).");
   } else {
     Interceptor.attach(fCombatMove, {
       onEnter(args) {

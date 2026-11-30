@@ -1,12 +1,12 @@
-  - id: monument.load_monicons
+  - id: load_monicons.entry_bracket
     status: confirmed
     group: mon_scale
-    function: monument
-    virtual_addr: 0x00476ae6
-    length: 5
-    original_bytes: "E8 45 B7 FF FF"   # call load_monicons (its one caller): builder, then the full-height letterbox levers (window, content rect, 30 rects, CLOSE/BACK)
-    new_bytes:      "E8 {rel32:t_mon_build}"
-    pattern: call_target_redirect
+    function: load_monicons
+    virtual_addr: 0x00472230
+    length: 9
+    original_bytes: "55 8B EC 64 A1 00 00 00 00"   # push ebp; mov ebp,esp; mov eax,fs:[0] (every caller enters here: the engine's monument() and Thinker's) -> t_mon_build: the builder through t_mon_tramp, then the full-height letterbox levers (window, content rect, 30 rects, CLOSE/BACK)
+    new_bytes:      "68 {abs32:t_mon_build} C3 90 90 90"
+    pattern: detour_inplace
 
   - id: MonumentWin_draw.far_backdrop
     status: confirmed

@@ -18,6 +18,7 @@ sys.path.insert(0, str(_SCRIPTS))
 import thinker_data as td      # noqa: E402
 import thinker_source as src   # noqa: E402
 import thinker_state as st     # noqa: E402
+import version as ver          # noqa: E402
 
 _FIXTURE = Path(__file__).resolve().parent / "thinker_labels.json"
 
@@ -59,7 +60,7 @@ def test_ts_display():
     assert st.ts_display("dev-20240731") == "rel. Jul 31 2024"
 
 
-def _dll(label: bytes, stamp=0x6A821052, size=0x19F000, pad=b"") -> bytes:
+def _dll(label: bytes, stamp=td.PIN_DLL_STAMP, size=td.PIN_DLL_IMAGE_SIZE, pad=b"") -> bytes:
     pe = 0x80
     head = bytearray(pe + 0x58)
     head[:2] = b"MZ"
@@ -76,10 +77,10 @@ def test_classify(tmp_path):
     (tmp_path / "thinker.dll").write_bytes(data)
     sha = hashlib.sha256(data).hexdigest()
     state, dll = st.classify(tmp_path, sha.upper())
-    assert state == st.PIN and dll.label.version == "5.5" and dll.stamp == 0x6A821052
+    assert state == st.PIN and dll.label.version == "5.5" and dll.stamp == td.PIN_DLL_STAMP
     state, dll = st.classify(tmp_path, "0" * 64)
     assert state == st.OFF_PIN
-    assert st.header_matches(dll, 0x6A821052, 0x19F000)        # the game would call it the pin
+    assert st.header_matches(dll, td.PIN_DLL_STAMP, td.PIN_DLL_IMAGE_SIZE)        # the game would call it the pin
 
 
 def test_dll_label_disagreement_is_unrecognised():
@@ -89,15 +90,15 @@ def test_dll_label_disagreement_is_unrecognised():
     assert st.dll_label(b"no label here").kind == st.UNRECOGNISED
 
 
-@pytest.mark.skipif(not Path(os.environ.get("LONGEVITY_REFS", "")).joinpath("thinker-release", "v5.5",
+@pytest.mark.skipif(not Path(os.environ.get("LONGEVITY_REFS", "")).joinpath("thinker-release", td.PIN_TAG,
                                                                           "thinker.dll").is_file(),
                     reason="LONGEVITY_REFS not set")
-def test_real_5_5_dll():
-    p = Path(os.environ["LONGEVITY_REFS"]) / "thinker-release" / "v5.5" / "thinker.dll"
+def test_real_pinned_dll():
+    p = Path(os.environ["LONGEVITY_REFS"]) / "thinker-release" / td.PIN_TAG / "thinker.dll"
     dll = st.read_dll(p)
-    assert dll.label == st.parse_label("Thinker Mod v5.5")
+    assert dll.label == st.parse_label(f"Thinker Mod v{ver.THINKER_SUPPORTED_VERSION}")
     assert dll.sha256 == td.PIN_DLL_SHA256
-    assert (dll.stamp, dll.image_size) == (0x6A821052, 0x19F000)
+    assert (dll.stamp, dll.image_size) == (td.PIN_DLL_STAMP, td.PIN_DLL_IMAGE_SIZE)
 
 
 # ---------------------------------------------------------------- paths and addresses
@@ -125,8 +126,8 @@ def test_compiled_pin_paths_all_pass():
 
 def test_urls_github():
     pin = src.compiled_pin(td)
-    assert src.download_url(pin) == "https://github.com/induktio/thinker/releases/download/v5.5/Thinker_v5.5.zip"
-    assert src.page_url(pin) == "https://github.com/induktio/thinker/releases/tag/v5.5"
+    assert src.download_url(pin) == f"https://github.com/induktio/thinker/releases/download/{td.PIN_TAG}/{td.PIN_ASSET}"
+    assert src.page_url(pin) == f"https://github.com/induktio/thinker/releases/tag/{td.PIN_TAG}"
 
 
 def test_urls_dropbox_verified_form():

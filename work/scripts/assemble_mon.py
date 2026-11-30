@@ -11,8 +11,11 @@ button faces 3/3 | 2/1 dark-on-top in every state) into pcave2 thunks.  One grou
               engine's 1024x768 layout with num > 16, else every thunk is the native path.
 
 Levers (proto -> bake shape; laws in scaling_laws.py "PLANETARY MONUMENT"):
-  W/T/N  t_mon_build      call_target_redirect @0x476AE6 (monument(): `call load_monicons`, its ONE caller):
-                          runs the builder, then (ret 0, armed) GraphicWin_resize(win, SW, SH, 1) + +0x13C/+0x474
+  W/T/N  t_mon_build      the ENTRY of load_monicons 0x472230 (detour_inplace `push t_mon_build; ret`, 2026-11-24;
+                          until then a call_target_redirect @0x476AE6, the engine's ONE call inside monument(), which
+                          Thinker 5.6 replaces with a C++ monument() that calls 0x472230 itself, so the bracket never
+                          ran there and the Monument stayed vanilla size): runs the builder through t_mon_tramp (the
+                          9 displaced head bytes, then 0x472239), then (ret 0, armed) GraphicWin_resize(win, SW, SH, 1) + +0x13C/+0x474
                           := screen + GraphicWin_clear(0) (black letterbox), content rect +0xA24, the 30 rects
                           of tables A/B/C (t_mon_rects: letterbox + s(112|84) + s(native - 112|84)), CLOSE/BACK
                           resized to s(200) x s(21) at (LX + s(824), LY + s(747)), label font find_font(fl(14n/16),1)
@@ -63,6 +66,15 @@ MW_CANVAS = MW + 0x444
 BTN_CLOSE, BTN_BACK = MW + 0xA58, MW + 0x15A4
 OFF_TBL = ((0x3134, 17), (0x334C, 6), (0x366C, 7))
 LOAD_MONICONS = 0x00472230     # fastcall(this)
+# load_monicons' ENTRY is the bracket's detour (site load_monicons.entry_bracket, 2026-11-24): every caller -- the
+# engine's monument() @0x476AE6 (restored to the engine's call) and Thinker 5.6's own monument() -- enters t_mon_build.
+# The bytes it displaces (whole instructions, no relative operand): push ebp; mov ebp,esp; mov eax,fs:[0]; the
+# function resumes at `push -1`.  t_mon_tramp sits on the entry-trampoline page pcave2 0x47000..0x47FFF (council
+# 0x47000, this 0x47010, combat 0x47020, lobby 0x47030; cave_map --at 0x47010: FREE).
+LOAD_MONICONS_HEAD = bytes.fromhex("55 8B EC 64 A1 00 00 00 00")
+LOAD_MONICONS_RESUME = LOAD_MONICONS + len(LOAD_MONICONS_HEAD)   # 0x472239
+OFF_MON_TRAMP, OFF_MON_TRAMP_END = 0x47010, 0x47020
+T_MON_TRAMP = PCAVE2 + OFF_MON_TRAMP
 GW_RESIZE = 0x005D5540         # thiscall(self, w, h, a4) RET 0xC
 GW_CLEAR = 0x005D5250          # thiscall(self, color) RET 4 -- fills the canvas's CURRENT CLIP only
 BUFFER_SET_CLIP = 0x005D8000   # thiscall(self, RECT*) RET 4 -- the HOF build resets the clip to the whole window before the clear:
@@ -118,9 +130,15 @@ def HDM(reg: str) -> str:
     return f"imul {reg}, dword ptr [g_mon_num]\n    lea {reg}, [{reg}*2+15]\n    sar {reg}, 5\n"
 
 
+def mon_tramp_bytes() -> bytes:
+    """t_mon_tramp: load_monicons without its detoured entry -- the displaced head verbatim, then `push 0x472239; ret`
+    (absolute, so the slot is position-independent).  CALLed by t_mon_build; the function's own `ret` returns into it."""
+    return LOAD_MONICONS_HEAD + b"\x68" + struct.pack("<I", LOAD_MONICONS_RESUME) + b"\xC3"
+
+
 def asm_mon_build() -> str:
     return f"""
-    call    {LOAD_MONICONS:#x}
+    call    {T_MON_TRAMP:#x}
     test    eax, eax
     jnz     mb_done
     push    ebx
@@ -1577,6 +1595,7 @@ def assemble_all():
     names.update({n: PCAVE2 + o for n, o, _ in PLACED_THUNKS})
     names.update({n: PCAVE2 + o for n, o, _ in PLACED_CELLS})
     names.update({n: PCAVE2 + o for n, o, _ in PLACED_DATA})
+    names["t_mon_tramp"] = T_MON_TRAMP
     layout: dict[str, tuple[int, bytes]] = {}
     cells: dict[str, tuple[int, int]] = {}
     for _pass in range(12):
@@ -1610,6 +1629,8 @@ def assemble_all():
         assert placed_end <= OFF_PLACED_END, (hex(placed_end), hex(OFF_PLACED_END))
         for n, o, b in PLACED_DATA:
             new_layout[n] = (o, b)
+        new_layout["t_mon_tramp"] = (OFF_MON_TRAMP, mon_tramp_bytes())   # the entry trampoline (its own page)
+        assert OFF_MON_TRAMP + len(new_layout["t_mon_tramp"][1]) <= OFF_MON_TRAMP_END
         new_names = {n: PCAVE2 + o for n, (o, _) in new_layout.items()}
         new_names.update({n: PCAVE2 + o for n, (o, _) in new_cells.items()})
         new_names.update({n: PCAVE2 + o for n, o, _ in PLACED_CELLS})
@@ -1661,8 +1682,11 @@ def site_list(names: dict[str, int]) -> list[dict]:
         jmp = hx(bytes([0xE9]) + struct.pack("<i", names[thunk] - (va + 5)))
         add(sid, fn, va, orig, jmp + " 90" * (ln - 5), "detour_inplace", f"{note} (E9 -> {thunk})")
 
-    redirect("monument.load_monicons", "monument", 0x476AE6, LOAD_MONICONS, "t_mon_build",
-             "call load_monicons (its one caller): builder, then the full-height letterbox levers (window, content rect, 30 rects, CLOSE/BACK)")
+    # The bracket sits at load_monicons' ENTRY (2026-11-24): `push t_mon_build; ret` + NOPs over the displaced head.
+    add("load_monicons.entry_bracket", "load_monicons", LOAD_MONICONS, LOAD_MONICONS_HEAD,
+        "68 {abs32:t_mon_build} C3" + " 90" * (len(LOAD_MONICONS_HEAD) - 6), "detour_inplace",
+        "push ebp; mov ebp,esp; mov eax,fs:[0] (every caller enters here: the engine's monument() and Thinker's) -> "
+        "t_mon_build: the builder through t_mon_tramp, then the full-height letterbox levers (window, content rect, 30 rects, CLOSE/BACK)")
     redirect("MonumentWin_draw.far_backdrop", "MonumentWin_draw", 0x4760E2, COPY4, "t_mon_bd_far",
              "Buffer_copy_4 of the 1024x768 monument.flc still 1:1 -> Lanczos-3 + FS dither to the letterboxed s(1024) x s(768)")
     redirect("MonumentWin_draw.near_backdrop", "MonumentWin_draw", 0x4737E9, COPY4, "t_mon_bd_near",
@@ -1739,6 +1763,10 @@ def main(argv):
         sym_lines.append(f"  {name + ':':<31}{{ cave: pcave2, offset: {off:#x} }}   # hof_scale ({len(b)}B)")
         content_lines.append(f"      - id: {name}\n        offset: {off:#x}\n        bytes: \"{templatize(b, PCAVE2 + off, names)}\"")
         print(f"; {name} @{off:#x} len {len(b)} end {off + len(b):#x} (placed)")
+    off, b = layout["t_mon_tramp"]
+    sym_lines.append(f"  {'t_mon_tramp:':<31}{{ cave: pcave2, offset: {off:#x} }}   # mon_scale ({len(b)}B)")
+    content_lines.append(f"      - id: t_mon_tramp\n        offset: {off:#x}\n        bytes: \"{templatize(b, PCAVE2 + off, names)}\"")
+    print(f"; t_mon_tramp @{off:#x} len {len(b)} end {off + len(b):#x} (the entry trampoline)")
     for name, off, size in PLACED_CELLS:
         sym_lines.append(f"  {name + ':':<31}{{ cave: pcave2, offset: {off:#x}, size: {size} }}")
     for name, off, b in PLACED_DATA:

@@ -10,8 +10,8 @@
 // "Alpha Centauri.ini" (same section as the movie player's UpscaledVideos).
 //
 // UI mechanism (ground truth from the PrefWin decompiles, 2026-07-12 session):
-//   * PrefWin (static @ 0x8578D8, vtable 0x66D424) builds in PrefWin_build (0x48D840, sole caller
-//     desktop_init @ 0x58EED5) -- AGAIN on every game load, tearing our widgets down (see BuildWidgets). Tab buttons are FlatButtons
+//   * PrefWin (static @ 0x8578D8, vtable 0x66D424) builds in PrefWin_build (0x48D840, called by the engine's
+//     desktop_init @ 0x58EED5 or Thinker 5.6's own; its entry is detoured) -- AGAIN on every game load, tearing our widgets down (see BuildWidgets). Tab buttons are FlatButtons
 //     (ids 0..5, y pitch 0x16) in ButtonGroup 0x8577F0; Gamma Correction (id 6) sits at
 //     y0+0x9A leaving one blank row after Map Preferences (y0+0x6E).
 //   * We patch (byte-checked, at Init time -- the DLL loads before desktop_init):
@@ -45,6 +45,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <intrin.h>
+#pragma intrinsic(_ReturnAddress)
 
 #include "prefs.h"
 #include "aivis.h"
@@ -54,6 +56,7 @@
 #include "modernctl.h"
 #include "update.h"
 #include "thinkerversion.h"   // ThinkerPresent / ThinkerOnPin: why a gameplay row is unavailable
+#include "uimodlog.h"
 
 void UimodLog(const char* msg);   // init.cpp: uimod.log + debugger
 void UimodDbg(const char* msg);   // init.cpp: only with [UIMod] DebugLog=1 (developer geometry dumps)
@@ -68,8 +71,12 @@ constexpr uintptr_t kVA_PrefWin        = 0x008578D8;  // PrefWin object (Graphic
 constexpr uintptr_t kVA_PrefWinVtbl    = 0x0066D424;  // PrefWin class vtable (.rdata)
 constexpr uintptr_t kVA_PrefTabGroup   = 0x008577F0;  // the 6-tab ButtonGroup static
 constexpr uintptr_t kVA_GammaAddImm    = 0x0048DD01;  // ADD EDX,0x9A (imm32 at +2)
-constexpr uintptr_t kVA_BuildCallSite  = 0x0058EED5;  // desktop_init: E8 -> PrefWin_build
-constexpr uintptr_t kVA_PrefWinBuild   = 0x0048D840;
+constexpr uintptr_t kVA_PrefWinBuild   = 0x0048D840;  // thiscall, no args, plain ret; its ENTRY is detoured (below)
+constexpr uintptr_t kVA_DesktopInit    = 0x0058EE60;  // cdecl desktop_init(flag): the engine's, or Thinker's E9 there
+// The two engine calls of desktop_init that are NOT a game start (Console menu 0x20D; 0x515430). Their return
+// addresses are what AiVisOnGameStart tells apart.
+constexpr uintptr_t kVA_DesktopInitNotStart1 = 0x0051C5D4;   // returns to 0x51C5D9
+constexpr uintptr_t kVA_DesktopInitNotStart2 = 0x0051543C;   // returns to 0x515441
 
 // engine widget API (all __thiscall)
 constexpr uintptr_t kVA_FindFont       = 0x005882F0;  // cdecl(size, variant) -> Font*
@@ -280,7 +287,7 @@ BYTE* At(uintptr_t va)
 template <typename T> T Rd(uintptr_t va) { return *reinterpret_cast<T*>(At(va)); }
 template <typename T> void Wr(uintptr_t va, T v) { *reinterpret_cast<T*>(At(va)) = v; }
 
-void Dbg(const char* s) { UimodLog(s); }
+void LogLine(const char* s) { UimodLog(s); }   // a player's line (the development ones go through UimodDbg)
 
 void IniPath(char* out, size_t n)
 {
@@ -490,6 +497,13 @@ bool ThinkerMismatched() { return ThinkerPresent() && !ThinkerOnPin(); }
 bool CloakGroupUnavailable() { return ThinkerMismatched() && AiVisForcedOff(); }
 bool AirdropUnavailable() { return ThinkerMismatched() && !AiVisAirdropInstalled(); }
 const char kMismatchTip[] = "Unavailable with mismatched Thinker";   // the engine keeps a strdup'd copy
+// "Cloaked Transport Hides Its Cargo" under ANY Thinker (owner 2026-11-24): its rule lives in the engine's spot_all,
+// which Thinker 5.6 replaces, and it is not ported into Thinker's (aivis.cpp stands it down). It reads like a row of
+// the mismatch case: unticked, dimmed, inert, never saved, kept by Restore Defaults, and says why on hover. Under a
+// mismatched Thinker the whole cloak group's reason (kMismatchTip) is shown instead.
+const char kThinkerTip[] = "Unavailable under Thinker";              // wording approved by the owner 2026-11-24
+bool CargoUnavailable() { return CloakGroupUnavailable() || ThinkerPresent(); }
+const char* CargoTip() { return CloakGroupUnavailable() ? kMismatchTip : kThinkerTip; }
 
 // The mismatch tooltip shows AT ONCE (user 2026-11-14: "Remove the delay in the tooltip for the preference menu when
 // showing the mismatched Thinker tooltip"); every other tooltip keeps the engine's 1000 ms. The four rows carry the
@@ -508,7 +522,8 @@ FBtnMove g_origRowMove = nullptr;
 bool IsMismatchTipRow(const void* w)      // cheap address test first: PrefsBubblePoll runs for every message
 {
     if (w == static_cast<const void*>(g_w.airdropcheck)) return AirdropUnavailable();
-    return (w == static_cast<const void*>(g_w.aicheck) || w == static_cast<const void*>(g_w.cargocheck) ||
+    if (w == static_cast<const void*>(g_w.cargocheck)) return CargoUnavailable();
+    return (w == static_cast<const void*>(g_w.aicheck) ||
             w == static_cast<const void*>(g_w.markcheck)) && CloakGroupUnavailable();   // both include ThinkerMismatched()
 }
 
@@ -639,7 +654,7 @@ void SliderBubbleShow(void* sb)
     lastA = a;
     memcpy(lastText, g_bubbleBuf, sizeof lastText);
     static int logged = 0;
-    if (logged < 4) {                                   // a few samples for the first in-game check
+    if (logged < 4 && UimodDebugLogOn()) {              // a few samples for the first in-game check
         ++logged;
         char msg[200];
         _snprintf_s(msg, sizeof msg, _TRUNCATE,
@@ -818,7 +833,8 @@ void __fastcall CheckContentDraw(void* self, void* /*edx*/)
     // a setting that cannot be in force this session: the AI filter with the two rows nested under it, and the
     // air-drop diversion, under a Thinker Mod build this release does not support (reduced mode). They also say why
     // on hover, and are never saved while so (CommitAll): the stored value underneath is not touched.
-    const bool unavailable = (aiRow || cargoRow || markRow) ? CloakGroupUnavailable() : airdropRow ? AirdropUnavailable() : false;
+    const bool unavailable = cargoRow ? CargoUnavailable() : (aiRow || markRow) ? CloakGroupUnavailable()
+                           : airdropRow ? AirdropUnavailable() : false;
     // a row that means nothing right now reads dimmed: a child under a parent that is off (the same conditions
     // WrapCommand ignores its clicks on), Hide Move Line under Right-Click Drags to Move, the right-drag cell while the
     // right button moves units, the pointer hold outside Fullscreen (the only mode that holds it), a row that cannot
@@ -916,7 +932,7 @@ int RowLabelY(int g, const BYTE* rowFont, uintptr_t sprVA)
     }
     static int lastKey = -1;
     const int key = (rowH * 131 + gap) * 131 + descW * 7 + capH * 3 + g;
-    if (key != lastKey) {
+    if (key != lastKey && UimodDebugLogOn()) {
         lastKey = key;
         char msg[256];
         _snprintf_s(msg, sizeof msg, _TRUNCATE,
@@ -1089,7 +1105,7 @@ void ApplyYellowMore()
     void** vp = reinterpret_cast<void**>(At(kVA_MoreBtn));
     if (*vp == static_cast<void*>(g_moreVtbl)) return;
     if (*vp != static_cast<void*>(At(kVA_FlatBtnVtbl))) {
-        Dbg("[uimod] prefs: More button vtable is not the stock FlatButton one -> yellow face skipped\n");
+        LogLine("[uimod] prefs: More button vtable is not the stock FlatButton one -> yellow face skipped\n");
         g_moreFailed = true;
         return;
     }
@@ -1200,7 +1216,7 @@ void CommitAll()
     SavePct(g_pct);
     if (!CloakGroupUnavailable()) {      // shown unticked but never saved so: the stored choice is kept
         AiVisSaveLocal();
-        AiVisSaveCargoOne();
+        if (!CargoUnavailable()) AiVisSaveCargoOne();
         AiVisSaveMark();
     }
     if (g_modernRow) { ModernControlsSave(); RightClickDragSave(); HideMoveLineSave(); }
@@ -1239,7 +1255,7 @@ void __fastcall WrapCommand(void* self, void* edx, int id)
             // the two nested rows only mean something under this one: they follow it off AND on
             const int on = AiVisGetLocal() ? 0 : 1;
             AiVisSetLocal(on);
-            AiVisSetCargoOne(on);
+            if (!CargoUnavailable()) AiVisSetCargoOne(on);   // under Thinker its stored value is left alone
             AiVisSetMark(on);
             WinRedraw(g_w.aicheck);
             WinRedraw(g_w.cargocheck);
@@ -1249,7 +1265,7 @@ void __fastcall WrapCommand(void* self, void* edx, int id)
             return;
         }
         if (id == kCargoChkId) {
-            if (!AiVisGetLocal() || AiVisForcedOff()) return;     // no meaning with the parent off or not in force
+            if (!AiVisGetLocal() || AiVisForcedOff() || CargoUnavailable()) return;   // no meaning: parent off / not in force
             AiVisSetCargoOne(AiVisGetCargoOne() ? 0 : 1);
             WinRedraw(g_w.cargocheck);
             return;
@@ -1365,7 +1381,7 @@ void __fastcall WrapCommand(void* self, void* edx, int id)
             if (g_modeRow) { VidModeClipSet(1); WinRedraw(g_w.clipcheck); }
             if (!CloakGroupUnavailable()) {   // a row that cannot be in force is left as stored (it is not shown either)
                 AiVisSetLocal(kAiVisDefault);
-                AiVisSetCargoOne(kCargoOneDefault);
+                if (!CargoUnavailable()) AiVisSetCargoOne(kCargoOneDefault);
                 AiVisSetMark(kCloakMarkDefault);
             }
             WinRedraw(g_w.aicheck);
@@ -1484,10 +1500,8 @@ int RowW(int x, int want)
     const int tabX = Rd<int>(kVA_TabX);
     const int room = tabX > x ? tabX - x - 4 : want;          // tabs to the right of the page: stop short of them
     const int w = want < room ? want : room;
-    char msg[160];
-    _snprintf_s(msg, sizeof msg, _TRUNCATE, "[uimod] prefs: row x=%d want=%d tabX=%d tabW=%d frameX=%d frameW=%d -> w=%d\n",
-                x, want, tabX, Rd<int>(kVA_TabW), Rd<int>(kVA_FrameX), Rd<int>(kVA_FrameW), w);
-    UimodDbg(msg);
+    UimodDbgf("[uimod] prefs: row x=%d want=%d tabX=%d tabW=%d frameX=%d frameW=%d -> w=%d\n",
+              x, want, tabX, Rd<int>(kVA_TabW), Rd<int>(kVA_FrameX), Rd<int>(kVA_FrameW), w);
     return w > 8 ? w : 8;
 }
 
@@ -1688,11 +1702,11 @@ void BuildWidgets()
         row(g_w.airdropcheck, kAirdropChkId, kAirdropChkText, 0, k++);
         // their hover text under a mismatched Thinker: the engine's own per-button bubble, written again at every
         // build because BaseButton_init has just cleared it (as for the hold slider's arrows)
-        if (ThinkerMismatched()) {
-            for (int i = 0; i < 4; ++i) {
-                if (!(i < 3 ? CloakGroupUnavailable() : AirdropUnavailable())) continue;
-                reinterpret_cast<void(__fastcall*)(void*, void*, const char*)>(At(kVA_SetBtnBubble))(tipRows[i], nullptr, kMismatchTip);
-            }
+        for (int i = 0; i < 4; ++i) {
+            const bool cargo = tipRows[i] == g_w.cargocheck;
+            if (!(cargo ? CargoUnavailable() : i < 3 ? CloakGroupUnavailable() : AirdropUnavailable())) continue;
+            reinterpret_cast<void(__fastcall*)(void*, void*, const char*)>(At(kVA_SetBtnBubble))(tipRows[i], nullptr,
+                                                                                                cargo ? CargoTip() : kMismatchTip);
         }
 
         {
@@ -1700,12 +1714,14 @@ void BuildWidgets()
             // the last row would reach the slider-area frame drawn below the option rows
             const int lastBottom = rowY(k - 1) + boxH + kChkTextDy;
             const int frameTop = Rd<int>(kVA_FrameY) - Rd<int>(kVA_BotShift) + kSliderY;
+            if (lastBottom > frameTop || UimodDebugLogOn()) {
             char msg[192];
             _snprintf_s(msg, sizeof msg, _TRUNCATE,
                         "[uimod] prefs: page 1: %d option rows at row indices %d..%d, y=%d..%d (native), slider frame top=%d%s\n",
                         k, base, base + k - 1, rowY(0), lastBottom, frameTop, lastBottom > frameTop ? "  !! OVERLAPS THE FRAME" : "");
-            if (lastBottom > frameTop) Dbg(msg);  // a real overlap is a fault: every log
+            if (lastBottom > frameTop) LogLine(msg);  // a real overlap is a fault: every log
             else UimodDbg(msg);
+            }
         }
 
         // page 2
@@ -1725,12 +1741,14 @@ void BuildWidgets()
             // page 2 must end where page 1's slider frame ends: the gap below it is More's (PREF_DLL_MORE_GAP)
             const int lastBottom = rowY(k - 1) + boxH + kChkTextDy;
             const int limit = Rd<int>(kVA_FrameY) - Rd<int>(kVA_BotShift) + kSliderY + kSliderFrameH;
+            if (lastBottom > limit || UimodDebugLogOn()) {
             char msg[192];
             _snprintf_s(msg, sizeof msg, _TRUNCATE,
                         "[uimod] prefs: page 2: %d option rows, y=%d..%d (native), limit (page 1's frame bottom)=%d%s\n",
                         k, rowY(0), lastBottom, limit, lastBottom > limit ? "  !! INTO THE MORE BUTTON'S GAP" : "");
-            if (lastBottom > limit) Dbg(msg);
+            if (lastBottom > limit) LogLine(msg);
             else UimodDbg(msg);
+            }
         }
         g_page = 0;
         g_moreShown = false;
@@ -1841,7 +1859,8 @@ void BuildWidgets()
         g_holdApplied = -1;                      // the arrows were re-initialised: their tooltip must be written again
         UpdateHoldSliderState();
     } else {
-        Dbg("[uimod] prefs: drag-hold delay unavailable -> no Drag Hold Time row\n");
+        static bool said = false;                // once: PrefWin_build runs at every game start
+        if (!said) { said = true; LogLine("[uimod] prefs: drag-hold delay unavailable -> no Drag Hold Time row\n"); }
     }
 
     WinHide(g_w.label);                          // start hidden (shown by tab refresh)
@@ -1864,7 +1883,7 @@ void BuildWidgets()
     HidePage2();
 
     if (!first) {
-        Dbg("[uimod] prefs: Longevity tab rebuilt (PrefWin_build ran again)\n");
+        UimodDbg("[uimod] prefs: Longevity tab rebuilt (PrefWin_build ran again)\n");
         return;
     }
 
@@ -1886,29 +1905,64 @@ void BuildWidgets()
     VirtualProtect(vt, 0x168, old, &old);
 
     g_built = true;
-    Dbg("[uimod] prefs: Longevity tab built\n");
+    LogLine("[uimod] prefs: Longevity tab built\n");
 }
 
-// The retargeted desktop_init call lands here: chain the real PrefWin_build (ecx is
-// already the PrefWin static at the site, re-asserted for safety), then build ours.
+// PrefWin_build's ENTRY jumps here, whoever builds the window: the engine's desktop_init (its call at 0x58EED5) or
+// Thinker 5.6's own desktop_init, which replaces the engine's and calls PrefWin_build through its pointer (game.cpp).
+// Run the real build (the 6 displaced prologue bytes + jmp back; ecx = the PrefWin, as the caller set it), then ours.
+void* g_prefBuildRest = nullptr;
+bool  g_gameStartResetOk = false;   // both non-start calls wrapped (InstallPrefsTab step 1)
+// desktop_init's caller when it is one of the two engine calls that are not a game start (WrapDesktopInitNotStart);
+// 0 otherwise. A frame walk ([ebp+4] in desktop_init's frame) would only hold inside the engine's own desktop_init.
+unsigned g_desktopInitRet = 0;
+
 void __declspec(naked) BuildHookThunk()
 {
     __asm {
-        mov  ecx, 0x008578D8
-        mov  eax, 0x0048D840
-        call eax
+        call dword ptr [g_prefBuildRest]
         pushad
-        // every new game / load: a network session must not inherit the last one's masks (aivis.cpp). ebp is still
-        // desktop_init's frame (push ebp ; mov ebp,esp at 0x58EE60), so [ebp+4] is its caller.
-        push dword ptr [ebp + 4]
+        // every new game / load: a network session must not inherit the last one's masks (aivis.cpp)
+        cmp  byte ptr [g_gameStartResetOk], 0
+        je   no_reset
+        push dword ptr [g_desktopInitRet]
         call AiVisOnGameStart
         add  esp, 4
+    no_reset:
     }
     BuildWidgets();
     __asm {
         popad
         ret
     }
+}
+
+int __cdecl WrapDesktopInitNotStart(int flag)
+{
+    g_desktopInitRet = static_cast<unsigned>(reinterpret_cast<uintptr_t>(_ReturnAddress()));
+    const int r = reinterpret_cast<int(__cdecl*)(int)>(At(kVA_DesktopInit))(flag);
+    g_desktopInitRet = 0;
+    return r;
+}
+
+bool IsCallToVA(uintptr_t site, uintptr_t target)
+{
+    const BYTE* p = At(site);
+    int32_t rel;
+    memcpy(&rel, p + 1, 4);
+    return p[0] == 0xE8 && reinterpret_cast<uintptr_t>(p) + 5 + rel == reinterpret_cast<uintptr_t>(At(target));
+}
+
+bool WriteRel32(uintptr_t site, const void* fn)
+{
+    BYTE* p = At(site);
+    const int32_t rel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(fn) - (reinterpret_cast<uintptr_t>(p) + 5));
+    DWORD old;
+    if (!VirtualProtect(p + 1, 4, PAGE_EXECUTE_READWRITE, &old)) return false;
+    memcpy(p + 1, &rel, 4);
+    VirtualProtect(p + 1, 4, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), p, 5);
+    return true;
 }
 
 // Byte-checked in-place code patch helper.
@@ -1956,6 +2010,9 @@ bool CkLawPresent()
 }
 
 } // namespace
+
+// prefs.h: AiVisOnGameStart runs at every desktop_init (the build hook and the two non-start wrappers are in).
+bool PrefsGameStartHookArmed() { return g_gameStartResetOk; }
 
 // The loaded exe's .pcave2 section as LIVE addresses [lo, hi); false on an unpatched exe (no such
 // section). Other modules use it to recognise a call site the patcher already re-pointed at a cave thunk.
@@ -2010,31 +2067,57 @@ void InstallPrefsTab()
     // 0) patched-exe gate: the pristine/unpatched exe has no code cave -- the tab's
     //    machinery (registry slots, thunk_map_font, zoom stubs) does not exist there.
     if (!Pcave2Present()) {
-        Dbg("[uimod] prefs: no .pcave2 section (unpatched exe) -> Longevity tab disabled\n");
+        LogLine("[uimod] prefs: no .pcave2 section (unpatched exe) -> Longevity tab disabled\n");
         return;
     }
 
-    // 1) gamma button down one row: ADD EDX,0x9A -> ADD EDX,0xB0
+    // Every byte is checked before anything is written: the gamma move and the build hook are one install (a moved
+    // gamma button without the tab would leave a blank row).
     static const BYTE gammaExpect[6] = { 0x81, 0xC2, 0x9A, 0x00, 0x00, 0x00 };
     static const BYTE gammaNew[4] = { 0xB0, 0x00, 0x00, 0x00 };
-    if (!PatchBytes(kVA_GammaAddImm, gammaExpect, 6, gammaNew, 2, 4)) {
-        Dbg("[uimod] prefs: gamma-imm byte check FAILED -- tab not installed\n");
+    // PrefWin_build's head: push ebp ; mov ebp,esp ; sub esp,0x14 -- whole, position-independent instructions
+    static const BYTE buildHead[6] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x14 };
+    if (memcmp(At(kVA_GammaAddImm), gammaExpect, sizeof gammaExpect) != 0 ||
+        memcmp(At(kVA_PrefWinBuild), buildHead, sizeof buildHead) != 0) {
+        LogLine("[uimod] prefs: gamma-imm / PrefWin_build byte check FAILED -- tab not installed\n");
         return;
+    }
+    BYTE* tramp = static_cast<BYTE*>(VirtualAlloc(nullptr, 16, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+    if (!tramp) {
+        LogLine("[uimod] prefs: trampoline alloc failed -- tab not installed\n");
+        return;
+    }
+    BYTE* const fn = At(kVA_PrefWinBuild);
+    memcpy(tramp, buildHead, sizeof buildHead);
+    tramp[6] = 0xE9;
+    const int32_t back = static_cast<int32_t>((fn + 6) - (tramp + 11));
+    memcpy(tramp + 7, &back, 4);
+    FlushInstructionCache(GetCurrentProcess(), tramp, 11);
+    g_prefBuildRest = tramp;
+
+    // 1) the two desktop_init calls that are not a game start, so the mask reset can skip them. If either is not the
+    //    engine's call, the tab still builds but the reset never runs (a reset at a non-start would switch one
+    //    machine's network rules off until the next upkeep; a missing reset only keeps the previous session's mask
+    //    until the first upkeep of the new one, as a client already does).
+    if (IsCallToVA(kVA_DesktopInitNotStart1, kVA_DesktopInit) && IsCallToVA(kVA_DesktopInitNotStart2, kVA_DesktopInit) &&
+        WriteRel32(kVA_DesktopInitNotStart1, &WrapDesktopInitNotStart) &&
+        WriteRel32(kVA_DesktopInitNotStart2, &WrapDesktopInitNotStart)) {
+        g_gameStartResetOk = true;
+    } else {
+        LogLine("[uimod] prefs: desktop_init non-start call check FAILED -- network masks not reset at game start\n");
     }
 
-    // 2) desktop_init's PrefWin_build call -> our thunk (rel32 rewrite inside the E8)
-    BYTE* site = At(kVA_BuildCallSite);
-    static const BYTE callExpect[5] = { 0xE8, 0x66, 0xE9, 0xEF, 0xFF };
-    if (memcmp(site, callExpect, 5) != 0) {
-        Dbg("[uimod] prefs: build-call byte check FAILED -- tab not installed\n");
-        return;
-    }
-    const DWORD rel = reinterpret_cast<DWORD>(&BuildHookThunk)
-                      - (reinterpret_cast<DWORD>(site) + 5);
+    // 2) gamma button down one row: ADD EDX,0x9A -> ADD EDX,0xB0
+    PatchBytes(kVA_GammaAddImm, gammaExpect, 6, gammaNew, 2, 4);
+
+    // 3) PrefWin_build's entry -> our thunk (jmp + nop)
+    BYTE patch[6] = { 0xE9, 0, 0, 0, 0, 0x90 };
+    const int32_t fwd = static_cast<int32_t>(reinterpret_cast<BYTE*>(&BuildHookThunk) - (fn + 5));
+    memcpy(patch + 1, &fwd, 4);
     DWORD old;
-    VirtualProtect(site, 5, PAGE_EXECUTE_READWRITE, &old);
-    memcpy(site + 1, &rel, 4);
-    VirtualProtect(site, 5, old, &old);
-
-    Dbg("[uimod] Init: prefs tab hook installed\n");
+    VirtualProtect(fn, sizeof patch, PAGE_EXECUTE_READWRITE, &old);
+    memcpy(fn, patch, sizeof patch);
+    VirtualProtect(fn, sizeof patch, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), fn, sizeof patch);
+    LogLine("[uimod] Init: prefs tab hook installed (PrefWin_build entry)\n");
 }

@@ -14,6 +14,7 @@
 
 #include "pracxfocus.h"
 #include "pracxfocus_core.h"
+#include "uimodlog.h"
 
 #include <windows.h>
 #include <cstdint>
@@ -46,7 +47,7 @@ LRESULT CALLBACK GetMsgProc(int code, WPARAM wParam, LPARAM lParam)
             UimodLog(buf);
         }
         if ((did & pracxfocus::kEscRouted) && ++g_escRouted == 1)
-            UimodLog("[uimod] pracxfocus: Esc on a PRACX Preferences button handed to the panel (it closes it)\n");
+            UimodDbg("[uimod] pracxfocus: Esc on a PRACX Preferences button handed to the panel (it closes it)\n");
     }
     return CallNextHookEx(g_hook, code, wParam, lParam);
 }

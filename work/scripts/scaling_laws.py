@@ -5184,7 +5184,7 @@ def battlewin_rects(d80: Tuple[int, int, int, int], dc0: Tuple[int, int, int, in
     them (fl(v*g/16)) and keeps the engine's own split formula.  g=16 is the
     pristine trace byte for byte: D80 4,56,245,252 / DC0 262,66,763,234 ->
     266,70,511,230 / 514,70,759,230 / 8,60,123,248 / 126,60,241,248.
-    Port: thunk t_cmb_init (wraps the sole BattleWin_init call @0x58F1DB)."""
+    Port: thunk t_cmb_init (the bracket at BattleWin_init's entry 0x4219E0, BattleWin_init.entry_bracket)."""
     s4 = popup_scale_floor(BATTLE_RECT_INSET_NATIVE, g)
     s3 = popup_scale_floor(BATTLE_RECT_GAP_NATIVE, g)
     a, t, b = dc0[0] + s4, dc0[1] + s4, dc0[3] - s4
@@ -5520,7 +5520,7 @@ def nw_frame_stroke(g: int) -> int:
 
 def nw_chat_log_inset(g: int) -> int:
     """The chat log's text area inside its panel: the engine attaches the TextScroll at the (scaled) panel rect inset
-    by a NATIVE 3 on every side (NetWin_setup_lobby 0x482A00) -- at K = 2 that left a 1-px gap to the stroke where
+    by a NATIVE 3 on every side (NetWin_exec 0x482A00) -- at K = 2 that left a 1-px gap to the stroke where
     vanilla x g/16 is ~5 -> scale_px(3, g) (4K: 7, gap 5; 1080: 4, gap 3; 1600x1200: 5, gap 3).  g <= 16: 3."""
     return NW_TITLE_INSET if g <= NATIVE_G else scale_px(NW_TITLE_INSET, g)
 
@@ -13903,7 +13903,7 @@ NETWIN_BTN_SEAM = 3             # 556 - 553
 
 def netwin_btn_pair(g: int) -> Tuple[Tuple[int, int, int, int], Tuple[int, int, int, int]]:
     """LAW (2026-10-24 wave-1 fix 27) -- the MULTIPLAYER SETUP lobby's LAUNCH GAME / CANCEL windows (NetWin rect table
-    +0xC34 / +0xC44, read by NetWin_setup_lobby's two BaseButton_init calls @0x482AF8 / @0x482BA2): a mirrored pair.
+    +0xC34 / +0xC44, read by NetWin_exec's two BaseButton_init calls @0x482AF8 / @0x482BA2): a mirrored pair.
     Outer edges and rows on the floor images the rect-table scale (thunk_nw_rectscale) gives every dword --
     L = fl(317g/16) (the left column's content edge), R = fl(792g/16), T = fl(212g/16), B = fl(232g/16) -- and ONE
     width w = (R - L - fl(3g/16)) >> 1 for both: LAUNCH = (L, T, L + w, B), CANCEL = (R - w, T, R, B).  The odd px
@@ -14366,6 +14366,68 @@ def slide_frames(top: int, bottom: int, steps: int, show: bool) -> list:
         return [max(bottom - k * step, top) for k in range(1, steps + 1)]
     step = (bottom - top) // steps
     return [top + k * step for k in range(1, steps + 1)]
+
+
+# ==========================================================================
+# INTERLUDE story screens: the text column (Interlude_exec 0x45F2E0; group credits_interlude_scaling)
+# ==========================================================================
+# Vanilla (bytes 0x45F402..0x45F4E4) derives the text rect from the fullscreen window's client rect (+0x474):
+#   1. inset every side by 1/6 of its span (signed division by -6, truncated toward zero);
+#   2. pull the right edge in by a further third of the inset width (signed division by -3);
+#   3. clamp the left edge to min(L, 0x19);
+#   4. INTERLUDE21/22 only: T and B move down 0x32.
+# The column then wraps at R - L (Buffer_write_strings_height 0x45F4F6, the same rect Interlude_on_redraw draws
+# with) and is centred vertically in [T, B].  So the column is ~11/18 of the SCREEN WIDTH: 601 px at 1024 x 768,
+# 1140 at 1920 x 1080 and 2313 at 3840 x 1080 (GitHub issue #11) -- unbounded on any screen wider than 4:3,
+# while its font scales only by g.
+#
+# The law: the column is vanilla's at the 4:3 REFERENCE screen of this g (SCALE_UNIFORM_BASE_W x g/16 wide),
+# i.e. vanilla's own arithmetic run on a client SCALE_UNIFORM_BASE_W * g // 16 wide, anchored where vanilla
+# anchors it (the left clamp, floor(0x19 x g/16) -- the art is a stretched full-screen backdrop with the planet on the
+# right, so there is no 4:3 frame to centre in).  The right edge is min(vanilla's R, cl + R_ref): the reference
+# client is never wider than the real one (g <= 16 x W/1024), so the cap only ever narrows, it is exact at every
+# W = 64g (1024 / 1152 / 1280 x 960|1024 / 1600 / 1920 x 1440 / 2048 / 2560 x 1920: bit-identical to vanilla),
+# and the column holds vanilla's 601 x g/16 (+-1 px) at every aspect.  The vertical box is vanilla's (fractions
+# of the client height, which is already proportionate on wide screens).  g <= 16: vanilla, untouched.
+# Port: thunk_interlude_clamp v2 (assemble_credits.py, detour 0x45F49A).
+INTERLUDE_LEFT_CLAMP = 0x19          # cmp eax,0x19 / mov eax,0x19 @0x45F49A
+INTERLUDE_NUDGE = 0x32               # mov eax,0x32 @0x45F4D6 (INTERLUDE21 / INTERLUDE22)
+
+
+def _c_div(a: int, b: int) -> int:
+    """C's signed division (truncation toward zero), as idiv / the compiler's magic-number sequences give it."""
+    q = abs(a) // abs(b)
+    return q if (a >= 0) == (b > 0) else -q
+
+
+def interlude_vanilla_rect(client: tuple) -> tuple:
+    """Steps 1-2 of the vanilla arithmetic on a client rect (cl, ct, cr, cb): the text rect before the left clamp."""
+    cl, ct, cr, cb = client
+    dy = _c_div(cb - ct, -6)
+    dx = _c_div(cr - cl, -6)
+    l, t, r, b = cl - dx, ct - dy, cr + dx, cb + dy
+    r += _c_div(r - l, -3)
+    return l, t, r, b
+
+
+def interlude_ref_right(cl: int, g: int) -> int:
+    """cl + R_ref: vanilla's right edge on the 4:3 reference client (cl, ., cl + SCALE_UNIFORM_BASE_W*g//16, .)."""
+    return interlude_vanilla_rect((cl, 0, cl + SCALE_UNIFORM_BASE_W * g // NATIVE_G, 0))[2]
+
+
+def interlude_text_rect(client: tuple, g: int, nudged: bool = False) -> tuple:
+    """(L, T, R, B): the interlude text rect as the patched game measures the wrap width from (R - L) and draws it
+    (before the vertical centring of the measured block, which is vanilla's).  `nudged` = the INTERLUDE21/22
+    sections.  The two shipped literals scale with the popup FLOOR idiom (popup_scale, `imul; sar 4`), which the
+    closed arc's thunks use: popup_scale_floor.  g <= 16: vanilla exactly."""
+    l, t, r, b = interlude_vanilla_rect(client)
+    l = min(l, popup_scale_floor(INTERLUDE_LEFT_CLAMP, g))
+    if g > NATIVE_G:
+        r = min(r, interlude_ref_right(client[0], g))
+    if nudged:
+        n = popup_scale_floor(INTERLUDE_NUDGE, g)
+        t, b = t + n, b + n
+    return l, t, r, b
 
 
 # ==========================================================================

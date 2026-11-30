@@ -17,7 +17,9 @@ sys.path.insert(0, str(_TESTS))
 
 import install as inst              # noqa: E402
 import installer_exit as ix         # noqa: E402
+import thinker_data as td           # noqa: E402
 import thinker_flow as tf           # noqa: E402
+from test_thinker_flow import TS  # noqa: E402
 import thinker_state as st          # noqa: E402
 import thinker_update as tu         # noqa: E402
 from test_thinker_update import KNOWN, NEW, OLD, V54, _folder  # noqa: E402
@@ -89,9 +91,9 @@ def _update_over_patched_help(tmp_path, live: bytes = None):
     game = _folder(tmp_path / "game", {**OLD, "smac_mod/helpx.txt": live if live is not None else patched_help()})
     staged_dir = _folder(tmp_path / "staged", NEW)
     staged = {rel: staged_dir.joinpath(*rel.split("/")) for rel in NEW}
-    p = tu.plan(game, "5.5.0", staged, known=KNOWN, old_stock=None, ts="5.5", from_label=V54)
+    p = tu.plan(game, td.PIN_VERSION, staged, known=KNOWN, old_stock=None, ts=TS, from_label=V54)
     assert p.datalinks_ours == (["smac_mod/helpx.txt"] if live is None else [])
-    prep = tf.Prepared(game, tf.compiled_pin(), tf.compiled_meta(), types.SimpleNamespace(label=V54), p, "5.5", st.UP)
+    prep = tf.Prepared(game, tf.compiled_pin(), tf.compiled_meta(), types.SimpleNamespace(label=V54), p, TS, st.UP)
     return game, prep
 
 

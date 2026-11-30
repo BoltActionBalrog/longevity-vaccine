@@ -19,6 +19,7 @@ import fetch                        # noqa: E402
 import install as inst              # noqa: E402
 import installer_exit as ix         # noqa: E402
 import receipt as rc                # noqa: E402
+import thinker_data as td           # noqa: E402
 import thinker_flow as tf           # noqa: E402
 import thinker_state as st          # noqa: E402
 import thinker_update as tu         # noqa: E402
@@ -29,7 +30,8 @@ from test_uninstall_thinker_packs import _installed_thinker, installed_with_thin
 
 pytestmark = pytest.mark.usefixtures("install_globals", "synthetic_pin")
 windows = pytest.mark.skipif(sys.platform != "win32", reason="Windows junctions")
-V55 = st.parse_label("Thinker Mod v5.5")
+TS = ver.THINKER_SUPPORTED_VERSION      # the pinned Thinker build
+V_PIN = st.parse_label(f"Thinker Mod v{TS}")
 
 
 def _record(game: Path) -> dict:
@@ -47,8 +49,8 @@ def _repair_prep(tmp_path, game: Path, missing: list) -> tf.Prepared:
     files = {**NEW, "Changelog.md": b"what's new"}
     staged_dir = _folder(tmp_path / "staged-repair", files)
     staged = {rel: staged_dir.joinpath(*rel.split("/")) for rel in files}
-    p = tu.plan(game, "5.5.0", staged, known=KNOWN, old_stock=None, ts="5.5", from_label=V55)
-    prep = tf.Prepared(game, tf.compiled_pin(), tf.compiled_meta(), types.SimpleNamespace(label=V55), p, "5.5",
+    p = tu.plan(game, td.PIN_VERSION, staged, known=KNOWN, old_stock=None, ts=TS, from_label=V_PIN)
+    prep = tf.Prepared(game, tf.compiled_pin(), tf.compiled_meta(), types.SimpleNamespace(label=V_PIN), p, TS,
                        st.OTHER)
     tf.as_repair(prep, missing)
     return prep
@@ -56,7 +58,7 @@ def _repair_prep(tmp_path, game: Path, missing: list) -> tf.Prepared:
 
 @pytest.fixture
 def changed_then_damaged(tmp_path):
-    """Thinker 5.5 put in place by this installer; since then the player edited modmenu.txt and thinker.ini, the
+    """The pinned Thinker put in place by this installer; since then the player edited modmenu.txt and thinker.ini, the
     Datalinks patch rewrote smac_mod/helpx.txt (its stock text in the .longevity.bak), and thinker.exe went."""
     game, _ = _installed_thinker(tmp_path)
     before = tf.read_install_record(game)["files"]
@@ -116,7 +118,7 @@ def test_a_recovered_change_that_is_not_a_repair_still_offers_the_changelog(tmp_
 
 def test_a_failed_repair_download_names_our_own_build(tmp_path, monkeypatch):
     game, _ = _installed_thinker(tmp_path)
-    dll = types.SimpleNamespace(label=V55, sha256=tu.sha256(game / "thinker.dll"))
+    dll = types.SimpleNamespace(label=V_PIN, sha256=tu.sha256(game / "thinker.dll"))
     monkeypatch.setattr(st, "classify", lambda g, want: (st.PIN, dll))
 
     def offline(*a, **k):
@@ -125,18 +127,18 @@ def test_a_failed_repair_download_names_our_own_build(tmp_path, monkeypatch):
     with pytest.raises(ix.InstallerError) as e:
         tf.prepare(game, tf.compiled_pin(), tf.compiled_meta(), "1.0.0", route="A", lv_have="0.9.0",
                    repair=["thinker.exe"])
-    assert e.value.message.endswith(" Longevity Vaccine 0.9.0 and your Thinker Mod 5.5 are as they were.")
+    assert e.value.message.endswith(f" Longevity Vaccine 0.9.0 and your Thinker Mod {TS} are as they were.")
     assert "different build" not in e.value.message
 
 
 def test_a_different_build_with_the_same_number_is_still_called_one(tmp_path, monkeypatch):
     game = tmp_path / "game"
     game.mkdir()
-    monkeypatch.setattr(st, "classify", lambda g, want: (st.OFF_PIN, types.SimpleNamespace(label=V55, sha256="1" * 64)))
+    monkeypatch.setattr(st, "classify", lambda g, want: (st.OFF_PIN, types.SimpleNamespace(label=V_PIN, sha256="1" * 64)))
     monkeypatch.setattr(tf.src, "fetch_zip", lambda *a, **k: (_ for _ in ()).throw(fetch.FetchError("no route")))
     with pytest.raises(ix.InstallerError) as e:
         tf.prepare(game, tf.compiled_pin(), tf.compiled_meta(), "1.0.0", route="A", lv_have="0.9.0")
-    assert e.value.message.endswith(" your different build of Thinker Mod 5.5 are as they were.")
+    assert e.value.message.endswith(f" your different build of Thinker Mod {TS} are as they were.")
 
 
 # ---------------------------------------------------------------- L4: no --check lines outside --check
@@ -306,7 +308,7 @@ def test_the_uninstall_deletes_the_kept_version(tmp_path, monkeypatch):
 # ---------------------------------------------------------------- L5: thinker.ini and the record
 
 def test_a_planted_record_without_thinker_exe_is_never_acted_on(tmp_path, monkeypatch):
-    """H26: {thinker.dll: the pin's, thinker.ini: anything} over a hand-installed 5.5 with the player's settings."""
+    """H26: {thinker.dll: the pin's, thinker.ini: anything} over a hand-installed pinned build with the player's settings."""
     game, _ = _installed_thinker(tmp_path)
     rec = _record(game)
     (game / "thinker.ini").write_bytes(b"[thinker]\r\nmine=1\r\n")

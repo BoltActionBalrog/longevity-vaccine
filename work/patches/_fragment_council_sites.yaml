@@ -1,12 +1,12 @@
-  - id: CouncilWin_exec.caller_bracket
+  - id: CouncilWin_exec.entry_bracket
     status: confirmed
     group: council_scale
-    function: council_open_session(0x4284xx)
-    virtual_addr: 0x004284ca
-    length: 5
-    original_bytes: "E8 61 ED FF FF"   # call CouncilWin_exec (thiscall RET 8; the ONE caller) -> immfix + g_council_active bracket
-    new_bytes:      "E8 {rel32:thunk_cw_enter}"
-    pattern: call_target_redirect
+    function: CouncilWin_exec
+    virtual_addr: 0x00427230
+    length: 10
+    original_bytes: "55 8B EC 6A FF 68 FF 30 65 00"   # push ebp; mov ebp,esp; push -1; push 0x6530FF (the SEH head; every caller enters here) -> immfix + g_council_active bracket, the function through t_cw_exec_tramp
+    new_bytes:      "68 {abs32:thunk_cw_enter} C3 90 90 90 90"
+    pattern: detour_inplace
 
   - id: CouncilWin_exec.seed_table
     status: confirmed

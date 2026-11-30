@@ -54,7 +54,7 @@ import assemble_se as SE  # noqa: E402
 import scaling_laws as SL  # noqa: E402
 
 PCAVE2 = 0x00A0C000
-OFF_CODE, OFF_LIMIT = 0x44000, 0x46000          # reserved for holobook_scale (the Replay group owns 0x46000..0x47FFF)
+OFF_CODE, OFF_LIMIT = 0x44000, 0x46000          # reserved for holobook_scale (the Replay group owns 0x46000..0x46FFF, the entry trampolines 0x47000..0x47FFF: Council, Monument, combat console, lobby)
 SECTION_LENGTH = 0x46000                       # pcave2 grown 0x44000 -> 0x46000 for this group (>=: later groups grow it)
 
 # ---- engine VAs -------------------------------------------------------------------------------------------------

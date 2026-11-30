@@ -40,6 +40,7 @@
 #include "modernctl.h"
 #include "mapgate.h"
 #include "praxdrag.h"
+#include "uimodlog.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -635,6 +636,7 @@ int MapBlockers(const BYTE* gw, mapgate::Rect* out, const void** who, int* mapId
 // strip band and of what blocks (LastMouseWin, local, raw, strip rect, map's list index, blocker).
 void GateDbg(const BYTE* gw, int x, int y, mapgate::Verdict v, const void* blocker, int mapIdx)
 {
+    if (!UimodDebugLogOn()) return;     // nothing read or formatted with DebugLog off
     static int lastV = -1, lastIdx = -2;
     static const void* lastB = nullptr;
     if (static_cast<int>(v) == lastV && blocker == lastB && mapIdx == lastIdx) return;
@@ -682,9 +684,7 @@ bool FixMapPoint(const BYTE* gw, int& x, int& y)
 // DebugLog=1 diagnostics for the hover line's re-post path (2026-10-10: a ~0.5 s delay after Tab)
 void HoverDbg(const char* what, int extra)
 {
-    static bool on = false, known = false;
-    if (!known) { known = true; char ini[MAX_PATH]; IniPath(ini, sizeof ini); on = GetPrivateProfileIntA("UIMod", "DebugLog", 0, ini) != 0; }
-    if (!on) return;
+    if (!UimodDebugLogOn()) return;
     char m[256];
     _snprintf_s(m, sizeof m, _TRUNCATE, "[uimod] hover[%lu] %s %d: veh %d mode %d takes %d shown %d owned %d posted %d drag %d\n",
                 static_cast<unsigned long>(GetTickCount()), what, extra, Rd<int>(kVA_CurVeh), Rd<int>(kVA_MoveMode),
@@ -1192,7 +1192,7 @@ void InstallModernControls()
     // the scenario editor palette's highlight for its last four modes (vanilla; independent of the set)
     if (memcmp(At(kVA_PaintsBound), kPaintsBoundBytes, sizeof kPaintsBoundBytes) == 0) {
         if (WriteCode(At(kVA_PaintsBound) + 2, &kPaintsBoundNew, 1))
-            UimodLog("[uimod] modernctl: scenario editor palette highlight covers modes 26..29 (Console_editor_paints bound 0x1A -> 0x1E)\n");
+            UimodDbg("[uimod] modernctl: scenario editor palette highlight covers modes 26..29 (Console_editor_paints bound 0x1A -> 0x1E)\n");
     } else {
         UimodLog("[uimod] modernctl: Console_editor_paints byte check FAILED @0x4E0A86 -> palette highlight left as is\n");
     }

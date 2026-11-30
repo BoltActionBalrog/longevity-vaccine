@@ -24,15 +24,17 @@ sys.path.insert(0, str(_TESTS))
 import install as inst              # noqa: E402
 import installer_exit as ix         # noqa: E402
 import safe_fs                      # noqa: E402
+import thinker_data as td          # noqa: E402
 import thinker_flow as tf           # noqa: E402
 import thinker_state as st          # noqa: E402
 import thinker_update as tu         # noqa: E402
+from test_thinker_flow import TS  # noqa: E402
 from test_thinker_update import KNOWN, NEW, _folder  # noqa: E402
 from test_uninstall_thinker_packs import _installed_thinker  # noqa: E402
 
 pytestmark = pytest.mark.usefixtures("install_globals", "synthetic_pin")
 windows = pytest.mark.skipif(sys.platform != "win32", reason="Windows locks, attributes and junctions")
-REMOVED_LINE = "removed Thinker Mod 5.5"
+REMOVED_LINE = f"removed Thinker Mod {TS}"
 
 
 def _record(game: Path) -> dict:
@@ -190,8 +192,8 @@ def _with_copies(tmp_path, monkeypatch):
     game = _folder(tmp_path / "game", {"terranx.exe": b"MZ", "alphax.txt": b"the game's rules"})
     staged_dir = _folder(tmp_path / "staged", files)
     staged = {rel: staged_dir.joinpath(*rel.split("/")) for rel in files}
-    p = tu.plan(game, pid, staged, known=KNOWN, old_stock=None, ts="5.5", from_label=st.Label())
-    prep = tf.Prepared(game, tf.compiled_pin(), tf.compiled_meta(), None, p, "5.5", st.OTHER, new=True)
+    p = tu.plan(game, pid, staged, known=KNOWN, old_stock=None, ts=TS, from_label=st.Label())
+    prep = tf.Prepared(game, tf.compiled_pin(), tf.compiled_meta(), None, p, TS, st.OTHER, new=True)
     tf.commit(prep, route="fresh")
     tf.finish(prep)
     return game
@@ -340,7 +342,7 @@ def test_needs_local_skips_or_fails(tmp_path, monkeypatch, require):
 # ---------------------------------------------------------------- MEDIUM-2: --fix-thinker sees the missing files
 
 def _fix_world(tmp_path, monkeypatch, answers=()):
-    """--fix-thinker over this installer's Thinker 5.5 (the pinned build), two of its files gone."""
+    """--fix-thinker over this installer's Thinker (the pinned build), two of its files gone."""
     from test_thinker_flow import World
     game, _ = _installed_thinker(tmp_path)
     (game / "modmenu.txt").unlink()
@@ -350,20 +352,20 @@ def _fix_world(tmp_path, monkeypatch, answers=()):
     w = World(tmp_path, monkeypatch, label=None, answers=list(answers))
     w.prepared = []
     monkeypatch.setattr(tf, "prepare", lambda *a, **k: w.prepared.append(k) or types.SimpleNamespace(
-        committed=False, repair=len(k.get("repair") or []), ts="5.5", report=None, plan=None, dll=None))
+        committed=False, repair=len(k.get("repair") or []), ts=TS, report=None, plan=None, dll=None))
     return w
 
 
 def test_fix_thinker_offers_the_repair_instead_of_already_working_together(tmp_path, monkeypatch):
     w = _fix_world(tmp_path, monkeypatch, answers=[""])
     assert w.run() == ix.EXIT_OK
-    assert w.asked == [(["Repair Thinker Mod 5.5", "Keep Thinker Mod 5.5 as it is"],
-                        ["Thinker Mod 5.5 in this game folder is missing 2 of its files.", "",
-                         "This installer can download Thinker Mod 5.5 and put the missing files back. Files you "
+    assert w.asked == [([f"Repair Thinker Mod {TS}", f"Keep Thinker Mod {TS} as it is"],
+                        [f"Thinker Mod {TS} in this game folder is missing 2 of its files.", "",
+                         f"This installer can download Thinker Mod {TS} and put the missing files back. Files you "
                          "changed are not touched."])]                 # and no thinker.ini choice after a repair
     assert w.prepared[0]["repair"] == ["basenames/hive.txt", "modmenu.txt"] and w.committed == [{"route": "thinker"}]
-    assert inst._VERDICT == ("UPDATE COMPLETE", f"Thinker Mod 5.5 was repaired. Longevity Vaccine {inst.ver.VERSION} "
-                                                "and Thinker Mod 5.5 now work together.")
+    assert inst._VERDICT == ("UPDATE COMPLETE", f"Thinker Mod {TS} was repaired. Longevity Vaccine {inst.ver.VERSION} "
+                                                f"and Thinker Mod {TS} now work together.")
 
 
 def test_fix_thinker_keep_changes_nothing(tmp_path, monkeypatch):
@@ -371,7 +373,7 @@ def test_fix_thinker_keep_changes_nothing(tmp_path, monkeypatch):
     with pytest.raises(ix.InstallerError) as e:
         w.run()
     assert e.value.title == "UPDATE CANCELLED" and w.committed == [] and w.prepared == []
-    assert e.value.message == "You chose to keep Thinker Mod 5.5 as it is, so nothing was changed. It is missing 2 of " \
+    assert e.value.message == f"You chose to keep Thinker Mod {TS} as it is, so nothing was changed. It is missing 2 of " \
                               "its files."
 
 
@@ -385,7 +387,7 @@ def test_fix_thinker_without_asking_refuses_and_never_says_they_work_together(tm
     with pytest.raises(ix.InstallerError) as e:
         w.run()
     assert "already work together" not in e.value.message and w.prepared == []
-    assert e.value.message.startswith("Thinker Mod 5.5 is missing 2 of its files, and ")
+    assert e.value.message.startswith(f"Thinker Mod {TS} is missing 2 of its files, and ")
 
 
 def test_fix_thinker_with_thinker_repairs_without_asking(tmp_path, monkeypatch):
@@ -402,8 +404,8 @@ def _update_from_54(tmp_path):
     game = _folder(tmp_path / "game", {**OLD, "basenames/hive.txt": NEW["basenames/hive.txt"]})
     staged_dir = _folder(tmp_path / "staged", NEW)
     staged = {rel: staged_dir.joinpath(*rel.split("/")) for rel in NEW}
-    p = tu.plan(game, "5.5.0", staged, known=KNOWN, old_stock=None, ts="5.5", from_label=V54)
-    prep = tf.Prepared(game, tf.compiled_pin(), tf.compiled_meta(), types.SimpleNamespace(label=V54), p, "5.5", st.UP)
+    p = tu.plan(game, td.PIN_VERSION, staged, known=KNOWN, old_stock=None, ts=TS, from_label=V54)
+    prep = tf.Prepared(game, tf.compiled_pin(), tf.compiled_meta(), types.SimpleNamespace(label=V54), p, TS, st.UP)
     before = {rel: game.joinpath(*rel.split("/")).read_bytes() for rel in NEW if game.joinpath(*rel.split("/")).is_file()}
     return game, prep, before
 

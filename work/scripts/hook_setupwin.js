@@ -128,11 +128,11 @@ if (requireBase()) {
       inLobby = true;
       drawCount = 0;
       rectsScaled = false;
-      log("NetWin_setup_lobby ENTER this=" + hx(this.context.ecx.toUInt32()) +
+      log("NetWin_exec ENTER this=" + hx(this.context.ecx.toUInt32()) +
           " NetWin=" + NETWIN + " screen=" + SCREEN_W.readS32() + "x" + SCREEN_H.readS32() +
           " g=" + calcG());
     },
-    onLeave(rv) { inLobby = false; log("NetWin_setup_lobby LEAVE ret=" + rv); }
+    onLeave(rv) { inLobby = false; log("NetWin_exec LEAVE ret=" + rv); }
   });
 
   Interceptor.attach(GWIN_INIT, {

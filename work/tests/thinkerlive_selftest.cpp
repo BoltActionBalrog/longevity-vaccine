@@ -84,6 +84,29 @@ void Memory()
     l = ReadLabel(base + 700, lo, hi, &why);
     Check("a_readable_string_that_is_not_a_label", l.kind == LabelKind::Unrecognised && why && strstr(why, "not a Thinker"));
 
+    {   // ReadString, the reader under ReadLabel: the same bounds, and the copy
+        char s[32];
+        const char date[] = "Nov 21 2026";
+        memcpy(base + 900, date, sizeof date);
+        const bool got = ReadString(base + 900, lo, hi, s, sizeof s, &why) && strcmp(s, date) == 0 && !why;
+        const bool shortCap = !ReadString(base + 900, lo, hi, s, sizeof date - 1, &why) && s[0] == '\0' &&
+                              why && strstr(why, "terminator");
+        const bool edgeOk = ReadString(base + 900, lo, hi, s, sizeof date, &why) && strcmp(s, date) == 0;
+        memset(base + page - 8, 'y', 8);
+        const bool offEnd = !ReadString(base + page - 8, lo, hi, s, sizeof s, &why) && why && strstr(why, "terminator");
+        const bool outside = !ReadString(date, lo, hi, s, sizeof s, &why) && why && strstr(why, "inside") && s[0] == '\0';
+        const bool reserved = !ReadString(base + page + 4, lo, hi, s, sizeof s, &why) && why && strstr(why, "readable");
+        char one[1] = { 'z' }, keep[1] = { 'k' };
+        base[950] = '\0';                                  // an empty string: with room for it, cap 1 would accept it
+        bool noRoom = !ReadString(base + 950, lo, hi, one, 1, &why) && one[0] == '\0' && why && strstr(why, "room");
+        noRoom = noRoom && !ReadString(base + 900, lo, hi, keep, 0, &why) && keep[0] == 'k' &&
+                 why && strstr(why, "room");
+        Check("read_string_no_room", noRoom);
+        Check("read_string_bounds", got && shortCap && edgeOk && offEnd && outside && reserved,
+              std::string("got=") + (got ? "1" : "0") + " short=" + (shortCap ? "1" : "0") + " edge=" + (edgeOk ? "1" : "0") +
+              " offEnd=" + (offEnd ? "1" : "0") + " outside=" + (outside ? "1" : "0") + " reserved=" + (reserved ? "1" : "0"));
+    }
+
     Check("readable_inside_one_region", Readable(base, page) && Readable(base + page - 1, 1));
     Check("not_readable_across_into_reserved", !Readable(base + page - 1, 2) && !Readable(base + page, 1) && !Readable(nullptr, 1));
     VirtualFree(base, 0, MEM_RELEASE);

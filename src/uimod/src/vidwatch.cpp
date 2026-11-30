@@ -26,6 +26,7 @@
 #include "vidwatch.h"
 #include "gpuscale.h"
 #include "vidmode.h"
+#include "uimodlog.h"
 
 #include <cstdarg>
 #include <cstdio>
@@ -50,8 +51,24 @@ constexpr int kHotkeyId = 0x5AFE;
 vidsafety::Monitor g_known[vidsafety::kMaxMonitors];   // the monitor set as this thread last accepted it
 int g_nKnown = -1;
 
+constexpr unsigned long kStallPlayerMs = 10000;   // a stall this long is written whatever DebugLog says
+
 void Log(const char* fmt, ...)
 {
+    char body[256];
+    va_list ap;
+    va_start(ap, fmt);
+    _vsnprintf_s(body, sizeof body, _TRUNCATE, fmt, ap);
+    va_end(ap);
+    char line[300];
+    _snprintf_s(line, sizeof line, _TRUNCATE, "[uimod] vidwatch: %s\n", body);
+    UimodLog(line);
+}
+
+// The same, a development line: written (and formatted) only with [UIMod] DebugLog=1 (uimodlog.h).
+void Dbg(const char* fmt, ...)
+{
+    if (!UimodDebugLogOn()) return;
     char body[256];
     va_list ap;
     va_start(ap, fmt);
@@ -165,9 +182,9 @@ DWORD WINAPI WatchThread(LPVOID)
     if (!g_ctl) return 1;
     if (!mine) Log("came up after the game thread made its own backdrop -> watchdog and hotkey only");
     if (g_hotVk)
-        Log(hot ? "escape hotkey %s registered (releases the pointer and the backdrop, minimises the game)"
-                : "escape hotkey %s NOT registered (error %lu: another program holds it) -- set [UIMod] EscapeHotkey",
-            g_hotName, hotErr);
+        (hot ? Dbg : Log)(hot ? "escape hotkey %s registered (releases the pointer and the backdrop, minimises the game)"
+                              : "escape hotkey %s NOT registered (error %lu: another program holds it) -- set [UIMod] EscapeHotkey",
+                          g_hotName, hotErr);   // a failure is the player's; the "up" line says the watchdog runs
     else
         Log("escape hotkey off ([UIMod] EscapeHotkey)");
 
@@ -191,7 +208,10 @@ DWORD WINAPI WatchThread(LPVOID)
                                                   vidsafety::kWatchProbeMs, &res) != 0;
         // measured only: a stall releases nothing (vidsafety.h, the watchdog section)
         if (watch.Step(GetTickCount(), answered) == vidsafety::kWatchStall)
-            Log("the game thread did not answer for %lu ms (nothing released)", static_cast<unsigned long>(watch.stallMs));
+            // a routine stall (a load, an AI turn: 1-4 s in players' logs) is a development line; a long one is a
+            // player's (a freeze that recovered: a bug report needs it)
+            (watch.stallMs >= kStallPlayerMs ? Log : Dbg)("the game thread did not answer for %lu ms (nothing released)",
+                                                          static_cast<unsigned long>(watch.stallMs));
     }
     if (g_hotVk) UnregisterHotKey(g_ctl, kHotkeyId);
     if (mine && g_backdrop) {

@@ -143,7 +143,8 @@ def test_thinker_maps_the_workshop_wheel_the_same_way():
     patch = (THINKER_SRC / "patch.cpp").read_text(encoding="utf-8")
     assert "key = (zoom_in ? VK_LEFT : VK_RIGHT);" in gui
     assert "bool zoom_in = (wheel_delta >= 0);" in gui
-    assert "} else if (state == (int)DesignWin) {\n            return GW_Design;" in gui
+    # 5.5 compared `int state` with `(int)DesignWin`; 5.6 holds a `void* state` and compares it with DesignWin itself
+    assert re.search(r"\} else if \(state == (?:\(int\))?DesignWin\) \{\n\s+return GW_Design;", gui)
     assert re.search(r"Win_get_key_window = \(FWin_get_key_window\)0x5F6A50;", eng)
     assert re.search(r"DesignWin\s+= \(DesignWindow\*\s*\)0x71F2B0;", eng)
     assert "pstWndClass->lpfnWndProc = ModWinProc;" in patch

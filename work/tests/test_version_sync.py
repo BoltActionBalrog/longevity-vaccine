@@ -65,7 +65,8 @@ def test_supported_thinker_build_agrees_between_python_and_cpp():
     else:
         assert V.THINKER_DEV_PAGE.startswith("https://www.dropbox.com/"), "a development-build pin points at that build's own page"
     src = _REPO / "src" / "uimod" / "src"
-    for name in ("thinkeraivis.cpp", "thinkertext.cpp", "thinkerversion.cpp", "leaderfree.cpp"):
+    # (leaderfree.cpp has no Thinker half since 2026-11-24 and carries no pin: test_leaderfree.py pins that)
+    for name in ("thinkeraivis.cpp", "thinkertext.cpp", "thinkerversion.cpp"):
         text = (src / name).read_text(encoding="utf-8")
         assert "UIMOD_THINKER_SUPPORTED_STAMP" in text, f"{name} must take the pin from version.h"
         code = re.sub(r"//.*", "", text)      # a comment may quote the measured build; code may not

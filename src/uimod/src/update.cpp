@@ -39,7 +39,7 @@
 // (vtbl 0x66D8E8; +0x1014 = the popup, +0xFD0 = highlighted reply, -1 = ESC/EXIT). Win_set_modal
 // keeps g_modal_top 0x9B7AE0 / depth 0x9B7AE4 / stack 0x9B6EF8. Console_human_turn 0x514050
 // (thiscall, this = MapWin_g 0x9156B0) is called from 4 E8 sites in the engine's control_turn /
-// net_control_turn -- but Thinker 5.5 runs its OWN control_game + control_turn and calls it through
+// net_control_turn -- but Thinker (5.5, 5.6) runs its OWN control_game + control_turn and calls it through
 // a function pointer, and runs its own top_menu (both moments were never seen under Thinker until
 // 2026-11-10: see "the presentation hooks" below, which key on the two engine ENTRIES instead);
 // its input pump sets MapWin_g+0x23BE4 = 1 while waiting and exits on ControlTurnA 0x9B2068.
@@ -54,6 +54,7 @@
 #include "thinkerversion.h"      // ThinkerWords: {RUN} / {YOURS} for the offer's Thinker step
 #include "update_core.h"
 #include "version.h"
+#include "uimodlog.h"
 
 #include <cstdarg>
 #include <cstdint>
@@ -174,6 +175,20 @@ lvupd::PopupLabels g_popupLabels;   // main thread only (Popup_start runs on the
 
 void Log(const char* fmt, ...)
 {
+    char msg[1024];
+    memcpy(msg, "[uimod] update: ", 16);
+    va_list ap; va_start(ap, fmt);
+    _vsnprintf_s(msg + 16, sizeof msg - 18, _TRUNCATE, fmt, ap);
+    va_end(ap);
+    const size_t n = strlen(msg);
+    msg[n] = '\n'; msg[n + 1] = 0;
+    UimodLog(msg);
+}
+
+// The same, a development line: written (and formatted) only with [UIMod] DebugLog=1 (uimodlog.h).
+void Dbg(const char* fmt, ...)
+{
+    if (!UimodDebugLogOn()) return;
     char msg[1024];
     memcpy(msg, "[uimod] update: ", 16);
     va_list ap; va_start(ap, fmt);
@@ -962,7 +977,7 @@ void Present(lvupd::Context ctx)
 
 // ---- the presentation hooks ----------------------------------------------------------------------
 // The two moments are recognised inside ENGINE functions that every caller goes through, never at call sites
-// or by a caller's return address: Thinker 5.5 replaces the game loop (control_game -> its own control_turn,
+// or by a caller's return address: Thinker (5.5, 5.6) replaces the game loop (control_game -> its own control_turn,
 // which calls Console_human_turn through its function pointer) and the main menu (its own top_menu, which calls
 // Popup_start / SetupWin_do_menu_2 from thinker.dll), so a call-site hook and a 0x58E722 scan both went blind
 // under Thinker (confirmed live 2026-11-10, 1.0.0: the offer was logged, never shown).
@@ -1018,7 +1033,7 @@ __declspec(naked) void StubPopupStart()
 }
 
 // Engine prologues (identical in GOG's exe, the PRACX base and every build we bake; test_update_presentation_hooks.py
-// pins them against the baked exe, patches.yaml, PRACX's hook tables and Thinker 5.5's write surface).
+// pins them against the baked exe, patches.yaml, PRACX's hook tables and the pinned Thinker's write surface).
 const BYTE kHumanTurnPrologue[6] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x08 };                  // push ebp; mov ebp,esp; sub esp,8
 const BYTE kPopupStartPrologue[9] = { 0x55, 0x8B, 0xEC, 0x51, 0xA1, 0x0C, 0x1B, 0x69, 0x00 };  // ...; push ecx; mov eax,[0x691B0C]
 constexpr uintptr_t kVA_PopupStart = 0x00406380;
@@ -1137,7 +1152,7 @@ void ArmPresentationHooks()
     if (const char* how = DetourEntry(kVA_PopupStart, kPopupStartPrologue, sizeof kPopupStartPrologue,
                                       reinterpret_cast<void*>(&StubPopupStart), &g_popupStartNext, &broken)) {
         g_popupHookArmed = true;
-        Log("main-menu hook armed (Popup_start entry, %s) -> the TOPMENU strip is recognised by its label, any caller",
+        Dbg("main-menu hook armed (Popup_start entry, %s) -> the TOPMENU strip is recognised by its label, any caller",
             how);
     } else {
         Log(broken ? "main-menu hook: the write to Popup_start's entry failed and could not be undone (see the next lines)"
@@ -1149,7 +1164,7 @@ void ArmPresentationHooks()
     if (const char* how = DetourEntry(kVA_ConsoleHumanTurn, kHumanTurnPrologue, sizeof kHumanTurnPrologue,
                                       reinterpret_cast<void*>(&StubHumanTurn), &g_humanTurn, &broken)) {
         g_turnHookArmed = true;
-        Log("turn-begin hook armed (Console_human_turn entry, %s) -> every caller", how);
+        Dbg("turn-begin hook armed (Console_human_turn entry, %s) -> every caller", how);
         return;
     }
     if (broken) {

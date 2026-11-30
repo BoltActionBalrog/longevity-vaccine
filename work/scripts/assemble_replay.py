@@ -8,7 +8,8 @@ replay_close_rect / replay_map_zoom / replay_clip_free_width).  The map is the e
 s(800) x s(600) window (option A, the user's decision 2026-11-15); where that map would clip a row, the WINDOW grows
 (4:3 kept, the user's decision 2026-11-15), never the zoom.
 
-Thunks (pcave2 0x46000..0x47FFF, the region the build owner reserved for this group):
+Thunks (pcave2 0x46000..0x46FFF, the region the build owner reserved for this group; 0x47000..0x47FFF was given
+to assemble_council.py's t_cw_exec_tramp on 2026-11-21 -- nothing of this group was ever placed there):
   t_rp_bracket   CALL at 0x5ADC93 (show_replay -> ReplayWin_build; the whole replay, its modal loop included, runs
                  inside this call): g > 16 -> g_rp_btn := ecx + 0x247A0 (the Close FlatButton), call
                  ReplayWin_build, g_rp_btn := 0, bare ret (return-transparent).  g <= 16 -> jmp ReplayWin_build.
@@ -58,7 +59,7 @@ from keystone import KS_ARCH_X86, KS_MODE_32, Ks
 import ks_guard  # noqa: F401,E402  (every keystone import is guarded)
 
 PCAVE2 = 0x00A0C000
-REGION = (0x46000, 0x48000)
+REGION = (0x46000, 0x47000)   # 0x47000..0x47FFF: assemble_council.py (t_cw_exec_tramp, 2026-11-21)
 SLOTS = {
     "t_rp_bracket": 0x46000,
     "t_rp_maprect": 0x46040,

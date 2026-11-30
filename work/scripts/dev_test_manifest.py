@@ -136,7 +136,9 @@ def build(scenario: str, game_version: str, out: Path = None) -> dict:
         import thinker_data as td
         doc["latest"] = "9.9.9"
         doc["issued"] = int(time.time())
-        pid = "5.4.0" if scenario == "thinker-down" else "5.6.0"
+        # a pin older than the compiled one (a downgrade), or newer (an update): one minor step from it
+        major, minor, _ = (int(x) for x in td.PIN_VERSION.split("."))
+        pid = f"{major}.{minor - 1}.0" if scenario == "thinker-down" else f"{major}.{minor + 1}.0"
         doc["thinker"] = {
             "release_pins": {"9.9.9": pid},
             "pins": {pid: {"dll": "1" * 64, "stamp": 1, "image_size": 4096, "release_tag": "v" + pid[:-2],

@@ -55,7 +55,7 @@ const VA_MapToggleFlat = 0x94988C, VA_ChassisTriad = 0x94A379, VA_FactionStatus 
 const VA_DirDX = 0x66EF50, VA_DirDY = 0x66EF74;
 const VA_CurrentTurn = 0x9A64D4;         // *CurrentTurn (Thinker engine.h); display only
 
-// Thinker-written call/jump sites -> Thinker function entries (patch.cpp v5.5)
+// Thinker-written call/jump sites -> Thinker function entries (patch.cpp v5.5; the same four sites in v5.6)
 const SITE_mod_enemy_turn = 0x528289, SITE_mod_enemy_move = 0x579362, SITE_mod_battle_fight_2 = 0x506ADE;
 const SITE_order_veh_jmp = 0x5947C0;
 // engine hosts (plain prologues on the baked exe; verified live before attaching)

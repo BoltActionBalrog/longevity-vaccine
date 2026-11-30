@@ -1,4 +1,4 @@
-r"""src\uimod\src\thinkeraivis.cpp ports the AI perception filter into thinker.dll 5.5 with a hand-written site table
+r"""src\uimod\src\thinkeraivis.cpp ports the AI perception filter into the pinned thinker.dll (the official 5.6) with a hand-written site table
 (image offsets, byte-checked at run time). This module checks that table against the DLL itself, so a Thinker build
 change or a stale offset fails here instead of silently disabling the port in game:
 
@@ -17,23 +17,27 @@ change or a stale offset fails here instead of silently disabling the port in ga
   * the enemy_move pointer holds the engine's enemy_move and order_veh opens with the six relocatable prologue bytes;
   * the named functions look like themselves (at_war tests DIPLO_VENDETTA, the three planner helpers read *VehCount).
 
-The DLL lives outside the repo (the Thinker workspace, D:\SmacxThinker\game, or SMACX_THINKER_DLL); absent it skips
-(a failure under LONGEVITY_REQUIRE_E2E). Cheap: byte scans, plus ONE linear capstone sweep of .text per module
+The DLL is the official release of the pinned tag (thinker_overlap.pinned_thinker_dll(): refs\thinker-release\<tag>,
+or SMACX_THINKER_DLL); absent it skips (a failure under LONGEVITY_REQUIRE_E2E). Cheap: byte scans, plus ONE linear capstone sweep of .text per module
 (~0.5 s) for the control-flow checks.
 """
 from __future__ import annotations
 
 import bisect
-import os
 import re
 import struct
+import sys
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "work" / "scripts"))
+
+import thinker_overlap as T  # noqa: E402
+import thinker_pin_src as PS  # noqa: E402  (the .cpp plus the generated thinker_pin.h names it reads)
+
 CPP = ROOT / "src" / "uimod" / "src" / "thinkeraivis.cpp"
-DEFAULT_DLL = Path(r"D:\SmacxThinker\game\thinker.dll")
 ENGINE_ENEMY_MOVE = 0x56B5B0
 
 
@@ -67,12 +71,14 @@ def _stub_forwards(src: str, stub: str) -> str:
 
 @pytest.fixture(scope="module")
 def table() -> dict:
-    src = CPP.read_text(encoding="utf-8")
-    rows = list(re.finditer(r"\{\s*(0x[0-9A-Fa-f]+),\s*\"(\w+)\",\s*&(Stub\w+),\s*(0x[0-9A-Fa-f]+),\s*\{([^}]*)\}\s*\}", src))
+    src = PS.source("thinkeraivis.cpp")
+    rows = list(re.finditer(r"\{\s*(kStub(\w+)Site),\s*\"(\w+)\",\s*&(Stub\w+),\s*kStub(\w+)Witness,\s*kStub(\w+)Bytes,"
+                            r"\s*sizeof kStub(\w+)Bytes\s*\}", src))
     assert len(rows) == 2, "two unit-loop at_war stubs expected (combat_move artillery, move_upkeep census)"
-    for m in rows:   # the row's register string must be the register its stub actually forwards
-        assert _stub_forwards(src, m.group(3)) == m.group(2), f"kStubs row +{m.group(1)}: \"{m.group(2)}\" but {m.group(3)} forwards another register"
-    stubs = [(int(m.group(1), 16), m.group(2), int(m.group(4), 16), bytes(int(b, 16) for b in re.findall(r"0x([0-9A-Fa-f]{2})", m.group(5))))
+    for m in rows:   # the row's register string must be the register its stub actually forwards, and its names that register's
+        assert _stub_forwards(src, m.group(4)) == m.group(3), f"kStubs row {m.group(1)}: \"{m.group(3)}\" but {m.group(4)} forwards another register"
+        assert {m.group(2), m.group(5), m.group(6), m.group(7)} == {m.group(3).capitalize()}, f"kStubs row {m.group(1)} mixes registers"
+    stubs = [(PS.value(f"kStub{m.group(2)}Site"), m.group(3), PS.value(f"kStub{m.group(2)}Witness"), PS.value(f"kStub{m.group(2)}Bytes"))
              for m in rows]
     return {
         "stamp": _const(src, "kStamp"), "size": _const(src, "kSizeOfImage"),
@@ -87,8 +93,7 @@ def table() -> dict:
 @pytest.fixture(scope="module")
 def dll(need_local) -> dict:
     pefile = pytest.importorskip("pefile")
-    path = Path(os.environ.get("SMACX_THINKER_DLL", str(DEFAULT_DLL)))
-    need_local(path, "thinker.dll 5.5 (the Thinker workspace, or SMACX_THINKER_DLL)")
+    path = need_local(T.pinned_thinker_dll(), "the pinned Thinker release (refs/thinker-release, or SMACX_THINKER_DLL)")
     p = pefile.PE(str(path))
     img = bytes(p.get_memory_mapped_image())
     text = next(s for s in p.sections if s.Name.startswith(b".text"))
@@ -107,7 +112,7 @@ def dll(need_local) -> dict:
 # so `repz ret` counts)
 _NO_FALL = {"jmp", "ljmp", "ret", "retf", "iret", "iretd", "ud2", "int3", "hlt"}
 # MinGW's .text ends in a runtime tail (constructor list, exception tables) that a linear sweep cannot decode in
-# step; everything before it is code. The tail of the pinned DLL is 0x1654 bytes.
+# step; everything before it is code. The tail of the pinned DLL (5.6) is ~0x1820 bytes.
 _TAIL_MAX = 0x2000
 
 
@@ -231,7 +236,7 @@ def _witness_to_call_path(sw: dict, dll: dict, witness: int, site: int) -> tuple
 
 def _register_stubs(table) -> list[tuple[int, str, int]]:
     """(call site, forwarded register, witness) of every stub that hands a caller's register to our code."""
-    src = CPP.read_text(encoding="utf-8")
+    src = PS.source("thinkeraivis.cpp")
     m = re.search(r"Retarget\(g_base \+ kSiteAirdropPact, &(Stub\w+)\)", src)
     assert m, "allow_airdrop's has_pact site is no longer retargeted to a register stub -- update this test"
     airdrop = (_const(src, "kSiteAirdropPact"), _stub_forwards(src, m.group(1)), _const(src, "kAirdropPactWitness"))
@@ -337,16 +342,16 @@ def test_wrapped_function_has_no_indirect_or_jump_entry(table, dll, sweep, fn):
 
 
 def test_pillage_bombardment_site(table, dll):
-    src = CPP.read_text(encoding="utf-8")
+    src = PS.source("thinkeraivis.cpp")
     site, fight, witness = _const(src, "kSitePillageFight"), _const(src, "kModBattleFight"), _const(src, "kPillageWitness")
     assert _call_target(dll["img"], site) == fight, "the pillage loop's combat call must call mod_battle_fight"
     assert dll["img"][witness:witness + 4] == b"\x8b\x44\x24\x60", "the veh-id load that feeds that call"
-    # the loop's stack check right before it: mod_stack_check(stack, 15, owner, -1, -1)
+    # the loop's stack check right before it: stack_check(stack, 15, owner, -1, -1)
     assert b"\xc7\x44\x24\x04\x0f\x00\x00\x00" in dll["img"][site - 0x40:site], "type 15 stack check precedes the combat call"
 
 
 def test_airdrop_pact_site(table, dll):
-    src = CPP.read_text(encoding="utf-8")
+    src = PS.source("thinkeraivis.cpp")
     site, pact, witness = _const(src, "kSiteAirdropPact"), _const(src, "kHasPact"), _const(src, "kAirdropPactWitness")
     assert _call_target(dll["img"], site) == pact, "allow_airdrop's loop must call has_pact there"
     assert dll["img"][witness:witness + 3] == b"\x6b\xc3\x34", "imul eax, ebx, 0x34: the unit index is in ebx"

@@ -6,7 +6,7 @@ type: project
 
 **State 2026-11-10:** `src\uimod\src\leaderfree.cpp` + `leaderfree_core.h`, tests `work\tests\test_leaderfree.py` (39 mutants killed). USER-VERIFIED: AI rescue + human rescue on PRACX and Thinker 5.5, jailer popup at 4K + 1600x1200. Deployed to both game folders (uimod.dll ae7b592e). CHANGELOG line added. NOT committed.
 
-**Bugs:** probe 0x59F120 AI pick loop 0x5A29B9 treats captured slot i as faction i+1 (also 7 rounds over 6 slots, pact of pick read at pick+1); setup_player then wipes a living faction. Message gate 0x5A3CE3 shows the rescuer-only WILLYFREE to the jailer too; the jailer now gets WILLYFREE1 from generated uimod_leaderfree.txt, same image. Thinker fixes the pick itself; only the message is hooked there, pinned 5.5: site +0x8122F, rescuer [ebp-0x54D0].
+**Bugs:** probe 0x59F120 AI pick loop 0x5A29B9 treats captured slot i as faction i+1 (also 7 rounds over 6 slots, pact of pick read at pick+1); setup_player then wipes a living faction. Message gate 0x5A3CE3 shows the rescuer-only WILLYFREE to the jailer too; the jailer now gets WILLYFREE1 from generated uimod_leaderfree.txt, same image. Thinker fixes the pick itself. Under Thinker 5.5 only the message was hooked (site +0x8122F, rescuer [ebp-0x54D0]); Thinker 5.6 carries the message fix itself (upstream from our PR #132, WILLYFREE2), so since the 5.6 pin (2026-11-24, owner) the module applies nothing under Thinker.
 
 **Why:** a player asked whether the mod fixes the "captured leader" reset. The non-obvious trap: under Vendetta a caught probe dies SILENTLY, so a turn with no popup is not a failed test (50% at Disciplined).
 

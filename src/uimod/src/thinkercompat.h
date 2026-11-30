@@ -12,3 +12,11 @@ bool ThinkerLoaded();
 
 // thinker.dll's image range [lo, hi) when loaded; false otherwise.
 bool ThinkerRange(uintptr_t* lo, uintptr_t* hi);
+
+// Called as the player leaves the base screen (rowarrowfix.cpp's on_status wrapper): after an ENLARGED visit, logs
+// per chained site "has not run yet" (at most once) and "ran" (once, when it has). Reads the run counters, g and
+// the base canvas width; never on a draw path.
+void ThinkerChainWitness();
+
+// Called when that leave hook could not be installed: logs once that the witness is unavailable (if a chain is in).
+void ThinkerChainWitnessUnavailable();

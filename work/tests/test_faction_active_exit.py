@@ -266,3 +266,29 @@ def test_no_unaccounted_site_in_code_thinker_never_runs(census):
                              "t_fpw_exit), then record it in DEAD_UNDER_THINKER: " + repr(unaccounted))
     stale = set(DEAD_UNDER_THINKER) - set(inside)
     assert not stale, f"DEAD_UNDER_THINKER entries no longer inside dead code (drop them): {sorted(stale)}"
+
+
+#: call-site brackets RE-HOMED to their callee's entry because the function holding the call site never runs under
+#: Thinker 5.6 (2026-11-24, test_entry_brackets.py): old site id -> (its engine function, new site id, the callee).
+#: Not DEAD_UNDER_THINKER entries: nothing of ours is left in dead code -- the bracket runs on Thinker's own call.
+REHOMED = {
+    "monument.load_monicons": (0x476A50, "load_monicons.entry_bracket", 0x472230),
+    "system_init.battlewin_init": (0x58F040, "BattleWin_init.entry_bracket", 0x4219E0),
+    "multiplayer_init.netwin_bracket": (0x58DB30, "NetWin_exec.entry_bracket", 0x482490),
+}
+
+
+def test_rehomed_brackets_sit_in_code_thinker_runs(census):
+    """Each re-homed bracket: the engine function that held its call site is still measured unreachable under Thinker
+    (the reason it moved), the old site is gone, and the new site is the callee's ENTRY, which is live -- Thinker's own
+    code calls the callee through its engine pointer."""
+    dead, inside = census
+    sites, _, _ = T.load_sites()
+    by_id = {s["id"]: s for s in sites}
+    called_back = _thinker_calls_back(T.THINKER_SRC)
+    for old, (holder, new, callee) in REHOMED.items():
+        assert holder in dead, f"{old}: {holder:#x} is no longer dead under Thinker -- re-check the re-home"
+        assert old not in by_id, f"{old}: the call-site bracket is still in patches.yaml"
+        assert by_id[new]["va"] == callee, (new, hex(by_id[new]["va"]))
+        assert callee not in dead and callee in called_back, f"{new}: {callee:#x} is not live under Thinker"
+        assert new not in inside

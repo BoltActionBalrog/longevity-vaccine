@@ -61,6 +61,8 @@ class Emu:
         uc = self.uc
         uc.mem_write(HBM.PCAVE2, bytes(HBM.SECTION_LENGTH))
         for _n, (off, b) in MON_LAYOUT.items():
+            if off + len(b) > HBM.SECTION_LENGTH:   # t_mon_tramp (the entry-trampoline page 0x47000): not this harness's
+                continue
             uc.mem_write(AM.PCAVE2 + off, b)
         for _n, (off, b) in LAYOUT.items():
             uc.mem_write(HBM.PCAVE2 + off, b)

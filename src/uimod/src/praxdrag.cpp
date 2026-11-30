@@ -18,6 +18,7 @@
 // m_fRightButtonDown and every right message takes its pass-through branch (coordinates already rewritten).
 
 #include "praxdrag.h"
+#include "uimodlog.h"
 
 #include <windows.h>
 #include <cstdint>
@@ -107,8 +108,6 @@ void PraxDragApply(int button)
                     Write(kPx_Vk1 + 1, &vk, 1) && Write(kPx_Vk2 + 1, &vk, 1);
     if (!ok) { UimodLog("[uimod] praxdrag: VirtualProtect failed -> drag button left as it was\n"); return; }
     g_applied = button;
-    char msg[96];
-    _snprintf_s(msg, sizeof msg, _TRUNCATE, "[uimod] praxdrag: map drag button = %s\n",
-                button == 2 ? "right" : button == 1 ? "middle" : "none");
-    UimodLog(msg);
+    // at startup and at each Preferences change (modernctl's install line states the setting): a development line
+    UimodDbgf("[uimod] praxdrag: map drag button = %s\n", button == 2 ? "right" : button == 1 ? "middle" : "none");
 }

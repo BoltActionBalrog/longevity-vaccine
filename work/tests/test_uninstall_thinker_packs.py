@@ -21,9 +21,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import install as inst              # noqa: E402
 import installer_exit as ix         # noqa: E402
 import receipt as rc                # noqa: E402
+import thinker_data as td          # noqa: E402
 import thinker_flow as tf           # noqa: E402
 import thinker_state as st          # noqa: E402
 import thinker_update as tu         # noqa: E402
+from test_thinker_flow import TS  # noqa: E402
 from test_thinker_install_review import _first_install_plan  # noqa: E402
 from test_thinker_update import KNOWN, NEW, _folder  # noqa: E402
 
@@ -33,7 +35,7 @@ REAL_MENU = inst._arrow_menu
 
 
 def _installed_thinker(tmp_path, game_files=None):
-    """A folder where this installer installed Thinker Mod 5.5 (a real plan, commit and finish)."""
+    """A folder where this installer installed the pinned Thinker Mod (a real plan, commit and finish)."""
     game, prep = _first_install_plan(tmp_path, game_files or {"terranx.exe": b"MZ"})
     tf.commit(prep, route="fresh")
     tf.finish(prep)
@@ -46,7 +48,7 @@ def test_finishing_a_change_records_what_it_put_in_place(tmp_path):
     game, prep = _installed_thinker(tmp_path, {"terranx.exe": b"MZ", "alphax.txt": b"the game's rules",
                                                "thinker_user.ini": b"[thinker]\r\nmine=1\r\n"})
     rec = tf.read_install_record(game)
-    assert rec["pin"] == "5.5.0"
+    assert rec["pin"] == td.PIN_VERSION
     assert rec["files"]["thinker.dll"] == tu.sha256(game / "thinker.dll")
     assert {"thinker.exe", "thinker.ini", "basenames/hive.txt"} <= set(rec["files"])
     assert "alphax.txt" not in rec["files"] and "thinker_user.ini" not in rec["files"]
@@ -81,9 +83,9 @@ def test_the_question_reads_as_approved_and_defaults_to_keeping_thinker(tmp_path
     _console(monkeypatch, ["enter"])
     assert tf.ask_uninstall_thinker(game) is False
     out = capsys.readouterr().out
-    assert " THINKER MOD\n Longevity Vaccine installed Thinker Mod 5.5 in this folder.\n" \
+    assert f" THINKER MOD\n Longevity Vaccine installed Thinker Mod {TS} in this folder.\n" \
            " Thinker Mod works without Longevity Vaccine.\n" in out
-    assert " -> Only uninstall Longevity Vaccine\n    Also uninstall Thinker Mod 5.5\n" in out
+    assert f" -> Only uninstall Longevity Vaccine\n    Also uninstall Thinker Mod {TS}\n" in out
 
 
 def test_down_enter_chooses_to_uninstall_thinker(tmp_path, monkeypatch):
@@ -130,16 +132,16 @@ def test_removing_thinker_removes_its_files_an_edited_ini_too_and_empty_folders(
     assert (game / "smac_mod" / "mine.txt").is_file()        # not ours: stays, and so does its folder
     assert (game / "terranx.exe").is_file()
     assert not (game / tf.INSTALL_RECORD).exists()
-    assert "  removed Thinker Mod 5.5" in capsys.readouterr().out
+    assert f"  removed Thinker Mod {TS}" in capsys.readouterr().out
 
 
 def test_removing_an_updated_thinker_never_puts_the_older_one_back(tmp_path):
     game = _folder(tmp_path / "game", {"thinker.dll": b"old dll", "thinker.exe": b"old exe"})
     staged_dir = _folder(tmp_path / "staged", NEW)
     staged = {rel: staged_dir.joinpath(*rel.split("/")) for rel in NEW}
-    p = tu.plan(game, "5.5.0", staged, known=KNOWN, old_stock=None, ts="5.5", from_label=st.parse_label("Thinker Mod v5.4"))
+    p = tu.plan(game, td.PIN_VERSION, staged, known=KNOWN, old_stock=None, ts=TS, from_label=st.parse_label("Thinker Mod v5.4"))
     prep = tf.Prepared(game, tf.compiled_pin(), tf.compiled_meta(), types.SimpleNamespace(label=st.parse_label("Thinker Mod v5.4")),
-                       p, "5.5", st.UP)
+                       p, TS, st.UP)
     tf.commit(prep, route="fresh")
     tf.finish(prep)
     tf.remove_thinker(game)
@@ -307,6 +309,6 @@ def test_uninstall_also_removing_thinker(installed_with_thinker, monkeypatch, ca
     assert inst.do_uninstall(g, types.SimpleNamespace(no_prompt=False, force=False)) == ix.EXIT_OK
     out = capsys.readouterr().out
     assert not (g / "thinker.dll").exists() and not (g / "thinker.exe").exists()
-    assert "stays installed" not in out and "  removed Thinker Mod 5.5" in out
+    assert "stays installed" not in out and f"  removed Thinker Mod {TS}" in out
     assert not (g / tf.INSTALL_RECORD).exists()
     assert inst.check_game_folder(g)[0] == inst.FOLDER_OK                 # a plain PRACX folder again

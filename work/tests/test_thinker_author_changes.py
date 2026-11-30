@@ -22,6 +22,7 @@ import thinker_flow as tf           # noqa: E402
 import thinker_source as src        # noqa: E402
 import thinker_state as st          # noqa: E402
 import thinker_update as tu         # noqa: E402
+from test_thinker_flow import TS  # noqa: E402
 from test_thinker_install_choices import Menu  # noqa: E402
 from test_thinker_update import KNOWN, NEW, _folder  # noqa: E402
 
@@ -38,10 +39,10 @@ def test_the_details_page_is_a_constant_beside_the_repository():
 
 
 def test_only_the_new_install_screen_points_at_the_details_page():
-    assert tf.new_install_notes("5.5")[-1].endswith(f"Learn more here: {DETAILS}")
+    assert tf.new_install_notes(TS)[-1].endswith(f"Learn more here: {DETAILS}")
     # The screens for players who have Thinker (Q1, journey R's Q-T) keep the repository page.
     assert tf.project_line().endswith(f"Learn more here: {src.THINKER_REPO_URL}")
-    assert tf.thinker_block("first", ["can"], st.UP, "5.5")[-1] == tf.project_line()
+    assert tf.thinker_block("first", ["can"], st.UP, TS)[-1] == tf.project_line()
 
 
 # ---------------------------------------------------------------- B2: the changelog only when the build has one
@@ -97,7 +98,7 @@ def test_a_development_build_without_a_changelog_never_offers_one(tmp_path, monk
                   zip_size=1, zip_sha256="0" * 64)
     game, prep = _install(tmp_path, changelog=False, pin=dev)
     assert json.loads((game / tf.RECORD_FILE).read_text(encoding="utf-8"))["to"] == "dev-20261101"
-    _stale(game, "thinker-changelog-5.5.txt")                          # the release installed before it
+    _stale(game, f"thinker-changelog-{TS}.txt")                          # the release installed before it
     _console(monkeypatch)
     m = Menu(monkeypatch)
     tf.offer_changelog(game, 0)
@@ -122,8 +123,8 @@ def test_a_build_with_a_changelog_offers_its_own_copy(tmp_path, monkeypatch):
     monkeypatch.setattr(tf, "_open_changelog", lambda copy, ts, rel: opened.append(copy.name))
     m = Menu(monkeypatch, 0)
     tf.offer_changelog(game, 0)
-    assert m.calls[0]["options"] == ["Open the Thinker Mod 5.5 changelog", "Don't open it"]
-    assert opened == ["thinker-changelog-5.5.txt"]
+    assert m.calls[0]["options"] == [f"Open the Thinker Mod {TS} changelog", "Don't open it"]
+    assert opened == [f"thinker-changelog-{TS}.txt"]
 
 
 def test_uninstalling_a_build_without_a_changelog(tmp_path, monkeypatch):
@@ -230,19 +231,19 @@ def test_without_a_choice_only_the_note_line(tmp_path, monkeypatch, capsys, how)
 def test_never_after_a_repair(monkeypatch, capsys):
     _asked(monkeypatch)
     m = Menu(monkeypatch)
-    prep = types.SimpleNamespace(repair=1, ts="5.5")
+    prep = types.SimpleNamespace(repair=1, ts=TS)
     tf.report_change(Path("."), prep, _args())
     assert not m.calls and NOTE not in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("label,direction", [("Thinker Mod v5.4", st.UP), ("Thinker Mod v5.6", st.DOWN),
-                                             ("Thinker Mod v5.5", st.OTHER)],
+@pytest.mark.parametrize("label,direction", [("Thinker Mod v5.4", st.UP), ("Thinker Mod v5.7", st.DOWN),
+                                             (f"Thinker Mod v{TS}", st.OTHER)],
                          ids=["upgrade", "downgrade", "same-version-swap"])
 def test_after_an_upgrade_a_downgrade_and_a_same_version_swap(tmp_path, monkeypatch, label, direction):
     from test_thinker_update import _setup
     game, p = _setup(tmp_path)
     prep = tf.Prepared(game, tf.compiled_pin(), tf.compiled_meta(), types.SimpleNamespace(label=st.parse_label(label)),
-                       p, "5.5", direction)
+                       p, TS, direction)
     tf.commit(prep, route="thinker")
     tf.finish(prep)
     _asked(monkeypatch)

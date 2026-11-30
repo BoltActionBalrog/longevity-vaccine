@@ -2,10 +2,14 @@
 
 Oracle = scaling_laws.mon_* (the laws of hook_monument_proto.js v7d, measured-correct at 4K / 1600x1200 /
 1920x1080).  Every thunk is emulated from its REAL assembled bytes at its REAL cave VA (pcave2 0x2B000..);
-engine callees are recording stubs.  Covers: the build lever (num/letterbox/content rect/30 rects/both buttons
+engine callees are recording stubs.  The build lever is entered at load_monicons' own ENTRY 0x472230, as every caller
+enters it (the engine's monument() and Thinker 5.6's own): the shipped detour `push t_mon_build; ret`, t_mon_build, the
+builder through t_mon_tramp (the 9 displaced head bytes, then the recording stub at the resume 0x472239).  Covers: the build lever (num/letterbox/content rect/30 rects/both buttons
 against the laws at 4:3-and-wider AND narrower-than-4:3 screens -- num through the shipped scale_uniform, the art
 and buttons inside the screen over a grid --, native no-op at 1024x768 and in the narrow layout, builder failure
-passthrough), the
+passthrough), the trampoline's resume as a real continuation (the pristine prologue from 0x472239 -- the SEH record
+linked into fs:[0], __alloca_probe of the 0x1070-byte frame -- and the function's own success / failure epilogues,
+the result passed through t_mon_build), the
 palette LUT (all 32768 entries vs mon_nearest_lut), the resampler (bit-exact vs mon_resample on random
 sources at 3 ratios incl. clipping), the panel scanline synthesis (vs mon_panel_synth on a synthetic monzoom:
 striped trapezoid + a solid keyed block that must NOT match), the face restripe (NN-enlarged pair / tiled
@@ -32,7 +36,7 @@ pytest.importorskip("pefile")
 
 from capstone import CS_ARCH_X86, CS_MODE_32, Cs  # noqa: E402
 from keystone import KS_ARCH_X86, KS_MODE_32, Ks  # noqa: E402
-from unicorn import UC_ARCH_X86, UC_MODE_32, Uc  # noqa: E402
+from unicorn import UC_ARCH_X86, UC_HOOK_CODE, UC_MODE_32, Uc  # noqa: E402
 from unicorn.x86_const import (  # noqa: E402
     UC_X86_REG_EAX, UC_X86_REG_EBX, UC_X86_REG_ECX, UC_X86_REG_EDX, UC_X86_REG_EIP,
     UC_X86_REG_ESI, UC_X86_REG_EDI, UC_X86_REG_ESP, UC_X86_REG_EBP,
@@ -56,6 +60,8 @@ OBJ = 0x02000000               # fake MonumentWin / buffers / sprites
 SCR = 0x02400000               # crt_malloc's answer (the scratch block)
 PLANES = 0x02600000
 TRAP = 0x11223344
+#: load_monicons' entry as the bake ships it (site load_monicons.entry_bracket): push t_mon_build; ret; 3 NOPs
+ENTRY_DETOUR = b"\x68" + struct.pack("<I", VA["t_mon_build"]) + b"\xC3" + b"\x90" * (len(AM.LOAD_MONICONS_HEAD) - 6)
 _ks = Ks(KS_ARCH_X86, KS_MODE_32)
 _cs = Cs(CS_ARCH_X86, CS_MODE_32)
 RES = ((3840, 2160), (1600, 1200), (1920, 1080), (1024, 768))
@@ -64,10 +70,13 @@ RES = ((3840, 2160), (1600, 1200), (1920, 1080), (1024, 768))
 NARROW_RES = ((1280, 1024), (1152, 960), (2560, 2048), (1024, 1024), (1080, 1350), (768, 1024))
 
 
+PATCHES = ap.load_patches(pathlib.Path(ap.DEFAULT_PATCHES))      # (sites, groups, caves, symbols) of the live set
+
+
 def _shipped_scale_uniform() -> bytes:
     """scale_uniform's SHIPPED bytes (patches.yaml menu_strip_thunks +0x00): t_mon_build / t_hof_build call it with
     eax = 16 for num (scaling_laws.mon_scale_num = scale_uniform(16, W, H)), so the harness runs the real helper."""
-    _s, _g, caves, symbols = ap.load_patches(pathlib.Path(ap.DEFAULT_PATCHES))
+    _s, _g, caves, symbols = PATCHES
     sym = dict(ap.build_symbol_table(symbols, caves))
     for c in caves:
         for ent in c.get("contents") or []:
@@ -118,6 +127,8 @@ class Emu:
         uc.mem_map(SCR, 0x200000)
         uc.mem_map(PLANES, 0x400000)
         uc.mem_map(TRAP & 0xFFFFF000, 0x1000)
+        uc.mem_map(AM.T_MON_TRAMP & ~0xFFF, 0x1000)   # the entry-trampoline page (pcave2 0x47000)
+        uc.mem_map(0, 0x1000)                         # the displaced head's `mov eax, fs:[0]` (flat fs: linear 0)
         self.rec = REC
         self.calls: list = []
 
@@ -138,6 +149,12 @@ class Emu:
         except Exception:  # noqa: BLE001
             pass
         uc.mem_write(TRAP, bytes([0xF4]))
+        uc.mem_write(AM.LOAD_MONICONS, ENTRY_DETOUR)
+        try:
+            uc.ctl_remove_cache(AM.T_MON_TRAMP & ~0xFFF, (AM.T_MON_TRAMP & ~0xFFF) + 0x1000)
+            uc.ctl_remove_cache(AM.LOAD_MONICONS, AM.LOAD_MONICONS + 0x40)
+        except Exception:  # noqa: BLE001
+            pass
         uc.mem_write(AM.SCALE_UNIFORM, SCALE_UNIFORM_BYTES)
         try:
             uc.ctl_remove_cache(AM.SCALE_UNIFORM, AM.SCALE_UNIFORM + 0x40)
@@ -268,8 +285,24 @@ def _seed_build(e, sw, sh, wide=1, builder_ret=0):
             w32(uc, btn + 0x13C + 4 * k, v)
         for k, v in enumerate((0, 0, 200, 21)):
             w32(uc, btn + 0x474 + 4 * k, v)
-    # engine stubs
-    e.stub(AM.LOAD_MONICONS, f"mov dword ptr [{REC:#x}], ecx\nmov eax, {builder_ret}\nret\n")
+    # engine stubs: the builder past its displaced head (the resume point the trampoline jumps to) -- records this and
+    # the stack the head left (caller's ebp, the return into t_mon_build, the caller's return), unwinds its frame
+    e.stub(AM.LOAD_MONICONS_RESUME, f"""
+        mov dword ptr [{REC:#x}], ecx
+        mov eax, dword ptr [esp]
+        mov dword ptr [{REC + 0x500:#x}], eax
+        mov eax, dword ptr [esp+4]
+        mov dword ptr [{REC + 0x504:#x}], eax
+        mov eax, dword ptr [esp+8]
+        mov dword ptr [{REC + 0x508:#x}], eax
+        mov dword ptr [{REC + 0x50C:#x}], ebp
+        mov dword ptr [{REC + 0x510:#x}], esp
+        inc dword ptr [{REC + 0x514:#x}]
+        mov eax, {builder_ret}
+        mov esp, ebp
+        pop ebp
+        ret
+    """)
     e.stub(AM.GW_RESIZE, f"""
         mov eax, dword ptr [{REC + 0x100:#x}]
         mov dword ptr [{REC + 0x104:#x}+eax*4], ecx
@@ -316,9 +349,16 @@ def test_build_lever_matches_the_laws(sw, sh):
     tables = _seed_build(e, sw, sh)
     uc = e.uc
     uc.mem_write(SP0, struct.pack("<I", TRAP))
-    e.run(VA["t_mon_build"], ecx=AM.MW, esi=0x1234, ebx=0x5678, edi=0x9ABC, ebp=0xDEF0)
+    e.run(AM.LOAD_MONICONS, ecx=AM.MW, esi=0x1234, ebx=0x5678, edi=0x9ABC, ebp=0xDEF0)
     assert e.reg("eax") == 0 and e.reg("esi") == 0x1234 and e.reg("ebx") == 0x5678 and e.reg("edi") == 0x9ABC and e.reg("ebp") == 0xDEF0
+    assert e.reg("esp") == SP0 + 4                                 # RET 0, as the function returns to every caller
     assert r32(uc, REC) == AM.MW                                   # the builder ran with this = MonumentWin
+    # ... once, through the trampoline: the head pushed the caller's ebp and set up the frame; above it the return into
+    # t_mon_build and the caller's return
+    assert r32(uc, REC + 0x514) == 1
+    assert r32(uc, REC + 0x500) == 0xDEF0 and r32(uc, REC + 0x508) == TRAP
+    assert VA["t_mon_build"] < r32(uc, REC + 0x504) < VA["t_mon_build"] + len(LAYOUT["t_mon_build"][1])
+    assert r32(uc, REC + 0x50C) == r32(uc, REC + 0x510) == SP0 - 8
     num = SL.mon_scale_num(sw, sh)
     armed = SL.mon_armed(sw, sh, 1)
     assert r32(uc, C["g_mon_num"]) == num
@@ -376,7 +416,7 @@ def test_build_lever_num_is_scale_uniform_16_and_keeps_the_art_on_screen_over_a_
         _seed_build(e, sw, sh)
         uc = e.uc
         uc.mem_write(SP0, struct.pack("<I", TRAP))
-        e.run(VA["t_mon_build"], ecx=AM.MW)
+        e.run(AM.LOAD_MONICONS, ecx=AM.MW)
         num = SL.mon_scale_num(sw, sh)
         armed = SL.mon_armed(sw, sh, 1)
         got = (r32s(uc, C["g_mon_num"]), r32(uc, C["g_mon_armed"]))
@@ -401,14 +441,104 @@ def test_build_lever_narrow_layout_and_builder_failure_are_native():
     e = Emu()
     _seed_build(e, 3840, 2160, wide=0)
     e.uc.mem_write(SP0, struct.pack("<I", TRAP))
-    e.run(VA["t_mon_build"], ecx=AM.MW)
+    e.run(AM.LOAD_MONICONS, ecx=AM.MW)
     assert e.reg("eax") == 0 and r32(e.uc, C["g_mon_armed"]) == 0 and r32(e.uc, REC + 0x100) == 0
     e = Emu()
     _seed_build(e, 3840, 2160, builder_ret=1)
     w32(e.uc, C["g_mon_armed"], 1)
     e.uc.mem_write(SP0, struct.pack("<I", TRAP))
-    e.run(VA["t_mon_build"], ecx=AM.MW)
+    e.run(AM.LOAD_MONICONS, ecx=AM.MW)
     assert e.reg("eax") == 1 and r32(e.uc, C["g_mon_armed"]) == 1 and r32(e.uc, REC + 0x100) == 0   # untouched, result passed through
+
+
+# load_monicons past the trampoline's resume, from the PRISTINE base's own bytes: the SEH frame (push -1; push
+# handler; push fs:[0]; fs:[0] := esp), __alloca_probe of the 0x1070-byte frame, push ebx/esi/edi, mov esi,ecx and the
+# first local's constructor -- then (the rest of the builder stubbed) the function's own epilogues: success 0x4736C7
+# (xor eax,eax) and failure 0x472FDE (mov eax,1), each unlinking fs:[0] and `mov esp,ebp; pop ebp; ret`.
+MON_PROLOGUE_END = 0x472262        # after `call 0x5D7210` (the Buffer at ebp-0x598): the rest of the builder is stubbed
+ALLOCA_PROBE, ALLOCA_PROBE_LEN = 0x645550, 0x2F
+PROBE_TOUCH = (0x645567, 0x645574)                  # its two `test [ecx], eax` (one per page, then the remainder)
+BUFFER_CTOR = 0x5D7210             # thiscall(this), no args
+MON_EPILOGUE = {0: (0x4736C7, 0x4736DA), 1: (0x472FDE, 0x472FF4)}     # builder result -> [lo, hi) of its own epilogue
+SEH_PREV = 0x0BADC0DE              # the caller's fs:[0] chain head
+
+
+@pytest.mark.parametrize("builder_ret", (0, 1), ids=("success", "failure"))
+def test_trampoline_resume_runs_the_real_prologue_and_epilogue(builder_ret):
+    """The trampoline's resume 0x472239 is a valid continuation: from the real bytes the frame is built on the ebp the
+    displaced head set (caller's ebp / return into t_mon_build / caller's return above it), fs:[0] is linked to this
+    frame's record (prev = the caller's chain, handler, trylevel -1), the stack probe touches each page of the 0x1070
+    bytes and keeps ecx = this; the real epilogue unlinks fs:[0] and returns into t_mon_build, which passes the
+    builder's result through (0 -> the levers ran, 1 -> untouched) with every callee-saved register and esp intact."""
+    executed = [(AM.LOAD_MONICONS_RESUME, MON_PROLOGUE_END),
+                (ALLOCA_PROBE, ALLOCA_PROBE + ALLOCA_PROBE_LEN), MON_EPILOGUE[builder_ret]]
+    # the bake leaves these bytes pristine: no live site but the entry's own detour touches them
+    sites, _g, _c, _s = PATCHES
+    for s in sites:
+        if not s.get("length"):                                    # a `skip` entry (documentation, no bytes)
+            continue
+        lo = int(s["virtual_addr"])
+        hi = lo + int(s["length"])
+        assert s["id"] == "load_monicons.entry_bracket" or not any(lo < b and a < hi for a, b in executed), s["id"]
+    e = Emu()
+    uc = e.uc
+    _seed_build(e, 3840, 2160)
+    for a, b in executed:
+        uc.mem_write(a, SE.base_exe_bytes(a, b - a))
+        uc.ctl_remove_cache(a, b + 0x40)
+    frame = struct.unpack("<I", SE.base_exe_bytes(0x472242, 4))[0]          # mov eax, imm32 -> __alloca_probe
+    handler = struct.unpack("<I", SE.base_exe_bytes(0x47223C, 4))[0]        # push imm32 (the SEH handler)
+    assert frame == 0x1070
+    e.stub(BUFFER_CTOR, f"mov dword ptr [{REC + 0x600:#x}], ecx\nmov eax, ecx\nret\n")
+    e.stub(MON_PROLOGUE_END, f"""
+        mov dword ptr [{REC + 0x604:#x}], esp
+        mov dword ptr [{REC + 0x608:#x}], ebp
+        mov dword ptr [{REC + 0x60C:#x}], esi
+        mov eax, dword ptr fs:[0]
+        mov dword ptr [{REC + 0x610:#x}], eax
+    """ + "".join(f"""
+        mov eax, dword ptr [ebp{k:+#x}]
+        mov dword ptr [{REC + 0x620 + 4 * i:#x}], eax
+    """ for i, k in enumerate(range(-0xC, 0xC, 4))) + "".join(f"""
+        mov eax, dword ptr [esp+{k:#x}]
+        mov dword ptr [{REC + 0x640 + 4 * i:#x}], eax
+    """ for i, k in enumerate(range(0, 0xC, 4))) + f"""
+        jmp {MON_EPILOGUE[builder_ret][0]:#x}
+    """)
+    touched = []
+    hooks = [uc.hook_add(UC_HOOK_CODE, lambda u, a, s_, d: touched.append(u.reg_read(UC_X86_REG_ECX)), begin=va, end=va)
+             for va in PROBE_TOUCH]
+    w32(uc, 0, SEH_PREV)
+    if builder_ret:
+        w32(uc, C["g_mon_armed"], 1)
+    try:
+        uc.mem_write(SP0, struct.pack("<I", TRAP))
+        e.run(AM.LOAD_MONICONS, ecx=AM.MW, esi=0x1234, ebx=0x5678, edi=0x9ABC, ebp=0xDEF0)
+        fs0_after = r32(uc, 0)
+    finally:
+        for h in hooks:
+            uc.hook_del(h)
+        w32(uc, 0, 0)
+    ebp = SP0 - 8                                                  # the head's push ebp under t_mon_build's call
+    seh = ebp - 0xC
+    # the frame, as the prologue's end saw it: [ebp-0xC .. ebp+8] and [esp .. esp+8]
+    prev_seh, hnd, trylevel, caller_ebp, ret_build, ret_caller = (r32(uc, REC + 0x620 + 4 * i) for i in range(6))
+    assert r32(uc, REC + 0x608) == ebp
+    assert (caller_ebp, ret_caller) == (0xDEF0, TRAP)
+    assert VA["t_mon_build"] < ret_build < VA["t_mon_build"] + len(LAYOUT["t_mon_build"][1])
+    assert (prev_seh, hnd, trylevel) == (SEH_PREV, handler, 0xFFFFFFFF)
+    assert r32(uc, REC + 0x610) == seh                             # fs:[0] -> this frame's record
+    assert touched == [seh - 0x1000, seh - frame]                  # each page probed, top down
+    assert r32(uc, REC + 0x604) == seh - frame - 12
+    assert tuple(r32(uc, REC + 0x640 + 4 * i) for i in range(3)) == (0x9ABC, 0x1234, 0x5678)   # edi / esi / ebx saved
+    assert r32(uc, REC + 0x60C) == AM.MW and r32(uc, REC + 0x600) == ebp - 0x598    # this survived the probe
+    # the epilogue and t_mon_build's tail
+    assert fs0_after == SEH_PREV                                   # unlinked
+    assert e.reg("eax") == builder_ret
+    assert (e.reg("esi"), e.reg("ebx"), e.reg("edi"), e.reg("ebp")) == (0x1234, 0x5678, 0x9ABC, 0xDEF0)
+    assert e.reg("esp") == SP0 + 4
+    assert r32(uc, C["g_mon_armed"]) == 1
+    assert r32(uc, REC + 0x100) == (0 if builder_ret else 3)       # success: window + two buttons resized
 
 
 # ---- palette LUT ----------------------------------------------------------------------------------------------

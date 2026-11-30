@@ -2,6 +2,13 @@
 // scenario-invisible units are unless it has actually spotted them. See aivis.cpp.
 #pragma once
 
+// The per-turn counters (aivisstats_core.h): one changed answer of `kind` (aivisstats::Kind) by faction f; and the
+// message-hook poll that writes a finished turn's lines (wheel.cpp). Observation only.
+void AiVisStat(int f, int kind);
+void AiVisStatsPoll();
+void AiVisStatsGameEnd();   // a desktop teardown: close the turn in progress, write it, and open no turn until the
+                            // next desktop_init (AiVisOnGameStart), the main menu, or a counted decision
+
 // Install the hooks. Call once from Init(). Touches no patcher artifact (works on the PRACX-patched
 // and the unpatched exe alike); every site is byte-checked and the feature self-disables on a mismatch.
 void InstallAiVisibility();
@@ -41,6 +48,7 @@ constexpr int kAirdropDivertDefault = 1;
 
 // ---- for the Thinker half (thinkeraivis.cpp) -------------------------------------------------------
 bool  AiVisCoreInstalled();                 // the engine half (filter sites) installed
+bool  AiVisHiddenKindVeh(int id);           // the unit is a hidden kind (cloak, deep pressure hull, scenario-invisible)
 void  AiVisThinkerHalfInstalled();          // thinkeraivis.cpp: the Thinker half is in (pinned build only)
 bool  AiVisForcedOff();                     // the filter cannot be in force this session, whatever the checkbox says
 bool  AiVisAirdropInstalled();              // the air-drop diversion's detour is in (not under an unsupported Thinker)
@@ -55,15 +63,17 @@ void* AiVisAirdropWrapper();                // the airdrop-diversion wrapper (cd
 void  AiVisAirdropSetNext(void* next);      // the function the wrapper continues to (Thinker's trampoline); arms the group
 // ---- 1.0.1 groups (work\briefs\cloak-filter-1.0.1-spec.md); the Thinker halves in thinkeraivis.cpp call these ----
 extern int g_aivisInDuel;                   // nonzero while a repaired bombard duel runs (the naked nerve gates read it)
-void  __cdecl AiVisCombatReveal(int atk, int def);   // fix 1: mark a hidden attacker's stack for the defender
-bool  AiVisBombardSkip(int stack, int actor, int owner);   // fix 2 + the non-war skip: the scan must not see
-                                                     // this stack (owner = the scan's type-15 territory owner, -1 = any)
+int   AiVisBombardScan(int stack, int type, int a3, int a4, int a5, int actor, void* next);   // fix 2 + the non-war
+                                                     // skip: the scan's stack_check through `next` (cdecl, pure); a
+                                                     // stack the scan must not see answers 0 (a3 = the type-15
+                                                     // territory owner, -1 = any)
 void  AiVisDuelRecord(int veh);                      // fix 3: the firer's moves before the bombard's veh_skip
 bool  AiVisDuelActive();                             // fix 3: the duel repair is on (bit 8, installed)
 int   AiVisDuelRun(int veh, int offset, int a3, int a4, int a5, void* next);   // fix 3, Thinker parity (BLOCK marks moved)
 int   AiVisAskHasty(int atk, int f, int local, int ctype, int movesLeft, int defUnit);   // fix 4: 1 = cancel
 int*  AiVisAskHastyMark();                           // fix 4: the one-shot mark (1 = Long Range Fire, 2 = redirect)
 void  AiVisSetThinkerGroups(bool reveal, bool bombard, bool duel, bool ask);   // the Thinker halves that installed
+                                                     // (reveal is always false: fix 1 is Thinker's own under Thinker)
 void  __cdecl AiVisOnGameStart(unsigned ret);        // desktop_init (prefs.cpp's build hook; ret = its return address):
                                                      // forget the last session's masks at a real game start / load
 int   AiVisZocAdjust(int kind, int r, int x, int y, int f);   // zone of control, the hidden-unit exemption: `r` is the original

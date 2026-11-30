@@ -141,7 +141,8 @@
 //
 // ATTACH AUDIT 2026-08-22 v5 (v8: + 0x405C80 Popup_on_draw_background entry,
 // diff-verified clean): Interceptor set = FUNCTION ENTRIES ONLY, all
-// diff-verified pristine (no baked detours): 0x427230 exec, 0x426AA0 repaint,
+// diff-verified pristine (no baked detours) AT THE TIME: 0x427230 exec, 0x426AA0 repaint,
+// (2026-11-21: 0x427230 now holds the baked bracket detour `push thunk_cw_enter; ret` -- re-audit before reuse)
 // 0x426FA0 show_hide, 0x425DB0 draw_column, 0x426470 draw_proposal.  The v2-v4
 // mid-function attaches (0x427661 seed / 0x426b25 blever / 0x426FC0 preloop)
 // are GONE — each permanently replaced its [esp]-at-hook slot with a Frida

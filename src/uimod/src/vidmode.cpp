@@ -49,6 +49,7 @@
 #include "vidsafety.h"
 #include "vidwatch.h"
 #include "winlines.h"
+#include "uimodlog.h"
 
 #include <cstdarg>
 #include <cstdint>
@@ -122,6 +123,7 @@ vidsafety::Controller g_safe;
 volatile LONG g_resyncOwed = 0;        // the watchdog released something: re-state it when the game thread answers
 LONG    g_dispSeqSeen = 0;             // VidWatchDisplaySeq() as this thread last accounted for it
 bool    g_timerOn = false;
+int     g_dialogDepth = 0;             // the game's Windows file dialogs open now (comdlg.cpp; game thread only)
 constexpr UINT_PTR kSafetyTimer = 0x55AFE;   // our WM_TIMER on the game window (handled in the subclass, never forwarded)
 HWND    g_ownBackdrop = nullptr;       // the fallback backdrop on this thread, when the watchdog is not running
 RECT    g_bdRect = {};                 // where the backdrop was last shown, and in which band
@@ -173,6 +175,20 @@ bool NeedsScaledFullscreen(HWND hwnd)
 
 void Logf(const char* fmt, ...)
 {
+    char body[256];
+    va_list ap;
+    va_start(ap, fmt);
+    _vsnprintf_s(body, sizeof body, _TRUNCATE, fmt, ap);
+    va_end(ap);
+    char line[300];
+    _snprintf_s(line, sizeof line, _TRUNCATE, "[uimod] vidmode: %s\n", body);
+    UimodLog(line);
+}
+
+// The same line, a development diagnostic: written only with [UIMod] DebugLog=1, formatted only then (uimodlog.h).
+void Dbgf(const char* fmt, ...)
+{
+    if (!UimodDebugLogOn()) return;
     char body[256];
     va_list ap;
     va_start(ap, fmt);
@@ -241,14 +257,14 @@ void ClipToWindow(HWND hwnd, bool on)
     RECT r;
     if (on && GetWindowRect(hwnd, &r) && ClipCursor(&r)) {
         if (!InterlockedExchange(&g_clipped, 1) || !EqualRect(&r, &last))
-            Logf("clip: pointer held in %ld,%ld %ldx%ld", r.left, r.top, r.right - r.left, r.bottom - r.top);
+            Dbgf("clip: pointer held in %ld,%ld %ldx%ld", r.left, r.top, r.right - r.left, r.bottom - r.top);
         last = r;
         return;
     }
     if (InterlockedExchange(&g_clipped, 0)) {
         ClipCursor(nullptr);
         SetRectEmpty(&last);
-        Logf("clip: released");
+        Dbgf("clip: released");
     }
 }
 
@@ -768,6 +784,7 @@ vidsafety::World MakeWorld(HWND hwnd, bool withPaths = false)
         if (handles[i] == nearest) w.cur = i;
     w.escapeGen = static_cast<uint32_t>(VidWatchEscapeGen());
     w.ownSwitch = VidModeOwnDisplaySwitch();
+    w.dialog = g_dialogDepth > 0;
     return w;
 }
 
@@ -784,7 +801,7 @@ struct WinFx final : vidsafety::Effects {
         if (cur == on) return;
         SetWindowPos(hwnd, on ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
-        Logf("topmost: %s", on ? "on" : "off");
+        Dbgf("topmost: %s", on ? "on" : "off");
     }
     void Backdrop(bool show, const vidsafety::Rect& m, bool topmost) override
     {
@@ -991,8 +1008,11 @@ LRESULT CALLBACK SubclassProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
     }
     // Fullscreen without the switch: the app losing focus minimises the game, as PRACX's fullscreen does
-    // (its handler is gated on m_fWindowed == 0). The shell restores it on the way back.
-    if (msg == WM_ACTIVATEAPP && !wp && g_booted && !g_closing && ScaledFullscreen() && !IsIconic(hwnd)) {
+    // (its handler is gated on m_fWindowed == 0). The shell restores it on the way back. Not while one of the game's
+    // file dialogs is open: PRACX's own minimise skips then too (m_fShowingCommDialog), and the dialog the player
+    // switched away from must stay where they can get back to it.
+    if (msg == WM_ACTIVATEAPP && !wp && g_booted && !g_closing && ScaledFullscreen() && !IsIconic(hwnd) &&
+        g_dialogDepth == 0) {
         ClipToWindow(hwnd, false);
         HideBackdrop();
         ShowWindow(hwnd, SW_MINIMIZE);
@@ -1038,6 +1058,28 @@ bool VidModeOwnDisplaySwitch()
 void VidModeOnChange(void (*fn)()) { g_onChange = fn; }
 
 bool VidModeStretched() { return g_fWindowed && *g_fWindowed; }
+
+// comdlg.cpp: one of the game's Windows file dialogs opens / has returned (OK, Cancel or an error alike). Only on the
+// game window's own thread, after the boot: the safety layer holds nothing (topmost, the pointer clip, the backdrop)
+// and re-places nothing while any is open, and re-states everything when the last one returns.
+bool VidModeDialogBegin()
+{
+    if (!g_booted || !g_hwnd || g_closing || GetWindowThreadProcessId(g_hwnd, nullptr) != GetCurrentThreadId()) return false;
+    if (++g_dialogDepth == 1) Dbgf("dialog: a Windows file dialog opens -> clip, topmost and backdrop released until it returns");
+    WinFx fx(g_hwnd);
+    g_safe.OnDialog(MakeWorld(g_hwnd), fx);
+    return true;
+}
+
+void VidModeDialogEnd(bool began)
+{
+    if (!began || g_dialogDepth <= 0) return;
+    if (--g_dialogDepth > 0) return;
+    Dbgf("dialog: the file dialog returned -> clip / topmost / backdrop as the game's state says");
+    if (!g_hwnd || g_closing) return;
+    WinFx fx(g_hwnd);
+    g_safe.OnDialog(MakeWorld(g_hwnd), fx);
+}
 
 bool VidModeFullscreenRunning() { return VidModeAvailable() && FullscreenRunning(); }
 int  VidModeClipGet() { return g_clipWanted ? 1 : 0; }
@@ -1201,7 +1243,8 @@ void VidModePreInit(HMODULE prax)
     char ini[MAX_PATH]; IniPath(ini, sizeof ini);
     if (GetPrivateProfileIntA("UIMod", "FullscreenModeSwitch", 0, ini) != 0) return;
     g_preHooked = HookDisplaySwitch(px);
-    if (g_preHooked) UimodLog("[uimod] vidmode: display-mode switch suppressed before PRACX init (no switch at boot)\n");
+    // (InstallVidMode's own line says the same for a player: this one, written earlier, is the developer's)
+    if (g_preHooked) UimodDbg("[uimod] vidmode: display-mode switch suppressed before PRACX init (no switch at boot)\n");
 }
 
 void InstallVidMode(bool pracx)
@@ -1220,12 +1263,13 @@ void InstallVidMode(bool pracx)
     g_setWindowed = reinterpret_cast<FSetWindowed>(const_cast<BYTE*>(px) + kPx_SetWindowed);
     UimodLog("[uimod] vidmode: bound to PRACX window code\n");
     const bool flipOk = HookFlipBlt(px);
-    UimodLog(flipOk ? "[uimod] vidmode: dirty-rect present installed\n"
-                    : "[uimod] vidmode: flip site not PRACX's -> PRACX's full-frame present kept\n");
+    if (flipOk) UimodDbg("[uimod] vidmode: dirty-rect present installed\n");          // its failure is the player's
+    else        UimodLog("[uimod] vidmode: flip site not PRACX's -> PRACX's full-frame present kept\n");
     // the window-line overlay rides on our present (its flips erase the lines, the GPU composites them)
-    if (flipOk)
-        UimodLog(InstallWinLines() ? "[uimod] vidmode: window-line overlay installed (Win_window_line_raw 0x5F2AC0)\n"
-                                   : "[uimod] vidmode: Win_window_line_raw 0x5F2AC0 byte check FAILED -> tutorial pointer lines unmapped when stretched\n");
+    if (flipOk) {
+        if (InstallWinLines()) UimodDbg("[uimod] vidmode: window-line overlay installed (Win_window_line_raw 0x5F2AC0)\n");
+        else UimodLog("[uimod] vidmode: Win_window_line_raw 0x5F2AC0 byte check FAILED -> tutorial pointer lines unmapped when stretched\n");
+    }
 
     char ini[MAX_PATH]; IniPath(ini, sizeof ini);
     g_switchAllowed = GetPrivateProfileIntA("UIMod", "FullscreenModeSwitch", 0, ini) != 0;

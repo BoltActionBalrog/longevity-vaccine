@@ -50,6 +50,7 @@
 #include "prewarm.h"
 #include "portrait_files.h"
 #include "portrait_law.h"
+#include "uimodlog.h"
 
 #include <windows.h>
 #include <objbase.h>
@@ -254,6 +255,19 @@ uint64_t MakeKey(uint64_t imgId, portrait_law::Rect c, int tw, int th, uint64_t 
 void Say(const char* fmt, ...)
 {
     if (g->logW - g->logR >= 8) return;
+    char* dst = g->log[g->logW % 8];
+    va_list ap;
+    va_start(ap, fmt);
+    _vsnprintf_s(dst, 240, _TRUNCATE, fmt, ap);
+    va_end(ap);
+    ++g->logW;
+}
+
+// The same, for a development line ([UIMod] DebugLog=1, uimodlog.h): with it off nothing is formatted or queued, so
+// the ring's 8 slots stay for the failure lines.
+void SayDbg(const char* fmt, ...)
+{
+    if (!UimodDebugLogOn() || g->logW - g->logR >= 8) return;
     char* dst = g->log[g->logW % 8];
     va_list ap;
     va_start(ap, fmt);
@@ -729,6 +743,8 @@ void FinishRun(unsigned gen)
                 NoteNatives();
                 char at[24] = "n/a";
                 if (g->nativesMs) _snprintf_s(at, sizeof at, _TRUNCATE, "%lu ms", static_cast<unsigned long>(g->nativesMs));
+                // the run's timing is a development line; a run with failed jobs is a player's (nothing else counts them)
+                if (g->nFailed > 0 || UimodDebugLogOn())
                 _snprintf_s(done, sizeof done, _TRUNCATE,
                             "[uimod] portrait: prewarm done in %lu ms (every native bake ready at %s; %d worker%s): %d results "
                             "(%u KB), %d failed, %d dropped, %d taken by the game thread\n",
@@ -1035,7 +1051,7 @@ void ReportMeasured(const char* name, int slot, int bright, int ratio)
                 Drop(e);
             }
         }
-        Say("[uimod] portrait: prewarm: %s slot %d scanline params predicted %d/%d, measured %d/%d -> re-keyed\n",
+        SayDbg("[uimod] portrait: prewarm: %s slot %d scanline params predicted %d/%d, measured %d/%d -> re-keyed\n",
             p->name, slot, p->bright[slot], p->ratio[slot], bright, ratio);
     }
     p->bright[slot] = bright; p->ratio[slot] = ratio;
@@ -1072,7 +1088,7 @@ void Restart(const Snapshot& s)
         const bool stale = e->state != sDone || (e->kind == kEnlarge && (scanChanged && e->scan != s.scan || scaleChanged));
         if (stale) Drop(e.get());
     }
-    Say("[uimod] portrait: prewarm restarted (settings changed: g=%d, scan mode %d)\n", s.g, s.scan);
+    SayDbg("[uimod] portrait: prewarm restarted (settings changed: g=%d, scan mode %d)\n", s.g, s.scan);
     StartThread();
 }
 

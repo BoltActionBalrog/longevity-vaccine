@@ -32,9 +32,12 @@ sys.path.insert(0, str(_SCRIPTS))
 import apply_patches as ap    # noqa: E402
 import receipt as rc          # noqa: E402
 import sign_manifest as sm    # noqa: E402
+import thinker_data as td     # noqa: E402
 import version as ver         # noqa: E402
 import installer_exit as ix   # noqa: E402
 from conftest import _missing  # noqa: E402  (a skip, or a FAILURE under LONGEVITY_REQUIRE_E2E: audit-k LOW-4)
+
+TS = ver.THINKER_SUPPORTED_VERSION      # the pinned Thinker build as the player reads it
 
 _PY = _REPO / "tools" / "python" / "python.exe"
 _INSTALL = _SCRIPTS / "install.py"
@@ -2864,22 +2867,22 @@ def test_a_locked_terranx_fails_the_set_up_with_nothing_changed(tmp_path, bak_pa
 # are separate tests so xdist spreads them.
 
 def _thinker_zip() -> Path:
-    """The pinned Thinker Mod 5.5 zip under LONGEVITY_REFS. Not set (refs\\ is gitignored; a plain run without it): a
+    """The pinned Thinker Mod zip under LONGEVITY_REFS. Not set (refs\\ is gitignored; a plain run without it): a
     skip. Set -- the release gate sets it to the checkout's refs (audit-m #5) -- and the zip missing: _missing, a FAILURE
     under LONGEVITY_REQUIRE_E2E (audit-l L4)."""
     refs = os.environ.get("LONGEVITY_REFS", "")
     if not refs:
-        pytest.skip("LONGEVITY_REFS is not set (the pinned Thinker Mod 5.5 zip is under it)")
-    z = Path(refs) / "thinker-release" / "thinker-5.5.0.zip"
+        pytest.skip(f"LONGEVITY_REFS is not set (the pinned Thinker Mod {TS} zip is under it)")
+    z = Path(refs) / "thinker-release" / f"thinker-{td.PIN_VERSION}.zip"
     if not z.is_file():
-        _missing(z, "the pinned Thinker Mod 5.5 zip")
+        _missing(z, f"the pinned Thinker Mod {TS} zip")
     return z
 
 
 def _seed_thinker_zip(game: Path) -> None:
     d = game / "LongevityMods" / "staging" / "thinker"
     d.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(_thinker_zip(), d / "thinker-5.5.0.zip")
+    shutil.copy2(_thinker_zip(), d / f"thinker-{td.PIN_VERSION}.zip")
 
 
 def _thinker_54_game(tmp_path: Path, bak_path: Path) -> Path:
@@ -2905,8 +2908,8 @@ def test_a_first_install_that_also_installs_thinker_runs_as_a_script(tmp_path, b
     (g / "Alpha Centauri.ini").write_text("[UIMod]\n", encoding="ascii")
     _seed_thinker_zip(g)
     rcode, out = _run("--ai", "off", "--with-thinker", game=g)
-    assert "INSTALLATION SUCCESSFUL" in out and "Thinker Mod 5.5 was installed." in out, out
-    assert "  Installing Thinker Mod 5.5" in out and "  Thinker Mod 5.5: installed (" in out, out
+    assert "INSTALLATION SUCCESSFUL" in out and f"Thinker Mod {TS} was installed." in out, out
+    assert f"  Installing Thinker Mod {TS}" in out and f"  Thinker Mod {TS}: installed (" in out, out
     assert hashlib.sha256((g / "thinker.dll").read_bytes()).hexdigest() == _pin_dll()
     table = ap.load_targets(PATCHES)
     assert hashlib.md5((g / "terranx.exe").read_bytes()).hexdigest() == table["pracx_thinker"].patched_md5
@@ -2923,7 +2926,7 @@ def test_an_install_that_updates_thinker_runs_as_a_script(tmp_path, bak_path):
     _seed_thinker_zip(g)
     rcode, out = _run("--ai", "off", "--with-thinker", game=g)
     assert "INSTALLATION SUCCESSFUL" in out, out
-    assert "Thinker Mod was updated to 5.5." in out and "  Thinker Mod: updated to 5.5 (" in out, out
+    assert f"Thinker Mod was updated to {TS}." in out and f"  Thinker Mod: updated to {TS} (" in out, out
     assert hashlib.sha256((g / "thinker.dll").read_bytes()).hexdigest() == _pin_dll()
     sets = list((g / "LongevityMods" / "backups").glob("thinker-5.4-*"))
     assert len(sets) == 1 and (sets[0] / "thinker.dll").read_bytes()[:2] == (b"MZ")
@@ -2934,7 +2937,7 @@ def test_an_install_that_updates_thinker_runs_as_a_script(tmp_path, bak_path):
 
 def test_an_update_that_changes_thinker_runs_as_a_script(tmp_path, bak_path):
     """do_update's Thinker branch with a real step: Longevity Vaccine installed beside Thinker Mod 5.4 (kept), then
-    an update that takes Thinker to 5.5 in the same commit."""
+    an update that takes Thinker to the pinned build in the same commit."""
     g = _thinker_54_game(tmp_path, bak_path)
     rcode, out = _run("--ai", "off", "--keep-thinker", game=g)
     assert "INSTALLATION SUCCESSFUL" in out, out
@@ -2943,7 +2946,7 @@ def test_an_update_that_changes_thinker_runs_as_a_script(tmp_path, bak_path):
     rcode, out = _run("--update", "--manifest", str(m), "--modules", "movies-hd", "--no-prompt", "--with-thinker",
                       game=g, env_extra={"LONGEVITY_TRUST_KEY": PK_HEX})
     assert "UPDATE COMPLETE" in out, out
-    assert "  Thinker Mod: updated to 5.5 (" in out, out
+    assert f"  Thinker Mod: updated to {TS} (" in out, out
     assert hashlib.sha256((g / "thinker.dll").read_bytes()).hexdigest() == _pin_dll()
     assert not (g / "LongevityMods" / "thinker-journal.json").exists()
     table = ap.load_targets(PATCHES)
@@ -3066,7 +3069,7 @@ def test_a_help_text_the_player_changed_survives_a_thinker_update_as_a_script(tm
 
 
 def test_a_read_only_help_text_never_breaks_an_also_uninstall_as_a_script(tmp_path, bak_path):
-    """Audit-l M1 (U3): Thinker 5.5 installed with Longevity Vaccine, smac_mod/helpx.txt read-only, an unfinished
+    """Audit-l M1 (U3): the pinned Thinker installed with Longevity Vaccine, smac_mod/helpx.txt read-only, an unfinished
     "Also uninstall" (the marked record) finished by a plain --uninstall. On master's model for the help text (user
     ruling 2026-11-17) the read-only file stops the uninstall up front, nothing changed; once it is writable again
     the same run restores it, Thinker goes whole, and no false "you changed" row."""
@@ -3092,5 +3095,5 @@ def test_a_read_only_help_text_never_breaks_an_also_uninstall_as_a_script(tmp_pa
     os.chmod(help_, stat.S_IREAD | stat.S_IWRITE)
     rcode, out = _run("--uninstall", "--no-prompt", game=g)
     assert "could not restore" not in out and "you changed, so it was kept" not in out, out
-    assert "removed Thinker Mod 5.5" in out and "UNINSTALL COMPLETE" in out, out
+    assert f"removed Thinker Mod {TS}" in out and "UNINSTALL COMPLETE" in out, out
     assert not help_.exists() and not (g / "thinker.dll").exists() and not (g / tf.INSTALL_RECORD).exists()

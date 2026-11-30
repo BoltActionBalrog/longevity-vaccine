@@ -17,27 +17,24 @@
 // and writes [ebp-0x64] / [ebp-0x1C] exactly as the loop would have, then leaves every register and loop local as
 // the loop leaves them and resumes at 0x5A2A3E. The free itself is unchanged.
 //
-// Thinker Mod replaces probe() wholesale (write_jump 0x59F120) and carries its own fix of this bug (its fix 27), so
-// under Thinker the pick is left alone: this module stands down when thinker.dll is loaded, and again when probe's entry
-// is not the base game's prologue (someone else owns the function). Byte-checked (the whole replaced loop), cave-free,
-// both exes.
+// Under Thinker Mod this module applies nothing and writes nothing in thinker.dll: Thinker replaces probe() wholesale
+// (write_jump 0x59F120) and owns it and its message. It carries its own fix of the pick (its fix 27) and, from 5.6, of
+// the message below (probe.cpp 1402-1409, upstream from our PR #132: the jailer gets WILLYFREE2, the same text as
+// ours). Without Thinker the module also stands down when probe's entry is not the base game's prologue (someone else
+// owns the function). Byte-checked (the whole replaced loop), cave-free, both exes.
 //
-// THE MESSAGE (a second base-game flaw, and Thinker's port kept it): after a free the game shows WILLYFREE, "You managed
-// to liberate ... gives you all of their technology", when the current player is the rescuer OR the jailer (gate
-// 0x5A3CE3). The text only fits the rescuer: the jailer gets no technology and freed nobody. Every sibling probe result
-// shown to both sides has a version per side or neutral wording (DECIPHERED0/1, PRODVIRUS0/1, GOTENERGY / TOOKENERGY,
-// ASSASSINATED); this one never got a jailer version. Fix: the one call that shows it is redirected, and when the
-// watching player is not the rescuer the jailer's text from our own file (uimod_leaderfree.txt, rewritten at every
+// THE MESSAGE (a second base-game flaw): after a free the game shows WILLYFREE, "You managed to liberate ... gives
+// you all of their technology", when the current player is the rescuer OR the jailer (gate 0x5A3CE3). The text only
+// fits the rescuer: the jailer gets no technology and freed nobody. Every sibling probe result shown to both sides has
+// a version per side or neutral wording (DECIPHERED0/1, PRODVIRUS0/1, GOTENERGY / TOOKENERGY, ASSASSINATED); this one
+// never got a jailer version. Fix: the one call that shows it (E8 at 0x5A3D40, rescuer in ebx) is redirected, and when
+// the watching player is not the rescuer the jailer's text from our own file (uimod_leaderfree.txt, rewritten at every
 // start) is shown with the SAME image the game passes for the rescuer. The rescuer's popup is the game's own, untouched.
-//   Base game: E8 at 0x5A3D40, rescuer in ebx. Thinker 5.5: its port (probe.cpp) makes the same call through its own
-//   function pointer at +0x8122F, rescuer in the frame slot [ebp-0x54D0] (veh_fc_id). That half is pinned to the 5.5
-//   build (version.h) and every byte it depends on is checked first; any other Thinker keeps its own popup.
 
 #include "leaderfree.h"
 #include "leaderfree_core.h"
-#include "thinkercompat.h"   // ThinkerLoaded() / ThinkerRange()
-#include "thinkerversion.h"  // ThinkerOnPin(): the startup check's one decision
-#include "version.h"         // UIMOD_THINKER_SUPPORTED_*: the Thinker build the message half is measured on
+#include "thinkercompat.h"   // ThinkerLoaded()
+#include "uimodlog.h"
 
 #include <windows.h>
 #include <cstdint>
@@ -146,18 +143,6 @@ const BYTE kExpectLandCount[0x26] = {
 const BYTE kExpectLandCall[10] = { 0x8B, 0x45, 0xEC, 0x50, 0x56, 0xE8, 0x60, 0xD1, 0x00, 0x00 };
 const BYTE kExpectLandEntry[12] = { 0x55, 0x8B, 0xEC, 0x81, 0xEC, 0xDC, 0x00, 0x00, 0x00, 0x53, 0x56, 0x57 };
 
-// Thinker 5.5 (offsets into thinker.dll; absolute operands are compared against the DLL's load address).
-constexpr uint32_t kThStamp = UIMOD_THINKER_SUPPORTED_STAMP, kThImageSize = UIMOD_THINKER_SUPPORTED_IMAGE_SIZE;
-constexpr uint32_t kThCall     = 0x8122F;           // call dword ptr [NetMsg_pop_2]  (6 bytes)
-constexpr uint32_t kThPushes   = 0x81220;           // mov [esp+4], image ; mov [esp], label
-constexpr uint32_t kThPointer  = 0xE3728;           // .data: FNetMsg_pop_2 NetMsg_pop_2 = 0x50B9E0
-constexpr uint32_t kThLabel    = 0xFDE38;
-constexpr uint32_t kThImage    = 0xFDE26;
-constexpr uint32_t kThSetSlot  = 0x7A0CE;           // mov [ebp-0x54D0], esi  (veh_fc_id, at probe's entry)
-constexpr uint32_t kThReadSlot = 0x81007;           // mov edx, [ebp-0x54D0]  (the message's own gate)
-const BYTE kExpectThSetSlot[6]  = { 0x89, 0xB5, 0x30, 0xAB, 0xFF, 0xFF };
-const BYTE kExpectThReadSlot[6] = { 0x8B, 0x95, 0x30, 0xAB, 0xFF, 0xFF };
-
 // The jailer's message. Lines stay short: the engine copies each physical line into a fixed buffer and joins them.
 const char kFreedFile[]  = "uimod_leaderfree";
 const char kFreedJailerLabel[] = "WILLYFREE1";
@@ -252,21 +237,6 @@ __declspec(naked) void StubFreedBaseGame()
     }
 }
 
-// Thinker 5.5: same entry state; the rescuer is probe()'s veh_fc_id, in the frame slot [ebp-0x54D0].
-__declspec(naked) void StubFreedThinker()
-{
-    __asm {
-        mov  eax, dword ptr [esp + 8]
-        mov  ecx, dword ptr [esp + 4]
-        push dword ptr [ebp - 0x54D0]
-        push eax
-        push ecx
-        call ShowFreed
-        add  esp, 12
-        ret
-    }
-}
-
 // The landing search (the logic and the frame layout: leaderfree_core.h, LandDriver).
 BYTE* g_landHeadRest = nullptr;
 BYTE* g_landBody = nullptr;
@@ -349,13 +319,6 @@ bool BuildFreedScript()
     return fclose(fp) == 0 && ok;                       // a short disk only shows up here: the text is still in stdio's buffer
 }
 
-bool Abs32At(const BYTE* p, const BYTE* target)
-{
-    uint32_t v;
-    memcpy(&v, p, 4);
-    return v == static_cast<uint32_t>(reinterpret_cast<uintptr_t>(target));
-}
-
 // Base game: retarget the free's one call. The pick is already installed; a failure here only keeps the game's popup.
 void InstallFreedMessageBaseGame()
 {
@@ -380,7 +343,7 @@ void InstallFreedMessageBaseGame()
         UimodLog("[uimod] leaderfree: VirtualProtect failed -> the jailer keeps the game's popup\n");
         return;
     }
-    UimodLog("[uimod] leaderfree: the jailer of a freed leader gets its own message\n");
+    UimodDbg("[uimod] leaderfree: the jailer of a freed leader gets its own message\n");   // the summary is the player's
 }
 
 // Base game only: Thinker's probe() has no early delete. A failure here only leaves the base game's behaviour.
@@ -396,7 +359,7 @@ void InstallHomelessProbeFix()
         UimodLog("[uimod] leaderfree: VirtualProtect failed -> the homeless-probe branch stays as the base game has it\n");
         return;
     }
-    UimodLog("[uimod] leaderfree: a homeless probe that frees a leader no longer corrupts another unit\n");
+    UimodDbg("[uimod] leaderfree: a homeless probe that frees a leader no longer corrupts another unit\n");
 }
 
 // Base game only: Thinker lands the faction with its own search (mod_setup_player), which this never touches. A failure
@@ -421,57 +384,7 @@ void InstallLandingSearch()
         UimodLog("[uimod] leaderfree: VirtualProtect failed -> the landing search stays as the base game has it\n");
         return;
     }
-    UimodLog("[uimod] leaderfree: a freed leader's faction lands on a tile picked from the whole map\n");
-}
-
-// Thinker 5.5: repoint the one call in Thinker's own probe(). Every check comes before the one write; anything else
-// (another Thinker build, another mod on thinker.dll) leaves thinker.dll exactly as it was.
-void InstallFreedMessageThinker()
-{
-    uintptr_t lo, hi;
-    if (!ThinkerRange(&lo, &hi)) return;
-    if (!ThinkerOnPin()) {                                     // reduced mode: nothing of ours touches thinker.dll
-        UimodLog("[uimod] leaderfree: not the supported Thinker Mod build -> the jailer keeps Thinker's popup\n");
-        return;
-    }
-    BYTE* const base = reinterpret_cast<BYTE*>(lo);
-    const IMAGE_DOS_HEADER* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
-    const IMAGE_NT_HEADERS32* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(base + dos->e_lfanew);
-    if (nt->FileHeader.TimeDateStamp != kThStamp || nt->OptionalHeader.SizeOfImage != kThImageSize) {
-        UimodLog("[uimod] leaderfree: thinker.dll is not the 5.5 build -> the jailer keeps Thinker's popup\n");
-        return;
-    }
-    BYTE* const call = base + kThCall;
-    const BYTE* const push = base + kThPushes;
-    uint32_t pointer;
-    memcpy(&pointer, base + kThPointer, 4);
-    const bool ok =
-        pointer == static_cast<uint32_t>(reinterpret_cast<uintptr_t>(At(kVA_NetMsgPop2))) &&
-        call[0] == 0xFF && call[1] == 0x15 && Abs32At(call + 2, base + kThPointer) &&
-        push[0] == 0xC7 && push[1] == 0x44 && push[2] == 0x24 && push[3] == 0x04 && Abs32At(push + 4, base + kThImage) &&
-        push[8] == 0xC7 && push[9] == 0x04 && push[10] == 0x24 && Abs32At(push + 11, base + kThLabel) &&
-        memcmp(base + kThImage, kFreedImageName, sizeof kFreedImageName) == 0 &&
-        memcmp(base + kThLabel, kFreedLabelName, sizeof kFreedLabelName) == 0 &&
-        memcmp(base + kThSetSlot, kExpectThSetSlot, sizeof kExpectThSetSlot) == 0 &&
-        memcmp(base + kThReadSlot, kExpectThReadSlot, sizeof kExpectThReadSlot) == 0;
-    if (!ok) {
-        UimodLog("[uimod] leaderfree: unexpected bytes at Thinker's free message -> the jailer keeps Thinker's popup\n");
-        return;
-    }
-    if (!BuildFreedScript()) {
-        UimodLog("[uimod] leaderfree: could not write uimod_leaderfree.txt -> the jailer keeps Thinker's popup\n");
-        return;
-    }
-    g_freedTextReady = true;
-    BYTE e8[6] = { 0xE8, 0, 0, 0, 0, 0x90 };
-    const int32_t rel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&StubFreedThinker) -
-                                             (reinterpret_cast<uintptr_t>(call) + 5));
-    memcpy(e8 + 1, &rel, 4);
-    if (!WriteCode(call, e8, sizeof e8)) {
-        UimodLog("[uimod] leaderfree: VirtualProtect failed -> the jailer keeps Thinker's popup\n");
-        return;
-    }
-    UimodLog("[uimod] leaderfree: the jailer of a freed leader gets its own message (Thinker 5.5)\n");
+    UimodDbg("[uimod] leaderfree: a freed leader's faction lands on a tile picked from the whole map\n");
 }
 
 } // namespace
@@ -479,9 +392,8 @@ void InstallFreedMessageThinker()
 void InstallLeaderFreeFix()
 {
     if (ThinkerLoaded()) {
-        UimodLog("[uimod] leaderfree: thinker.dll loaded -> the pick stands down (Thinker replaces probe() and fixes "
-                 "it itself)\n");
-        InstallFreedMessageThinker();
+        UimodLog("[uimod] leaderfree: thinker.dll loaded -> nothing applied: Thinker owns probe() and its message (it "
+                 "fixes the pick, and from 5.6 carries the jailer's message fix itself)\n");
         return;
     }
     BYTE* entry = At(kVA_ProbeEntry);

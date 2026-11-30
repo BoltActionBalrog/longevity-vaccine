@@ -26,6 +26,7 @@ CHECKS = [
     "a_label_inside_the_image", "a_label_ending_on_the_last_readable_byte", "a_string_running_off_the_readable_region",
     "a_pointer_into_unreadable_memory", "a_pointer_outside_the_image", "a_null_pointer", "a_string_running_off_the_image",
     "a_string_ending_on_the_images_last_byte", "a_long_unterminated_run", "a_readable_string_that_is_not_a_label",
+    "read_string_bounds", "read_string_no_room",
     "readable_inside_one_region", "not_readable_across_into_reserved",
     # the VERSION file
     "version_plain", "version_crlf", "version_no_newline", "version_bom", "version_trailing_space", "version_empty",

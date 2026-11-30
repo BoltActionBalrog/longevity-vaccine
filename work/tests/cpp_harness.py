@@ -14,9 +14,11 @@ import subprocess
 import tempfile
 import time
 
-#: The Community edition's path; another edition sets VCVARS32 to its vcvars32.bat (README "Building and testing").
+#: The Community edition's path; another edition sets VCVARS32 to its vcvars32.bat (README "Build and test").
 VCVARS = pathlib.Path(os.environ.get("VCVARS32")
                       or r"C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars32.bat")
+#: The same install's 64-bit environment, for build_host_dll (the test interpreter is 64-bit Python).
+VCVARS64 = pathlib.Path(os.environ.get("VCVARS64") or VCVARS.with_name("vcvars64.bat"))
 
 _INCLUDE = re.compile(rb'^\s*#\s*include\s*"([^"]+)"', re.M)
 COMPILE_TIMEOUT_S = 600
@@ -48,7 +50,7 @@ def partial_exe(exe: pathlib.Path) -> pathlib.Path:
     return exe.with_name(f"{exe.stem}.partial{exe.suffix}")
 
 
-def _link(exe: pathlib.Path, bat: pathlib.Path, cl_args: str, pre: str = "") -> None:
+def _link(exe: pathlib.Path, bat: pathlib.Path, cl_args: str, pre: str = "", vcvars: pathlib.Path = VCVARS) -> None:
     """Build `exe` with `cl /nologo <cl_args>` (after the batch lines `pre`); raises with cl's output on failure.
 
     cl links to `partial_exe(exe)`, which is renamed onto `exe` (same folder, atomic) only when cl exited 0 with its
@@ -60,7 +62,7 @@ def _link(exe: pathlib.Path, bat: pathlib.Path, cl_args: str, pre: str = "") -> 
     assert "/Fe" not in cl_args, "the output name is set here (the partial name, renamed onto the exe)"
     part = partial_exe(exe)
     part.unlink(missing_ok=True)
-    bat.write_text(f'@echo off\ncall "{VCVARS}" >nul\n{pre}cl /nologo {cl_args} /Fe"{part}"\nexit /b %errorlevel%\n')
+    bat.write_text(f'@echo off\ncall "{vcvars}" >nul\n{pre}cl /nologo {cl_args} /Fe"{part}"\nexit /b %errorlevel%\n')
     try:
         rc, output = _run_bat(bat)
         if rc != 0 or not part.exists():
@@ -70,11 +72,11 @@ def _link(exe: pathlib.Path, bat: pathlib.Path, cl_args: str, pre: str = "") -> 
         part.unlink(missing_ok=True)
 
 
-def _compile(src: pathlib.Path, out: pathlib.Path, extra_flags: str) -> pathlib.Path:
-    exe = out / "t.exe"
+def _compile(src: pathlib.Path, out: pathlib.Path, extra_flags: str, dll: bool = False) -> pathlib.Path:
+    exe = out / ("t.dll" if dll else "t.exe")
     _link(exe, out / "build.bat",
-          f'/O2 /EHsc /W4 {extra_flags} /D_CRT_SECURE_NO_WARNINGS /Fo:"{out / "t.obj"}" "{src.name}"',
-          pre=f'cd /d "{src.parent}"\n')
+          f'/O2 /EHsc /W4 {"/LD " if dll else ""}{extra_flags} /D_CRT_SECURE_NO_WARNINGS /Fo:"{out / "t.obj"}" "{src.name}"',
+          pre=f'cd /d "{src.parent}"\n', vcvars=VCVARS64 if dll else VCVARS)
     return exe
 
 
@@ -136,7 +138,7 @@ def _sweep_stale_run_dirs(tmp: pathlib.Path, keep: pathlib.Path) -> None:
             pass
 
 
-def build(src: pathlib.Path, prefix: str, extra_flags: str = "") -> pathlib.Path:
+def build(src: pathlib.Path, prefix: str, extra_flags: str = "", dll: bool = False) -> pathlib.Path:
     """Compile `src` (one .cpp) to a temp exe and return its path; raises with cl's output.  `extra_flags` lets a
     test match the DLL's own release codegen (e.g. /Oi /GL for float-sensitive ports).
 
@@ -152,22 +154,23 @@ def build(src: pathlib.Path, prefix: str, extra_flags: str = "") -> pathlib.Path
     """
     run = os.environ.get("PYTEST_XDIST_TESTRUNUID")
     if not run:
-        return _compile(src, pathlib.Path(tempfile.mkdtemp(prefix=prefix)), extra_flags)
+        return _compile(src, pathlib.Path(tempfile.mkdtemp(prefix=prefix)), extra_flags, dll)
     tmp = pathlib.Path(tempfile.gettempdir())
     root = tmp / f"smacx-cpp-{run}"
     root.mkdir(exist_ok=True)
     _sweep_stale_run_dirs(tmp, root)
-    key = _source_key(src, extra_flags)
+    key = _source_key(src, extra_flags + ("|dll64" if dll else ""))
     final, failed = root / key, root / f"{key}.err"
+    out_name = "t.dll" if dll else "t.exe"
     with file_lock(root / f"{key}.lock"):
-        if (final / "t.exe").exists():
-            return final / "t.exe"
+        if (final / out_name).exists():
+            return final / out_name
         if failed.exists():
             raise RuntimeError(failed.read_text(encoding="utf-8", errors="replace"))
         shutil.rmtree(final, ignore_errors=True)        # a leftover without t.exe (an interrupted link, AV)
         final.mkdir()
         try:
-            return _compile(src, final, extra_flags)
+            return _compile(src, final, extra_flags, dll)
         except RuntimeError as e:
             failed.write_text(str(e), encoding="utf-8")
             shutil.rmtree(final, ignore_errors=True)
@@ -175,6 +178,16 @@ def build(src: pathlib.Path, prefix: str, extra_flags: str = "") -> pathlib.Path
 
 
 DIR_LOCK = ".build.lock"
+
+
+def build_host_dll(src: pathlib.Path, prefix: str, extra_flags: str = "") -> pathlib.Path:
+    """`build`, as a DLL for the RUNNING interpreter (64-bit: vcvars64), so a test can call uimod's header-only logic
+    through ctypes -- e.g. from inside a Unicorn hook, on the real engine's canvas.  The headers must be bitness-clean
+    (fixed-width types, no pointer-size assumptions); the shipped DLL is the x86 build of the same header."""
+    import struct
+    if struct.calcsize("P") != 8:
+        raise RuntimeError("build_host_dll builds x64; this interpreter is 32-bit")
+    return build(src, prefix, extra_flags, dll=True)
 
 
 def build_in_dir(exe: pathlib.Path, inputs, cl_args: str, files: dict | None = None) -> pathlib.Path:

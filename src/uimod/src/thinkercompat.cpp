@@ -11,9 +11,9 @@
 //   kRestore   our E8 passed Thinker's guard and Thinker's call replaced its rel32; ours goes back (decision 2).
 //   kMinImm32  the Design Workshop's z-plane allocation size: an imm32 that must be AT LEAST ours (a baked sibling
 //              site fills 2 MB of it). Read, and raised only when smaller -- whatever value was there.
-//   Chain      both: our call-redirect thunk + the core it jumps to are copied into a trampoline whose one entry into
-//              the engine function now enters Thinker's function instead (read from the E8 Thinker left at the site),
-//              and the site's E8 is re-pointed at the trampoline (decision 4: base-screen set_font / eco-damage line).
+//   Chain      both: a trampoline runs our call-redirect code and enters Thinker's function (read from the E8 Thinker
+//              left at the site), and the site's E8 is re-pointed at it (decision 4: base-screen set_font / eco-damage
+//              line). Its three forms (Core / CallThenCore / ThunkTail) are in thinkerchain_core.h.
 // The kExcluded sites are written WITHOUT Thinker too: a player who starts terranx.exe directly in a Thinker folder
 // runs the Thinker overlay with the rest of each group on disk, and e.g. the Design Workshop's 54 other sites assume
 // the 2 MB depth buffer this pass sets.
@@ -21,12 +21,21 @@
 // WHICH sites are written is decided by thinkersites_core.h (pure; tests\test_thinker_sites.py drives it through
 // every state an exe can be in): a site only when it matches AND our code is at the other end of every call it
 // makes, the sites of one patches.yaml group together or not at all. This file performs the plan and reads it back.
-// On a Thinker that is not the pinned build (reduced mode) the chains and undos stay out; the engine-byte sites
-// above still follow the same structural rule, which does not depend on the build.
+// The two chains run beside ANY Thinker build (owner 2026-11-21, design A D3 option b): they hold no address inside
+// thinker.dll, Thinker's function is read from the E8 it left at the engine site, and that site fixes the contract
+// (thiscall, same arguments, callee cleanup) for whatever Thinker puts there (thinkerchain_core.h). Each trampoline
+// counts its runs; the first enlarged base-screen visit logs whether each chain ran (ThinkerChainWitness). On a
+// Thinker that is not the pinned build (reduced mode) the SUPPORT-tab undos stay out; the engine-byte sites above
+// follow the same structural rule, which does not depend on the build.
 #include "thinkercompat.h"
+#include "thinkertext.h"   // ThinkerTextWillPlace(): the font form must agree with the text placement
 #include "thinker_sites.h"
 #include "thinkersites_core.h"   // SiteMatches / DestsPresent / MinImm32 / Plan
+#include "thinkerchain_core.h"   // Decide / BuildImage / Witness: the chained sites
 #include "thinkerversion.h"   // the ONE detection: ThinkerPresent / ThinkerOnPin / ThinkerImageRange
+#include "thinkerlive.h"      // ReadLabel: Thinker's MOD_VERSION, read only inside thinker.dll
+#include "update.h"           // UpdateIniPathW: the developer switch
+#include "uimodlog.h"
 
 #include <windows.h>
 #include <cstdint>
@@ -50,6 +59,19 @@ BYTE* At(uint32_t va)
 
 void Log(const char* fmt, ...)
 {
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    _vsnprintf_s(buf, sizeof buf, _TRUNCATE, fmt, ap);
+    va_end(ap);
+    UimodLog(buf);
+}
+
+// A per-site / per-chain success line: a development diagnostic, written (and formatted) only with [UIMod] DebugLog=1.
+// Its failures, and the pass's summary line, are Log's: a player's report needs them (uimodlog.h).
+void Dbg(const char* fmt, ...)
+{
+    if (!UimodDebugLogOn()) return;
     char buf[512];
     va_list ap;
     va_start(ap, fmt);
@@ -110,64 +132,93 @@ bool CanWrite(BYTE* p, size_t n)
     return true;
 }
 
+// The witness: each trampoline's run count (the `inc` it starts with), whether it was built, what was reported.
+volatile uint32_t g_chainRuns[kNumChains] = {};
+bool g_chained[kNumChains] = {};
+thinkerchain::WitnessState g_witness[kNumChains];
+
 // Returns 1 chained, 0 nothing to do (Thinker left the site alone), -1 failed.
-int InstallChain(const Chain& c)
+int InstallChain(uint32_t i, bool fontToThinker)
 {
-    BYTE* site = At(c.site_va);
-    if (site[0] != 0xE8) {
-        Log("[uimod] thinker: %s @ 0x%08X is not a call (%02X) -> not chained\n", c.id, c.site_va, site[0]);
-        return -1;
-    }
-    const uintptr_t tgt = CallTarget(site);
-    if (tgt == c.thunk_va) {
-        Log("[uimod] thinker: %s @ 0x%08X untouched by Thinker -> our thunk stands\n", c.id, c.site_va);
+    const Chain& c = kChains[i];
+    const thinkerchain::Form form = thinkerchain::FormOf(c, fontToThinker);
+    thinkersites::View view;
+    view.read = &ReadLive;
+    view.thinkerLo = static_cast<uint32_t>(g_thLo);
+    view.thinkerHi = static_cast<uint32_t>(g_thHi);
+    uint32_t tgt = 0;
+    switch (thinkerchain::Decide(c, view, &tgt)) {
+    case thinkerchain::Decision::Chain: break;
+    case thinkerchain::Decision::Untouched:
+        Dbg("[uimod] thinker: %s @ 0x%08X untouched by Thinker -> our thunk stands\n", c.id, c.site_va);
         return 0;
-    }
-    if (!InThinker(tgt)) {
-        Log("[uimod] thinker: %s @ 0x%08X calls 0x%08X, neither our thunk nor thinker.dll -> not chained\n", c.id, c.site_va,
-            static_cast<unsigned>(tgt));
+    case thinkerchain::Decision::NotCall: {
+        const uint8_t* site = ReadLive(nullptr, c.site_va, 1);
+        Log("[uimod] thinker: %s @ 0x%08X is not a call (%02X) -> not chained\n", c.id, c.site_va, site ? site[0] : 0u);
         return -1;
     }
-    const uint8_t* thunk = ReadLive(nullptr, c.thunk_va, c.thunk_len);
-    const uint8_t* core = ReadLive(nullptr, c.core_va, c.core_len);
-    if (!thunk || !core) {                                   // an exe without our code cave: nothing to chain
+    case thinkerchain::Decision::Setup:
+        Log("[uimod] thinker: %s @ 0x%08X: the engine's argument setup before the call is not the expected bytes -> "
+            "not chained\n", c.id, c.site_va);
+        return -1;
+    case thinkerchain::Decision::Foreign: {
+        if (g_thHi == 0) {
+            Log("[uimod] thinker: %s @ 0x%08X: thinker.dll's image range is unreadable -> not chained\n", c.id, c.site_va);
+            return -1;
+        }
+        const uint8_t* site = At(c.site_va);
+        Log("[uimod] thinker: %s @ 0x%08X calls 0x%08X, neither our thunk nor thinker.dll -> not chained\n", c.id, c.site_va,
+            static_cast<unsigned>(thinkersites::Rel32Target(site, c.site_va)));
+        return -1;
+    }
+    case thinkerchain::Decision::NoCave:                    // an exe without our code cave: nothing to chain
         Log("[uimod] thinker: %s: the cave thunk/core is not mapped (an exe without our code) -> not chained\n", c.id);
         return -1;
-    }
-    if (memcmp(thunk, c.thunk_bytes, c.thunk_len) != 0 || memcmp(core, c.core_bytes, c.core_len) != 0) {
+    case thinkerchain::Decision::Drift:
         Log("[uimod] thinker: %s: the cave thunk/core bytes differ from the generated table (regenerate thinker_sites.h) -> not chained\n", c.id);
         return -1;
-    }
-    bool tailSeen = false;
-    for (uint32_t k = 0; k < c.nfixups; ++k) tailSeen |= c.fixups[k].off == c.tail_off;
-    if (!tailSeen) {
+    case thinkerchain::Decision::NoTail:
         Log("[uimod] thinker: %s: table has no tail fixup -> not chained\n", c.id);
         return -1;
     }
-    const size_t sz = c.prelude_len + c.core_len;
+    const uint32_t sz = thinkerchain::ImageLen(c, form);
     BYTE* tr = static_cast<BYTE*>(VirtualAlloc(nullptr, sz, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
     if (!tr) {
         Log("[uimod] thinker: %s: VirtualAlloc failed -> not chained\n", c.id);
         return -1;
     }
-    memcpy(tr, c.thunk_bytes, c.prelude_len);
-    memcpy(tr + c.prelude_len, c.core_bytes, c.core_len);
-    for (uint32_t k = 0; k < c.nfixups; ++k) {
-        const Fixup& f = c.fixups[k];
-        const uintptr_t target = f.off == c.tail_off ? tgt : f.target;
-        const int32_t rel = static_cast<int32_t>(target - (reinterpret_cast<uintptr_t>(tr) + f.off + 4));
-        memcpy(tr + f.off, &rel, 4);
+    const uint32_t counter = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&g_chainRuns[i]));
+    if (!thinkerchain::BuildImage(c, form, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(tr)), tgt, counter, tr, sz)) {
+        VirtualFree(tr, 0, MEM_RELEASE);
+        Log("[uimod] thinker: %s: the table does not have the shape this trampoline needs -> not chained\n", c.id);
+        return -1;
     }
     FlushInstructionCache(GetCurrentProcess(), tr, sz);
+    BYTE* site = At(c.site_va);
+    BYTE before[5];
+    memcpy(before, site, 5);
     BYTE patch[5] = { 0xE8, 0, 0, 0, 0 };
     const int32_t rel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(tr) - (reinterpret_cast<uintptr_t>(site) + 5));
     memcpy(patch + 1, &rel, 4);
     if (!WriteCode(site, patch, 5)) {
-        Log("[uimod] thinker: %s @ 0x%08X: re-pointing the site failed -> Thinker's call stands alone\n", c.id, c.site_va);
+        if (memcmp(site, before, 5) == 0) {
+            VirtualFree(tr, 0, MEM_RELEASE);
+            Log("[uimod] thinker: %s @ 0x%08X: re-pointing the site failed -> Thinker's call stands alone\n", c.id, c.site_va);
+        } else {                                              // the site may enter the trampoline: keep it, and
+            g_chained[i] = true;                                  // let the witness say whether it runs
+            Log("[uimod] thinker: %s @ 0x%08X: the re-pointed site did not read back as written -> state unknown, "
+                "trampoline kept (the witness will say whether it runs)\n", c.id, c.site_va);
+        }
         return -1;
     }
-    Log("[uimod] thinker: %s @ 0x%08X -> our thunk, then Thinker's 0x%08X instead of 0x%08X (trampoline %p, %u bytes)\n",
-        c.id, c.site_va, static_cast<unsigned>(tgt), c.native_va, tr, static_cast<unsigned>(sz));
+    g_chained[i] = true;
+    const char* how = form == thinkerchain::Form::CallThenCore ? "Thinker's function with the engine's font, then our scaled font for the engine's text"
+                    : form == thinkerchain::Form::ThunkTail ? "our x,y scaling, then Thinker's function"
+                    : "our thunk, then Thinker's function";
+    Dbg("[uimod] thinker: %s @ 0x%08X -> %s (Thinker's 0x%08X%s 0x%08X; trampoline %p, %u bytes)\n",
+        c.id, c.site_va, how, static_cast<unsigned>(tgt),
+        form == thinkerchain::Form::CallThenCore ? ", then the engine's" : " in place of the engine's",
+        c.native_va, tr, static_cast<unsigned>(sz));
     return 1;
 }
 
@@ -195,7 +246,7 @@ int UndoThinkerCall(const Undo& u)
     const int32_t rel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(At(u.engine_va)) - reinterpret_cast<uintptr_t>(p + 5));
     memcpy(call + 1, &rel, 4);
     if (!WriteCode(p, call, 5)) { Log("[uimod] thinker: undo @ 0x%08X: write failed -> Thinker's call stands\n", u.site_va); return -1; }
-    Log("[uimod] thinker: undo @ 0x%08X: Thinker's 0x%08X -> the engine's 0x%08X (%s)\n", u.site_va,
+    Dbg("[uimod] thinker: undo @ 0x%08X: Thinker's 0x%08X -> the engine's 0x%08X (%s)\n", u.site_va,
         static_cast<unsigned>(tgt), u.engine_va, u.why);
     return 1;
 }
@@ -214,16 +265,97 @@ bool ThinkerRange(uintptr_t* lo, uintptr_t* hi)
     return ThinkerImageRange(lo, hi);
 }
 
+void ThinkerChainWitness()
+{
+    bool any = false;
+    for (uint32_t i = 0; i < kNumChains; ++i) any |= g_chained[i];
+    if (!any) return;
+    const int g = *reinterpret_cast<const int*>(At(0x00668740));        // g_popup_scale_num
+    const int canvasW = *reinterpret_cast<const int*>(At(0x006A7AEC));  // BaseWin canvas width (+0x80)
+    if (!thinkerchain::Enlarged(g, canvasW)) return;
+    for (uint32_t i = 0; i < kNumChains; ++i) {
+        if (!g_chained[i]) continue;
+        const uint32_t runs = g_chainRuns[i];
+        switch (thinkerchain::Witness(runs, g_witness[i])) {
+        case thinkerchain::Report::Ran:
+            Dbg("[uimod] thinker: witness: %s ran (%u times so far) -> the engine reaches Thinker's function through our chain\n",
+                kChains[i].id, static_cast<unsigned>(runs));
+            break;
+        case thinkerchain::Report::NotYet:
+            Log("[uimod] thinker: witness: %s has not run during an enlarged base-screen visit (this base may not draw it; "
+                "a Thinker build that no longer calls this engine site would also show this) -> logged again if it runs\n",
+                kChains[i].id);
+            break;
+        case thinkerchain::Report::None: break;
+        }
+    }
+}
+
+void ThinkerChainWitnessUnavailable()
+{
+    for (uint32_t i = 0; i < kNumChains; ++i) {
+        if (!g_chained[i]) continue;
+        UimodLog("[uimod] thinker: witness unavailable: the base screen's leave hook (rowarrowfix) is not installed -> "
+                 "whether the chains run is not logged\n");
+        return;
+    }
+}
+
+// A NUL-terminated string Thinker left a pointer to at `ptrVa`, copied only when it lies wholly inside thinker.dll's
+// readable memory (thinkerlive::ReadString). False otherwise; `out` is then "".
+static bool ReadThinkerString(uint32_t ptrVa, char* out, size_t cap)
+{
+    if (cap) out[0] = '\0';
+    if (g_thHi == 0) return false;
+    const char* p = nullptr;
+    memcpy(&p, At(ptrVa), sizeof p);
+    return thinkerlive::ReadString(p, g_thLo, g_thHi, out, cap);
+}
+
+// Off the pin: does this Thinker place its own base-screen lines (the base-text PR)? Then its farm function gets our
+// scaled font; otherwise the engine's, with ours re-issued after it (thinkerchain_core.h). [UIMod]
+// DevAssumeThinkerBaseText=1 is a developer setting for test copies: not in Preferences, not for players. With
+// ThinkerMismatchTest on 5.5 it gives Thinker's function our font while thinkertext.cpp stands down: 5.5's own lines
+// then overlap (5.5 does not place them itself). Expected; the setting is for builds that carry the PR.
+static bool ThinkerPlacesBaseText()
+{
+    wchar_t ini[MAX_PATH + 32];
+    if (UpdateIniPathW(ini, MAX_PATH + 32) && GetPrivateProfileIntW(L"UIMod", L"DevAssumeThinkerBaseText", 0, ini) == 1) {
+        UimodLog("[uimod] thinker: developer setting DevAssumeThinkerBaseText=1 -> this Thinker is treated as placing its "
+                 "own base-screen lines\n");
+        return true;
+    }
+    char version[65], date[48];
+    ReadThinkerString(0x00691870, version, sizeof version);  // EngineVersion: Thinker's MOD_VERSION
+    ReadThinkerString(0x00691874, date, sizeof date);        // EngineDate: Thinker's MOD_DATE
+    const int ymd = thinkerchain::ParseBuildDate(date, sizeof date);
+    const bool yes = thinkerchain::PlacesBaseText(version, ymd);
+    const thinkercheck::Label label = thinkercheck::ParseLabel(version, sizeof version);
+    char which[96];
+    if (label.kind == thinkercheck::LabelKind::Develop)
+        _snprintf_s(which, sizeof which, _TRUNCATE, ymd ? "a develop build of %d" : "a develop build, date unreadable", ymd);
+    else if (label.kind == thinkercheck::LabelKind::Version)
+        _snprintf_s(which, sizeof which, _TRUNCATE, "'%s'", version);
+    else
+        _snprintf_s(which, sizeof which, _TRUNCATE, "an unrecognised version string");
+    Log("[uimod] thinker: base-screen font decision: %s (Thinker: %s)\n",
+        yes ? "this build places its own base-screen lines -> Thinker's farm function is to get our scaled font"
+            : "this build is not known to place its own base-screen lines -> Thinker's farm function is to keep the "
+              "engine's font, ours set after it for the engine's text",
+        which);
+    return yes;
+}
+
 void InstallThinkerCompat()
 {
     const bool present = ThinkerPresent();
-    // Chains enter Thinker's functions and undos replace its calls: both are measured on the pinned build only.
-    // On any other build they are not installed (reduced mode: nothing of ours calls into or chains into thinker.dll).
+    // Undos replace Thinker's calls: measured on the pinned build only, not installed on any other (reduced mode).
+    // Chains hold no address inside thinker.dll and run beside any build (thinkerchain_core.h).
     const bool onPin = ThinkerOnPin();
     if (!ThinkerImageRange(&g_thLo, &g_thHi)) g_thLo = g_thHi = 0;
     if (present) {
         Log("[uimod] thinker: PRACX + Thinker compatibility pass (%u sites, %u chains)%s\n", kNumSites, kNumChains,
-            onPin ? "" : " -- not the supported build: chains and undos are NOT installed");
+            onPin ? "" : " -- not the supported build: the SUPPORT-tab undos are NOT installed (the chains are still tried)");
     }
 
     thinkersites::View view;
@@ -252,11 +384,11 @@ void InstallThinkerCompat()
         BYTE* p = At(s.va);
         switch (plan[i]) {
         case thinkersites::Action::AlreadyOurs:
-            Log("[uimod] thinker: %s @ 0x%08X already carries our bytes\n", s.id, s.va);
+            Dbg("[uimod] thinker: %s @ 0x%08X already carries our bytes\n", s.id, s.va);
             ++already;
             break;
         case thinkersites::Action::MinEnough:
-            Log("[uimod] thinker: %s @ 0x%08X already holds 0x%08X, at least the 0x%08X we need -> left as it is\n", s.id, s.va,
+            Dbg("[uimod] thinker: %s @ 0x%08X already holds 0x%08X, at least the 0x%08X we need -> left as it is\n", s.id, s.va,
                 thinkersites::Imm32(p), thinkersites::Imm32(s.ours));
             ++already;
             break;
@@ -272,7 +404,7 @@ void InstallThinkerCompat()
                 cannotStart |= s.mode == kMinImm32;
                 break;
             }
-            Log("[uimod] thinker: %s @ 0x%08X applied (%u bytes%s)\n", s.id, s.va, s.len,
+            Dbg("[uimod] thinker: %s @ 0x%08X applied (%u bytes%s)\n", s.id, s.va, s.len,
                 hadThinker ? ", over Thinker's write" : s.mode == kExcluded ? ", clean on disk, no Thinker write there" : "");
             ++applied;
             break;
@@ -289,9 +421,16 @@ void InstallThinkerCompat()
         }
     }
     int chained = 0, chainFailed = 0;
-    if (onPin) {
+    if (present) {                                           // any Thinker build: no address inside thinker.dll
+        // the pin: thinkertext.cpp re-anchors Thinker's lines -- asked, not assumed (its byte checks can fail)
+        const bool placed = onPin && ThinkerTextWillPlace();
+        const char* const pinned = !onPin ? nullptr
+            : placed ? "and thinkertext re-anchors Thinker's lines -> Thinker's farm function is to get our scaled font"
+                     : "but thinkertext's checks fail (it will not re-anchor Thinker's lines) -> the off-pin rule decides";
+        if (pinned) (placed ? Dbg : Log)("[uimod] thinker: base-screen font decision: the supported build, %s\n", pinned);
+        const bool fontToThinker = placed || ThinkerPlacesBaseText();
         for (uint32_t i = 0; i < kNumChains; ++i) {
-            const int r = InstallChain(kChains[i]);
+            const int r = InstallChain(i, fontToThinker);
             if (r > 0) ++chained;
             else if (r < 0) ++chainFailed;
         }

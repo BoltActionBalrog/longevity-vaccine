@@ -24,10 +24,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fetch                        # noqa: E402
 import install as inst              # noqa: E402
 import installer_exit as ix         # noqa: E402
+import thinker_data as td           # noqa: E402
 import thinker_flow as tf           # noqa: E402
 import thinker_state as st          # noqa: E402
 import thinker_update as tu         # noqa: E402
-from test_thinker_flow import World, _dll  # noqa: E402
+from test_thinker_flow import TS, World, _dll  # noqa: E402
 from test_thinker_install_review import _args, _fake_thinker_step, _first_install_plan, _raise  # noqa: E402
 from test_thinker_install_verify import _doc, _serve  # noqa: E402
 from test_thinker_update import KNOWN, NEW, OLD, V54, _folder  # noqa: E402
@@ -196,10 +197,10 @@ def _update_prep(tmp_path):
     game = _folder(tmp_path / "game", OLD)
     staged_dir = _folder(tmp_path / "staged", NEW)
     staged = {rel: staged_dir.joinpath(*rel.split("/")) for rel in NEW}
-    p = tu.plan(game, "5.5.0", staged, known=KNOWN, old_stock=None, ts="5.5", from_label=V54)
+    p = tu.plan(game, td.PIN_VERSION, staged, known=KNOWN, old_stock=None, ts=TS, from_label=V54)
     (game / "thinker.dll").write_bytes(b"old dll")
     dll = types.SimpleNamespace(label=V54)
-    return game, tf.Prepared(game, tf.compiled_pin(), tf.compiled_meta(), dll, p, "5.5", st.UP)
+    return game, tf.Prepared(game, tf.compiled_pin(), tf.compiled_meta(), dll, p, TS, st.UP)
 
 
 def _tree(g):

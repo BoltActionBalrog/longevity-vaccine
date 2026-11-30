@@ -117,11 +117,15 @@
     <ClCompile Include="src\lanjoin.cpp" />
     <ClCompile Include="src\mptimefix.cpp" />
     <ClCompile Include="src\blinkfix.cpp" />
+    <ClCompile Include="src\coastclip.cpp" />
     <ClCompile Include="src\rowarrowfix.cpp" />
     <ClCompile Include="src\cursorscale.cpp" />
     <ClCompile Include="src\hudmovesfix.cpp" />
     <ClCompile Include="src\hudsync.cpp" />
     <ClCompile Include="src\viewdragfix.cpp" />
+    <ClCompile Include="src\comdlg.cpp" />
+    <ClCompile Include="src\mapvis.cpp" />
+    <ClCompile Include="src\netsync.cpp" />
     <ClCompile Include="src\musicfix.cpp" />
     <ClCompile Include="src\pracxfocus.cpp" />
     <ClCompile Include="src\riotfix.cpp" />
@@ -135,17 +139,24 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\codecs.h" />
+    <ClInclude Include="src\uimodlog.h" />
     <ClInclude Include="src\mapscroll.h" />
     <ClInclude Include="src\movieaudio.h" />
     <ClInclude Include="src\moviepace.h" />
     <ClInclude Include="src\update_core.h" />
     <ClInclude Include="src\leaderfree_core.h" />
+    <ClInclude Include="src\coastclip.h" />
+    <ClInclude Include="src\coastclip_core.h" />
     <ClInclude Include="src\pslabel_core.h" />
     <ClInclude Include="src\pracxfocus_core.h" />
+    <ClInclude Include="src\netsync.h" />
+    <ClInclude Include="src\netsync_core.h" />
     <ClInclude Include="src\thinkerversion.h" />
     <ClInclude Include="src\thinkercheck_core.h" />
     <ClInclude Include="src\thinkerdialog.h" />
     <ClInclude Include="src\thinkersites_core.h" />
+    <ClInclude Include="src\thinker_pin.h" />
+    <ClInclude Include="src\thinkerchain_core.h" />
     <ClInclude Include="src\thinkerlive.h" />
     <ClInclude Include="src\version.h" />
     <ClInclude Include="src\vidsafety.h" />

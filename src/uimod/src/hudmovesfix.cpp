@@ -17,6 +17,7 @@
 #include "modernctl.h"
 #include "thinkercompat.h"
 #include "thinkerversion.h"   // ThinkerOnPin()
+#include "uimodlog.h"
 
 #include <windows.h>
 #include <cstdint>
@@ -234,19 +235,13 @@ void InstallHudMovesFix()
         return;
     }
     if (thinkerAction) {
-        char buf[200];
-        _snprintf_s(buf, sizeof buf, _TRUNCATE,
-                    "[uimod] hudmovesfix: Thinker replaces action() and action_go_to (entry 0x4CF740 -> 0x%08X) -> the give-up "
+        UimodDbgf("[uimod] hudmovesfix: Thinker replaces action() and action_go_to (entry 0x4CF740 -> 0x%08X) -> the give-up "
                     "repaint is chained at action()'s entry; the in-function site is left to Thinker\n",
                     static_cast<unsigned>(reinterpret_cast<uintptr_t>(g_actionNext)));
-        UimodLog(buf);
     }
     if (live != 0x952828 + kOrderOff) {
-        char buf[160];
-        _snprintf_s(buf, sizeof buf, _TRUNCATE,
-                    "[uimod] hudmovesfix: unit array relocated to 0x%08X (Thinker) -> the stores follow it\n",
-                    static_cast<unsigned>(live - kOrderOff));
-        UimodLog(buf);
+        UimodDbgf("[uimod] hudmovesfix: unit array relocated to 0x%08X (Thinker) -> the stores follow it\n",
+                  static_cast<unsigned>(live - kOrderOff));
     }
     if (!thinkerAction && entry[0] == 0xE9)                    // someone else owns action() and we did not wrap it
         UimodLog("[uimod] hudmovesfix: action()'s entry is not the engine's and is not wrapped (another Thinker Mod build) -> "

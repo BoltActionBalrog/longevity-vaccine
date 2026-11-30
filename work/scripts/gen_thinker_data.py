@@ -3,7 +3,7 @@
     py gen_thinker_data.py [--check]
 
 Reads (never writes) the workspace references:
-  refs/thinker                   git clone of github.com/induktio/thinker (tags v0.6 .. v5.5)
+  refs/thinker                   git clone of github.com/induktio/thinker (tags v0.6 .. v5.6)
   refs/thinker-release/v<pin>/   the pinned release's 28 files, as its GitHub zip holds them
 Writes work/scripts/thinker_data.py (or, with --check, exits 1 if it would change).
 
@@ -31,13 +31,14 @@ REFS = ROOT / "refs"          # gitignored; in a worktree pass --refs pointing a
 OUT = _HERE / "thinker_data.py"
 
 # The pinned release. The zip's size and sha256 are GitHub's published asset digest, verified on
-# 2026-11-14 by downloading Thinker_v5.5.zip (with the user's permission): its 28 files equal
-# refs/thinker-release/v5.5 byte for byte, at the zip's root.
-PIN_VERSION = "5.5.0"
-PIN_TAG = "v5.5"
-PIN_ASSET = "Thinker_v5.5.zip"
-PIN_ZIP_SIZE = 755617
-PIN_ZIP_SHA256 = "d8d30b28295fbe1d8870192165eb34af6e18ca9cb937838620649db057165fa9"
+# 2026-11-24 by downloading Thinker_v5.6.zip (with the owner's permission; kept as
+# refs/thinker-release/thinker-5.6.0.zip): its 28 files equal refs/thinker-release/v5.6 byte for byte, at the
+# zip's root (re-checked 2026-11-24).
+PIN_VERSION = "5.6.0"
+PIN_TAG = "v5.6"
+PIN_ASSET = "Thinker_v5.6.zip"
+PIN_ZIP_SIZE = 864683
+PIN_ZIP_SHA256 = "a53cd663e7547ee91c76588348baeb951dd7a7534b58e60b1d711af057e660a3"
 
 
 def _git(*args) -> bytes:

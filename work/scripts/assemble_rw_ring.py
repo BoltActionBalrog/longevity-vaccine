@@ -54,7 +54,7 @@ SNAP_BIG, SNAP_SMALL = 0x400000, 0x10000    # t_rw_init_leave's plane; the bmxt'
 HELPERS = {     # name -> (offset, end of its slot)
     "t_rw_ring": (0x3F000, 0x3F080),
     "t_dl_snapchk": (0x3F080, 0x3F140),
-    "t_rw_br1": (0x3F140, 0x3F1C0),
+    "t_rw_br1": (0x3F140, 0x3F170),     # end shrunk 2026-11-28: thunk_interlude_clamp v2 owns 0x3F170..0x3F1C6
 }
 DATA = {"g_dl_snapcap": (0x3F1F0, 4)}
 VA = {n: PCAVE2 + o for n, (o, _e) in {**HELPERS, **DATA}.items()}

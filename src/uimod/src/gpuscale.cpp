@@ -36,6 +36,7 @@
 #include "gpuscale.h"
 #include "lineoverlay.h"
 #include "vidsafety.h"
+#include "uimodlog.h"
 
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -334,7 +335,7 @@ bool EnsureDevice(HWND hwnd, int cw, int ch)
         if (!th) return Fail("starting the device thread", HRESULT_FROM_WIN32(GetLastError()));
         CloseHandle(th);
         g_life.Started();
-        UimodLog("[uimod] gpuscale: making the D3D11 device on a worker thread (CPU scaler until it is ready)\n");
+        UimodDbg("[uimod] gpuscale: making the D3D11 device on a worker thread (CPU scaler until it is ready)\n");
         return false;
     }
     if (g_life.st != vidsafety::GpuLife::kCreating) return false;

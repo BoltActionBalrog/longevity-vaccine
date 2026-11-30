@@ -6,6 +6,9 @@
 // game reaches desktop_init (Init runs at loader time, so any time in Init is fine).
 void InstallPrefsTab();
 
+// AiVisOnGameStart (aivis.cpp) runs at every desktop_init: the build hook and both non-start wrappers are installed.
+bool PrefsGameStartHookArmed();
+
 // Per retrieved message (wheel.cpp's message hook): drops the slider value bubble once the slider is released.
 void PrefsBubblePoll();
 

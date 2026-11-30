@@ -8,11 +8,18 @@ from __future__ import annotations
 
 import re
 import struct
+import sys
 from pathlib import Path
 
 import pytest
 
+import thinker_pin_src as PS  # the Thinker half's sources with the generated thinker_pin.h names
+
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "work" / "scripts"))
+
+import thinker_overlap as T  # noqa: E402
+
 CPP = ROOT / "src" / "uimod" / "src" / "aivis.cpp"
 THINKER_PATCH = ROOT / "refs" / "thinker" / "src" / "patch.cpp"
 ENTRY = 0x4CC360
@@ -55,17 +62,36 @@ def test_thinker_still_jumps_the_entry(need_local):
 
 def test_thinker_airdrop_entry_pin(need_local):
     pefile = pytest.importorskip("pefile")
-    import os
-    dll = Path(os.environ.get("SMACX_THINKER_DLL", r"D:\SmacxThinker\game\thinker.dll"))
-    need_local(dll, "thinker.dll 5.5 (the Thinker workspace, or SMACX_THINKER_DLL)")
-    src = (ROOT / "src" / "uimod" / "src" / "thinkeraivis.cpp").read_text(encoding="utf-8")
+    capstone = pytest.importorskip("capstone")
+    dll = need_local(T.pinned_thinker_dll(), "the pinned Thinker release (refs/thinker-release, or SMACX_THINKER_DLL)")
+    src = PS.source("thinkeraivis.cpp")     # the .cpp plus the generated thinker_pin.h names it reads
     off = int(re.search(r"kThinkerAirdrop\s*=\s*(0x[0-9A-Fa-f]+)", src).group(1), 16)
+    pro = bytes(int(b, 16) for b in re.findall(r"0x([0-9A-Fa-f]{2})",
+                                                re.search(r"kThinkerAirdropPrologue\[\d+\]\s*=\s*\{([^}]*)\}", src).group(1)))
+    n = int(re.search(r"kThinkerAirdropDetourLen\s*=\s*(\d+)", src).group(1))
+    assert "DetourEntryN(g_base + kThinkerAirdrop, kThinkerAirdropDetourLen, AiVisAirdropWrapper())" in src
     p = pefile.PE(str(dll)); img = bytes(p.get_memory_mapped_image()); base = p.OPTIONAL_HEADER.ImageBase
-    assert img[off] == 0x55 and img[off + 1] == 0xBA and img[off + 6:off + 10] == b"\x57\x56\x53\x83"
-    imm = struct.unpack_from("<I", img, off + 2)[0]
-    assert base <= imm < base + p.OPTIONAL_HEADER.SizeOfImage, "the mov edx immediate is a thinker.dll address (relocated at load)"
-    # it is the function Thinker write_jumps at the engine's entry: patch_setup stores (site, func) as immediates
-    pairs = re.search(re.escape(b"\xc7\x04\x24" + struct.pack("<I", 0x4CC360)), img)
+    assert img[off:off + len(pro)] == pro, "Thinker's action_airdrop prologue as thinkeraivis.cpp checks it"
+    assert pro == bytes.fromhex("5557565383ec5ca1") and n == 7, "push ebp/edi/esi/ebx ; sub esp,0x5C | mov eax,[abs]"
+    # the copied bytes are whole instructions with no relative or absolute operand (they run from the trampoline)
+    md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_32)
+    ends, a = [], off
+    for i in md.disasm(img[off:off + 16], off):
+        a = i.address + i.size
+        ends.append(a - off)
+        assert i.mnemonic in ("push", "sub"), f"+{i.address:X} {i.mnemonic} {i.op_str} is not position-independent"
+        if a - off >= n:
+            break
+    assert n in ends, f"the detour length {n} cuts an instruction (boundaries {ends})"
+    relocs = {e.rva for b in p.DIRECTORY_ENTRY_BASERELOC for e in b.entries if e.type == 3}
+    assert not any(off <= r < off + n for r in relocs), "a relocated dword inside the copied prologue"
+    # it is the function Thinker write_jumps at the engine's entry: 5.6's patch_setup inlines the write_jump as
+    # `mov byte [0x4CC360], 0xE9 ; mov dword [0x4CC361], rel32` with rel32 relative to the preferred base
+    pat = b"\xc6\x05" + struct.pack("<I", 0x4CC360) + b"\xe9\xc7\x05" + struct.pack("<I", 0x4CC361)
+    k = img.find(pat)
+    assert k >= 0 and img.find(pat, k + 1) < 0, "patch_setup's one write_jump of the engine's action_airdrop"
+    rel = struct.unpack_from("<i", img, k + len(pat))[0]
+    assert (0x4CC365 + rel - base) & 0xFFFFFFFF == off, "the engine's action_airdrop jumps to kThinkerAirdrop"
     assert img.find(b"DROPRANGE\x00") >= 0
     text = next(s for s in p.sections if s.Name.startswith(b".text"))
     lo, hi = text.VirtualAddress, text.VirtualAddress + text.Misc_VirtualSize

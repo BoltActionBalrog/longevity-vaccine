@@ -9,8 +9,15 @@ popup_field_right_src_ornate; dither doctrine = parity-forced re-blit
 (feedback-dither-no-resample-on-upscale) + the v17 dest-space pair LUT.
 
 TALLY SCREEN (CouncilWin 0x6FEC80, all E8 call-target redirects):
-  thunk_cw_enter      @0x4284CA (the ONE CouncilWin_exec caller, thiscall RET 8):
-                      run the imm table, g_council_active=1 around the modal.
+  thunk_cw_enter      the ENTRY of CouncilWin_exec 0x427230 (thiscall RET 8; detour_inplace, 2026-11-21):
+                      run the imm table, g_council_active=1 around the modal, the function itself through
+                      t_cw_exec_tramp (the 10 displaced prologue bytes, then 0x42723A).  Until 2026-11-21 it sat on
+                      the ONE engine caller @0x4284CA, inside council() 0x428350 -- which Thinker's development
+                      tree replaces (write_jump) with a C++ council() that calls 0x427230 itself: the bracket never
+                      ran and the seeds scaled against 41 native immediates.  In game (user 2026-11-21) the Council
+                      was mostly undrawn and LEAVING it was the engine's fatal "Unable to allocate draw-buffer"; in
+                      emulation the buffer creation after GraphicWin_init already fails (an oversized request).
+                      At the entry every caller is bracketed.  Emulated; the in-game cure is not yet seen.
   thunk_cw_immfix     CALL helper: one-time VirtualProtect(0x426000, 0x2000) via
                       the kernel32 IAT (same bootstrap as thunk_ed_immfix, shared
                       strings), then the 41 painter/exec immediates = dp(A)-dp(B)
@@ -149,8 +156,18 @@ OFF_FIELDPADS = 0x4550   # slot to 0x4640
 OFF_REBLIT_BODY = 0x27640   # the shared re-blit body (assemble_artreblit.asm_art_reblit_body, v2 2026-10-04)
 OFF_TEXTFOLLOW = 0x2090  # slot to 0x2100
 OFF_GV_ARTX = 0xFF80     # t_gv_artx (2026-10-14): cave_map free 0xFF72..0x10000 (thunk_pp_measure .. thunk_fe_pair_remap)
-SLOT_END = {OFF_ARTALIGN: 0x3800, OFF_FIELDPADS: 0x4640, OFF_TEXTFOLLOW: 0x2100, OFF_GV_ARTX: 0x10000}
+OFF_CW_EXEC_TRAMP = 0x47000   # t_cw_exec_tramp (2026-11-21): the page 0x47000..0x47FFF, taken from the Replay group's
+                              # reservation (assemble_replay.REGION now ends at 0x47000; nothing of Replay's was there).
+                              # NOT a gap between two thunks -- those sit inside other bakes' slots (0x3D5A0 was
+                              # assemble_council_mirror's t_cw_clipdraw slot: its parity test refused it)
+SLOT_END = {OFF_ARTALIGN: 0x3800, OFF_FIELDPADS: 0x4640, OFF_TEXTFOLLOW: 0x2100, OFF_GV_ARTX: 0x10000,
+            OFF_CW_EXEC_TRAMP: 0x47010}
 T_GV_ARTX = PCAVE2 + OFF_GV_ARTX
+T_CW_EXEC_TRAMP = PCAVE2 + OFF_CW_EXEC_TRAMP
+# CouncilWin_exec's entry: the bytes the detour displaces (whole instructions, no relative operand) and where the
+# function resumes.  push ebp / mov ebp,esp / push -1 / push 0x6530FF (the SEH handler), then `mov eax, fs:[0]`.
+CW_EXEC_HEAD = bytes.fromhex("55 8B EC 6A FF 68 FF 30 65 00")
+CW_EXEC_RESUME = CW_EXEC + len(CW_EXEC_HEAD)   # 0x42723A
 # 2026-10-25 wave-5 W5B: thunk_cw_seeds tails t_cw_mirror (assemble_council_mirror.py, pcave2 0x3D200; the right half
 # of both column sets mirrored about the slide rails, law scaling_laws.council_column_rects), which tails Font_init
 T_CW_MIRROR = PCAVE2 + 0x3D200   # v2 (audit-w5B): relocated from 0x3D040
@@ -274,10 +291,17 @@ def asm_cw_enter() -> str:
     mov     dword ptr [{G_COUNCIL_ACTIVE:#x}], 1
     push    dword ptr [esp+8]
     push    dword ptr [esp+8]
-    call    {CW_EXEC:#x}
+    call    {T_CW_EXEC_TRAMP:#x}
     mov     dword ptr [{G_COUNCIL_ACTIVE:#x}], 0
     ret     8
 """
+
+
+def cw_exec_tramp_bytes() -> bytes:
+    """t_cw_exec_tramp: CouncilWin_exec without its detoured entry -- the displaced head verbatim, then
+    `push 0x42723A; ret` (absolute, so the slot is position-independent).  CALLed by thunk_cw_enter with the two
+    argument copies on the stack; the function's own `ret 8` returns into the bracket."""
+    return CW_EXEC_HEAD + b"\x68" + struct.pack("<I", CW_EXEC_RESUME) + b"\xC3"
 
 
 def asm_cw_immfix() -> str:
@@ -1243,8 +1267,9 @@ INPLACE = [
     ("thunk_pf_textfollow", OFF_TEXTFOLLOW, asm_textfollow_v2),
     ("thunk_popup_artalign", OFF_ARTALIGN, artalign_v6_bytes),   # returns BYTES (v5 template + dword swap)
     ("t_gv_artx", OFF_GV_ARTX, asm_gv_artx),
+    ("t_cw_exec_tramp", OFF_CW_EXEC_TRAMP, cw_exec_tramp_bytes),   # returns BYTES (the displaced head is literal)
 ]
-NEW_INPLACE = {"t_gv_artx"}   # in-place slots this module ADDS (a symbol line is emitted for them)
+NEW_INPLACE = {"t_gv_artx", "t_cw_exec_tramp"}   # in-place slots this module ADDS (a symbol line is emitted for them)
 DATA = [   # (name, offset, bytes)
     ("g_cw_seedtab", OFF_G_CW_SEEDTAB, seedtab_bytes),
     ("g_flag_lut", OFF_G_FLAG_LUT, lut_bytes),
@@ -1328,7 +1353,8 @@ EXTRA_SYMS = {G_COUNCIL_ACTIVE: "g_council_active", G_CW_VPDONE: "g_cw_vpdone", 
               G_FLAG_RET: "g_flag_ret", G_CW_SEEDTAB: "g_cw_seedtab", G_FLAG_LUT: "g_flag_lut",
               G_CW_IMMTAB: "g_cw_immtab", G_CW_CHIPSCR: "g_cw_chipscr", G_TITLE_BOTTOM: "g_title_bottom",
               G_FP_ORNART: "g_fp_ornart", 0x66879C: "g_stripe_period", T_GV_ARTX: "t_gv_artx",
-              T_CW_MIRROR: "t_cw_mirror"}   # the flag thunk's period-cell read
+              T_CW_MIRROR: "t_cw_mirror",   # the flag thunk's period-cell read
+              T_CW_EXEC_TRAMP: "t_cw_exec_tramp"}
 
 
 def templatize(b: bytes, va: int, extra: dict[int, str]) -> str:
@@ -1373,9 +1399,13 @@ def rel32(site: int, target: int) -> str:
     return " ".join(f"{x:02X}" for x in b"\xE8" + struct.pack("<i", target - (site + 5)))
 
 
+# The bracket's site: CouncilWin_exec's ENTRY (detour_inplace: `push thunk; ret` + NOPs over the displaced head).
+# Not an E8 redirect, so it is not a SITES row; emitted first, where the caller bracket used to be.
+ENTRY_SITE = ("CouncilWin_exec.entry_bracket", "CouncilWin_exec", CW_EXEC, CW_EXEC_HEAD, "thunk_cw_enter",
+              "push ebp; mov ebp,esp; push -1; push 0x6530FF (the SEH head; every caller enters here) -> "
+              "immfix + g_council_active bracket, the function through t_cw_exec_tramp")
+
 SITES = [   # (id, function, site, original target, thunk, note)
-    ("CouncilWin_exec.caller_bracket", "council_open_session(0x4284xx)", 0x4284CA, CW_EXEC, "thunk_cw_enter",
-     "call CouncilWin_exec (thiscall RET 8; the ONE caller) -> immfix + g_council_active bracket"),
     ("CouncilWin_exec.seed_table", "CouncilWin_exec", 0x427784, FONT_INIT, "t_cw_rowsym",
      "call Font_init (the first of 6; esi=CWIN, seed table already written natively) -> rewrite the 63 seeds x g/16"),
     ("CouncilWin_draw_column.name_text_y", "CouncilWin_draw_column", 0x425F83, STC, "thunk_cw_texty",
@@ -1494,6 +1524,10 @@ def verify_live() -> list[str]:
     pristine Ghidra project — re-check the bytes the patcher really sees; PRACX
     stomps its sites at RUNTIME, which the proto's [live] dump covered)."""
     problems = []
+    sid, _fn, site, head, _th, _note = ENTRY_SITE
+    have = base_exe_bytes(site, len(head))
+    if have != head:
+        problems.append(f"{sid} @{site:#x}: live {have.hex()} != {head.hex()}")
     for sid, _fn, site, tgt, _th, _note in SITES:
         have = base_exe_bytes(site, 5)
         want = bytes.fromhex(rel32(site, tgt).replace(" ", ""))
@@ -1549,6 +1583,12 @@ def main(argv: list[str]) -> int:
             sym_lines.append(f"  {name + ':':<31}{{ cave: pcave2, offset: {off:#x} }}   # council_scale ({len(b)}B)")
         content_lines.append(f"      - id: {name}\n        offset: {off:#x}\n        bytes: \"{templatize(b, PCAVE2 + off, extra)}\"")
     site_lines = []
+    sid, fn, site, head, th, note = ENTRY_SITE
+    site_lines.append(
+        f"  - id: {sid}\n    status: confirmed\n    group: council_scale\n    function: {fn}\n"
+        f"    virtual_addr: {site:#010x}\n    length: {len(head)}\n"
+        f"    original_bytes: \"{' '.join(f'{x:02X}' for x in head)}\"   # {note}\n"
+        f"    new_bytes:      \"68 {{abs32:{th}}} C3{' 90' * (len(head) - 6)}\"\n    pattern: detour_inplace\n")
     for sid, fn, site, tgt, th, note in SITES:
         nb_note = f"   # {NEW_BYTES_NOTE[sid]}" if sid in NEW_BYTES_NOTE else ""
         site_lines.append(

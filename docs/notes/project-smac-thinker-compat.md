@@ -1,8 +1,10 @@
 ---
 name: project-smac-thinker-compat
-description: Thinker compatibility pass — Thinker never modifies terranx.exe on disk (runtime in-memory patcher), so the "thinker" target has the VANILLA hash and collisions are FATAL (exit_fail), not skipped; release 5.5 staged at refs\thinker-release\v5.5, source clone at tag v5.5
+description: Thinker compatibility pass — Thinker never modifies terranx.exe on disk (runtime in-memory patcher), so the "thinker" target has the VANILLA hash and collisions are FATAL (exit_fail), not skipped; release 5.5 staged at refs\thinker-release\v5.5, source clone at tag v5.5; since 1.0.3 the pin is 5.6
 type: project
 ---
+
+**Since 1.0.3 (2026-11-29) the pin is Thinker 5.6** (thinker.dll stamp 0x6B05ED2E, image size 0x1DB000): `src/uimod/src/thinker_pin.h`, generated from `work/thinker-repin/thinker_sites_v5.6.json`; the re-pin procedure is `work/thinker-repin/README.md`. The 5.5 details below are the history of the first pass.
 
 **State 2026-09-26:** Thinker 5.5 release (2026-08-16) downloaded by the maintainer and extracted to
 `refs\thinker-release\v5.5\` (gitignored): `thinker.dll` MD5 5af21362, `thinker.exe` MD5 eafd7be7,

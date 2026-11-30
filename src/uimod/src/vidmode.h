@@ -25,4 +25,10 @@ void VidModeClipSave();               // with OK
 // True while PRACX stretches the backbuffer into the client area (Borderless / Windowed):
 // anything of ours that draws to or hit-tests the window must map through the client rect.
 bool VidModeStretched();
+
+// One of the game's Windows file dialogs (comdlg.cpp): Begin before it opens -- true = the safety layer now holds
+// nothing until the matching End (game thread, after the boot; false = nothing done, End(false) is a no-op). End runs
+// when the dialog returns, whatever it returned.
+bool VidModeDialogBegin();
+void VidModeDialogEnd(bool began);
 void VidModeClientToBackbuffer(HWND hwnd, POINT* p);

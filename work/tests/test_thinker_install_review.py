@@ -26,10 +26,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import apply_patches as ap          # noqa: E402
 import install as inst              # noqa: E402
 import installer_exit as ix         # noqa: E402
+import thinker_data as td          # noqa: E402
 import thinker_flow as tf           # noqa: E402
 import thinker_state as st          # noqa: E402
 import thinker_update as tu         # noqa: E402
-from test_thinker_flow import World, _dll  # noqa: E402
+from test_thinker_flow import TS, World, _dll  # noqa: E402
 from test_thinker_install_choices import Menu  # noqa: E402
 from test_thinker_update import KNOWN, NEW, _folder  # noqa: E402
 
@@ -52,7 +53,7 @@ def _args(**kw):
 def _fake_thinker_step(monkeypatch, g: Path, *, new: bool = True, dll=None, direction=st.OTHER) -> list:
     """Thinker's download and swap, faked (the swap writes thinker.dll / thinker.exe); everything else is real."""
     calls = []
-    prep = types.SimpleNamespace(new=new, ts="5.5", committed=False, dll=dll, direction=direction)
+    prep = types.SimpleNamespace(new=new, ts=TS, committed=False, dll=dll, direction=direction)
     monkeypatch.setattr(tf, "prepare", lambda *a, **k: calls.append(("prepare",)) or prep)
 
     def commit(p, route, exe=None):
@@ -111,7 +112,7 @@ def test_thinker_installed_into_a_released_set_up_patches_only_the_exe_thinker_s
     assert _md5(g / "terranx_PRACX.exe") == table["pracx_thinker"].base_md5, "terranx_PRACX.exe was patched"
     assert _md5(g / "terranx.exe") == table["pracx_thinker"].patched_md5
     assert "no longer in this folder" not in out
-    assert ("undo",) not in calls and inst._VERDICT[1].endswith("Thinker Mod 5.5 was installed.")
+    assert ("undo",) not in calls and inst._VERDICT[1].endswith(f"Thinker Mod {TS} was installed.")
 
 
 # ---------------------------------------------------------------- #3: a failure after a first Thinker install
@@ -141,7 +142,7 @@ def test_a_first_thinker_install_stays_when_the_patch_pass_fails(b_folder, monke
     assert (g / "thinker.dll").is_file() and (g / "terranx.exe").is_file()
     assert inst._read_setup(g), "the set-up stays with Thinker"
     out = capsys.readouterr().out
-    assert ("Thinker Mod 5.5 was installed and stays in the game folder. Run the installer again to finish "
+    assert (f"Thinker Mod {TS} was installed and stays in the game folder. Run the installer again to finish "
             "installing Longevity Vaccine.") in out
     assert "put back as it was" not in out
     if isinstance(exc, ix.InstallerError):
@@ -180,8 +181,8 @@ def _first_install_plan(tmp_path, game_files: dict):
     game = _folder(tmp_path / "game", game_files)
     staged_dir = _folder(tmp_path / "staged", {**NEW, "Changelog.md": b"what's new"})
     staged = {rel: staged_dir.joinpath(*rel.split("/")) for rel in (*NEW, "Changelog.md")}
-    p = tu.plan(game, "5.5.0", staged, known=KNOWN, old_stock=None, ts="5.5", from_label=st.Label())
-    return game, tf.Prepared(game, tf.compiled_pin(), tf.compiled_meta(), None, p, "5.5", st.OTHER, new=True)
+    p = tu.plan(game, td.PIN_VERSION, staged, known=KNOWN, old_stock=None, ts=TS, from_label=st.Label())
+    return game, tf.Prepared(game, tf.compiled_pin(), tf.compiled_meta(), None, p, TS, st.OTHER, new=True)
 
 
 def test_a_first_install_over_old_settings_files_says_what_it_replaced(tmp_path):
@@ -191,17 +192,17 @@ def test_a_first_install_over_old_settings_files_says_what_it_replaced(tmp_path)
     r = prep.report
     lines = tf.summary_lines(prep)
     assert r.replaced >= 1
-    assert lines[0] == f"  Thinker Mod 5.5: installed ({r.added} files added, {r.replaced} replaced)"
+    assert lines[0] == f"  Thinker Mod {TS}: installed ({r.added} files added, {r.replaced} replaced)"
     assert f"  The files it replaced are saved in LongevityMods\\backups\\{r.backup_dir.name}" in lines
-    assert "  thinker.ini: Thinker Mod 5.5's settings file was installed with your values carried over." in lines
-    assert any(line.startswith("  Settings Thinker Mod 5.5 does not use were kept") and "retired" in line
+    assert f"  thinker.ini: Thinker Mod {TS}'s settings file was installed with your values carried over." in lines
+    assert any(line.startswith(f"  Settings Thinker Mod {TS} does not use were kept") and "retired" in line
                for line in lines)
 
 
 def test_a_first_install_with_nothing_to_replace_says_only_what_it_added(tmp_path):
     game, prep = _first_install_plan(tmp_path, {"terranx.exe": b"MZ"})
     tf.commit(prep, route="fresh")
-    assert tf.summary_lines(prep) == [f"  Thinker Mod 5.5: installed ({prep.report.added} files added)"]
+    assert tf.summary_lines(prep) == [f"  Thinker Mod {TS}: installed ({prep.report.added} files added)"]
 
 
 def test_undo_after_a_first_install_leaves_nothing_of_it(tmp_path):
@@ -308,7 +309,7 @@ def test_the_update_now_questions_through_the_real_list(tmp_path, monkeypatch, c
     monkeypatch.setattr(inst, "_read_key", lambda: next(keys))
     assert w.run() == ix.EXIT_OK
     out = capsys.readouterr().out
-    assert " -> Update Thinker Mod to 5.5\n    Keep Thinker Mod 5.4\n" in out
+    assert f" -> Update Thinker Mod to {TS}\n    Keep Thinker Mod 5.4\n" in out
     assert "Open Thinker.ini" not in out                # asked in the closing lines, before the changelog (user 2026-11-16)
     assert w.committed == [{"route": "thinker"}]
 
@@ -326,7 +327,7 @@ def test_q1_through_the_real_list(tmp_path, monkeypatch, capsys):
     r = tf.update_preflight(g, types.SimpleNamespace(), None, fresh=True, lv="1.0.0", persist_issued=False,
                             defer=True)
     out = capsys.readouterr().out
-    assert " -> Also update Thinker Mod to 5.5\n    Only install Longevity Vaccine\n" in out
+    assert f" -> Also update Thinker Mod to {TS}\n    Only install Longevity Vaccine\n" in out
     assert r.todo is None and r.prep is None and r.keep
 
 

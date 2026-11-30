@@ -18,7 +18,7 @@ own setup stay private.
 Addresses are for the PRACX-patched GOG binary the mod targets. `g` is the runtime
 scale (16 = the native 1024x768 layout); `s(v)` is `floor(v*g/16)`.
 
-## Lessons (97)
+## Lessons (98)
 
 A rule learned the hard way, with the failure that taught it.
 
@@ -105,6 +105,7 @@ A rule learned the hard way, with the failure that taught it.
 - [feedback-testing-files-under-tests](feedback-testing-files-under-tests.md): keep all testing/regression files in one tests folder, not scattered
 - [feedback-thinker-conflicts-user-decides](feedback-thinker-conflicts-user-decides.md): Thinker compat rule (user 2026-10-28): ALL Thinker functionality AND all of ours must be preserved; any conflict of any kind is brought to the maintainer for an explicit decision -- never resolve a player-facing conflict by assumption
 - [feedback-thinker-no-hosting-intent](feedback-thinker-no-hosting-intent.md): "We will not host Thinker" means never take download traffic/credit from the author's GitHub and links; compiling Thinker's small text (e.g. stock .ini values) into our installer is fine.
+- [feedback-thinker-pr-options-default-on](feedback-thinker-pr-options-default-on.md): Every option our Thinker PRs add defaults to ON (1); our PRs change the game by default
 - [feedback-thunk-call-vs-detour](feedback-thunk-call-vs-detour.md): To scale the SAME instruction at multiple call sites with different resume addresses, use a CALL-return helper (not a detour-JMP) so ONE thunk serves all sites
 - [feedback-thunk-disp32-offsets](feedback-thunk-disp32-offsets.md): Hand-assembled x86 thunks: struct offsets >= 0x80 MUST use disp32 ModRM, not disp8 — disp8 sign-extends and reads a negative offset (silent garbage -> crash)
 - [feedback-thunk-frame-aliasing](feedback-thunk-frame-aliasing.md): Hand-assembled thunk that pushes callee-saved regs THEN uses [ebp-4/-8/-c] as locals corrupts the caller — reserve the local frame BEFORE the reg pushes.
@@ -120,7 +121,7 @@ A rule learned the hard way, with the failure that taught it.
 - [feedback-yaml-thunk-content-desync](feedback-yaml-thunk-content-desync.md): A cave thunk's CONTENT bytes are a separate patches.yaml entry from its symbol/group/site — committing only the latter makes a clean apply CALL into a zero-filled cave
 - [feedback-yaml-utf8-encoding](feedback-yaml-utf8-encoding.md): Don't edit patches.yaml (or any UTF-8 file) with a Python open()/write() round-trip on Windows — it corrupts non-ASCII and crashes apply
 
-## Screens and features (115)
+## Screens and features (116)
 
 What was done to one screen or feature, what was tried, and what state it was left in.
 
@@ -223,8 +224,9 @@ What was done to one screen or feature, what was tried, and what state it was le
 - [project-smac-supported-targets](project-smac-supported-targets.md): Public release targets are the PRACX exe and PRACX+Thinker ONLY (Thinker without PRACX is NOT a target, user 2026-10-28); vanilla terranx.exe is a dev tool, Scient's patch is not a target
 - [project-smac-tech-breakthrough](project-smac-tech-breakthrough.md): TECH BREAKTHROUGH window ("OUR RESEARCHERS HAVE MADE A BREAKTHROUGH") scaling arc — BAKED 2026-09-19 as ntw_scale; v1 user-shot + MEASURED on law at 4K/1600/1920/1024; v3 user-confirmed (wheel/buttons/captions) on 5e677e32; LIVE exe 5c095931 + uimod.dll 367eb124 (adds the vanilla text-box top-anchor fix in the DLL + the shared ornate band map) AWAITING verify; window = Thinker NetTechWin 0x811E40 (NOT multiplayer-only; was mislabelled 'NetWin CHAT page')
 - [project-smac-tech-select](project-smac-tech-select.md): SELECT RESEARCH GOAL (tech_pick) screen scaling arc — CLOSED 2026-08-28 USER-VERIFIED all-res + COMMITTED, group tech_scale build fa4d6a21; option (a) law, cell-calibrated fonts, devfill R-1/B-1; lessons in file
-- [project-smac-thinker-compat](project-smac-thinker-compat.md): Thinker compatibility pass — Thinker never modifies terranx.exe on disk (runtime in-memory patcher), so the "thinker" target has the VANILLA hash and collisions are FATAL (exit_fail), not skipped; release 5.5 staged at refs\thinker-release\v5.5, source clone at tag v5.5
+- [project-smac-thinker-compat](project-smac-thinker-compat.md): Thinker compatibility pass — Thinker never modifies terranx.exe on disk (runtime in-memory patcher), so the "thinker" target has the VANILLA hash and collisions are FATAL (exit_fail), not skipped; release 5.5 staged at refs\thinker-release\v5.5, source clone at tag v5.5; since 1.0.3 the pin is 5.6
 - [project-smac-thinker-startup-check](project-smac-thinker-startup-check.md): Thinker Mod startup dialog (off-pin Thinker build) - settled design, user rulings, build state on feat/thinker-update
+- [project-smac-thinker56-network-desync](project-smac-thinker56-network-desync.md): Thinker 5.6 desyncs network games by itself: its random() and game_random are seeded per machine from the clock; proven 2026-11-28 with a Thinker-only build (no uimod)
 - [project-smac-tooltip-bubble-scaling](project-smac-tooltip-bubble-scaling.md): SMAC mouseover tooltip ("bubble") font + border scaling — DONE build 0b81d7a8 (user-confirmed in-game); global font lever + 2-thunk solid-border inset
 - [project-smac-tutwin-tooltip](project-smac-tutwin-tooltip.md): TutWin directional tooltips — CLOSED 2026-07-11 (86030421); 2026-09-17 drone-tour pointer x (thunk_tutwin_popx, VANILLA bug, awaiting user verify) + btn rounding made GLOBAL same day (1d1db63d): pointer line = GDI CreatePenIndirect (arg8 = PS_ STYLE, 5=PS_NULL invisible — scale only the width); the HUD-desync gate was hazard-#5 fallout, disproven; lever map in git history (the maintainer's work log item deleted)
 - [project-smac-ui-scaling](project-smac-ui-scaling.md): SMAC UI scaling patcher: standalone in-place binary patcher for PRACX-patched GOG terranx.exe that bakes UI scaling into the binary

@@ -4,7 +4,7 @@
 // BaseWin_draw_psych appends rows 0, 1, 2 and 4's label at one call site, 0x408DBD (`call strcat`, buffer 0x9B86A0
 // emptied just before). Row 0 is label 970 "Captured Base" (assimilation turns left and a former owner), else 971
 // "Stapled Base" (staple turns left), else 322 "Unmodified"; rows 1, 2, 4 are labels 323, 324, 327 "Secret Projects".
-// Thinker 5.5 write_calls the site to its BaseWin_draw_psych_strcat (basewin.cpp), which under render_base_info
+// Thinker write_calls the site to its BaseWin_draw_psych_strcat (basewin.cpp), which under render_base_info
 //   - on a base with staple turns left or a Punishment Sphere: 971 -> "Unmodified" (322), 327 -> "Stapled Base" (971);
 //   - on a base with assimilation turns left: 970 -> label_captured_base "Captured Base: %d turns";
 //   - appends every other label as it is.

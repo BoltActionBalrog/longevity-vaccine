@@ -27,7 +27,7 @@ from __future__ import annotations
 import re
 from typing import Tuple
 
-VERSION = "1.0.2"
+VERSION = "1.0.3"
 
 #: The oldest installed version that may update itself automatically; anything older is told to
 #: reinstall by hand (manifest `min_upgradable_from`, decide() step "too_old"). release.py used to
@@ -36,17 +36,18 @@ VERSION = "1.0.2"
 MIN_UPGRADABLE_FROM = "0.1.0"
 
 #: The Thinker Mod build this release is measured against: every detour into thinker.dll (the AI perception
-#: filter's Thinker half, its text placement, the compatibility chains) is pinned to this exact binary by its PE
-#: TimeDateStamp and SizeOfImage. Any other build makes the game show the "built for Thinker Mod X" warning at
-#: start (uimod thinkerversion.cpp) and the installer print the same warning. Mirrored in version.h
-#: (UIMOD_THINKER_SUPPORTED_*); test_version_sync pins the two. Bump all three together when a new Thinker is measured.
-THINKER_SUPPORTED_VERSION = "5.5"
-THINKER_SUPPORTED_STAMP = 0x6A821052
-THINKER_SUPPORTED_IMAGE_SIZE = 0x19F000
+#: filter's Thinker half, its text placement) is pinned to this exact binary by its PE TimeDateStamp and
+#: SizeOfImage; the two base-screen chains hold no address inside thinker.dll and run beside any build. Any
+#: other build makes the game show the "built for Thinker Mod X" warning at start (uimod thinkerversion.cpp)
+#: and the installer print the same warning. Mirrored in version.h (UIMOD_THINKER_SUPPORTED_*);
+#: test_version_sync pins the two. Bump all three together when a new Thinker is measured.
+THINKER_SUPPORTED_VERSION = "5.6"
+THINKER_SUPPORTED_STAMP = 0x6B05ED2E
+THINKER_SUPPORTED_IMAGE_SIZE = 0x1DB000
 #: Where a player gets that build: its tag on Thinker's GitHub releases. THINKER_DEV_PAGE is empty for a GitHub
 #: release; when the pin is one of the author's development builds it holds that ONE build's own page and is used
 #: instead (user 2026-11-14). Mirrored in version.h (UIMOD_THINKER_SUPPORTED_TAG / UIMOD_THINKER_DEV_PAGE).
-THINKER_SUPPORTED_TAG = "v5.5"
+THINKER_SUPPORTED_TAG = "v5.6"
 THINKER_DEV_PAGE = ""
 
 #: The optional content packs, each versioned INDEPENDENTLY of the product. Bumping a pack here

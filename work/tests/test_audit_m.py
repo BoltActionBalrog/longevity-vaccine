@@ -20,7 +20,7 @@ import installer_exit as ix         # noqa: E402
 import thinker_flow as tf           # noqa: E402
 import thinker_state as st          # noqa: E402
 from test_audit_l import _Exclusive  # noqa: E402
-from test_thinker_flow import _dll  # noqa: E402
+from test_thinker_flow import TS, _dll  # noqa: E402
 from test_uninstall_thinker_packs import _installed_thinker  # noqa: E402
 
 pytestmark = [pytest.mark.usefixtures("install_globals", "synthetic_pin"),
@@ -118,10 +118,10 @@ def test_the_uninstall_lines_and_the_changelog_offer_never_crash(tmp_path, monke
 # ---------------------------------------------------------------- the Thinker summary's own section (user 2026-11-16)
 
 def _summary_world(monkeypatch, *, repair=0):
-    monkeypatch.setattr(tf, "summary_lines", lambda prep: ["  Thinker Mod: updated to 5.5 (1 file replaced, 0 added, 0 kept)"])
+    monkeypatch.setattr(tf, "summary_lines", lambda prep: [f"  Thinker Mod: updated to {TS} (1 file replaced, 0 added, 0 kept)"])
     monkeypatch.setattr(ix, "can_ask", lambda: False)
     monkeypatch.setattr(ix, "is_worker", lambda: False)
-    return types.SimpleNamespace(repair=repair, ts="5.5")
+    return types.SimpleNamespace(repair=repair, ts=TS)
 
 
 @pytest.mark.parametrize("repair", [0, 2], ids=["change", "repair"])
@@ -136,5 +136,5 @@ def test_the_thinker_summary_has_its_own_heading(tmp_path, monkeypatch, capsys, 
     capsys.readouterr()
     tf.report_change(tmp_path, prep, _args())
     lines = capsys.readouterr().out.splitlines()
-    assert lines == ["", "--- Thinker Mod ---", "  Thinker Mod: updated to 5.5 (1 file replaced, 0 added, 0 kept)"]
+    assert lines == ["", "--- Thinker Mod ---", f"  Thinker Mod: updated to {TS} (1 file replaced, 0 added, 0 kept)"]
     assert tf._INI_OWED is (None if repair else False)                 # no console: the note line, at the close

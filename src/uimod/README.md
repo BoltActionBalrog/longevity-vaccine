@@ -36,7 +36,7 @@ and disables itself with a log line when the bytes differ (another mod, another 
 | `hudmovesfix.cpp` | The HUD's "Moves" readout repaints when the engine gives up a go-to that has no route (original-game bug: it showed the pre-move count until the unit was re-selected). |
 | `musicfix.cpp` | In-game music stops when a game ends (original-game bug). |
 | `riotfix.cpp` | Drone-riot defection fix (original-game bug). |
-| `leaderfree.cpp`, `leaderfree_core.h` | An AI probe team that frees a captured faction leader frees that leader, instead of resetting a living faction (often the player) to a colony pod (original-game bug), and the faction that held the leader is told so in its own words instead of "you liberated" them (original-game bug). Under Thinker Mod, which fixes the rescue in its own probe code, only the message is applied, pinned to Thinker 5.5. |
+| `leaderfree.cpp`, `leaderfree_core.h` | An AI probe team that frees a captured faction leader frees that leader, instead of resetting a living faction (often the player) to a colony pod (original-game bug), and the faction that held the leader is told so in its own words instead of "you liberated" them (original-game bug). Under Thinker Mod the module applies nothing: Thinker fixes both the pick and, from 5.6, the message. |
 | `modernctl.cpp`, `praxdrag.cpp` | Modern Control Set (right-click to move, hover move-to line, Ctrl+right waypoints, Shift+right menu), the map drag-scroll button under PRACX, the camera options, and the Shift/Ctrl auto-repeat click fix (original-game bug). |
 | `dragdelay.cpp` | The drag-move hold delay setting. |
 | `mapscroll.cpp` | Smooth map scrolling under PRACX: each drag / edge-scroll step shifts the map canvas in place and re-renders only the exposed strips (the engine's filtered `MapWin_gen_map` through PRACX's wrapper, with our own strip rects), instead of PRACX's full redraw per step; the scroll's end settles with one full draw. |
@@ -52,6 +52,10 @@ and disables itself with a log line when the bytes differ (another mod, another 
 | `thinkertext.cpp` | Thinker's own base-screen text lines placed at our scale. |
 | `thinkerversion.cpp` | The Thinker Mod startup check: when the game runs a Thinker Mod build other than the one this release is pinned to, one dialog offers [Update now] (starts the installer to install the matching Thinker and ends the game), [Not now] or [Don't ask me again]. Until then the parts of the DLL that touch thinker.dll stay off (reduced mode). |
 | `rowarrowfix.cpp` | The base screen's unit-row scroll arrows are hidden when another screen takes the console, so the Design Workshop opened from a base no longer shows a stray, dead arrow (original-game bug). |
+| `coastclip.cpp`, `coastclip_core.h` | Uranium and geothermal art no longer leaves half-dots floating in the sea beside a coast: the part of the overlay that hangs past its tile's upper edges over an ocean tile is taken back (original-game bug). |
+| `comdlg.cpp` | The game's Windows file dialogs (save, load, the scenario editor's map save) open in front of the game and take the input, instead of behind a topmost Fullscreen window (original-game bug: the dialogs have no owner window). |
+| `mapvis.cpp` | Diagnostic: logs the moment the world map stops counting as visible, and which window call did it. Read-only. |
+| `netsync.cpp`, `netsync_core.h` | Network-game sync diagnostics: per-turn fingerprints of the shared game state in `uimod.log`, so two machines' logs can be compared (`work/scripts/compare_net_logs.py`). Observation only, and only with `[UIMod] DebugLog=1`. |
 | `pracxfocus.cpp`, `pracxfocus_core.h` | PRACX's Preferences panel no longer leaves the map without its mouse wheel and drag scrolling under Wine (PRACX bug), and Esc closes the panel after one of its buttons was clicked. |
 
 ## Build

@@ -1,4 +1,4 @@
-"""uimod pssphere.cpp / pslabel_core.h -- under Thinker 5.5 the PSYCH tab's row-label append at 0x408DBD is CHAINED.
+"""uimod pssphere.cpp / pslabel_core.h -- under Thinker (5.5, 5.6) the PSYCH tab's row-label append at 0x408DBD is CHAINED.
 
 Thinker write_calls the engine's `call crt_strcat` at 0x408DBD to its BaseWin_draw_psych_strcat, which (a) relabels a
 sphere / stapled base's rows ("Stapled Base" -> "Unmodified", "Secret Projects" -> "Stapled Base") and (b) prints the
@@ -10,11 +10,11 @@ and so lost (b) too (THINKER AUDIT 2026-11-09).  Now the call goes to PsychLabel
 Pinned here:
   1. the engine site: the five-row label switch (which labels reach 0x408DBD), the call's cdecl shape, that eax is not
      read after it, and that crt_strcat really is strcat (Unicorn on the shipped exe); our bake and the plain exe agree;
-  2. Thinker: the source writes the call (and the two jumps the chain sits behind) in every mode; the 5.5 release
-     binary stores exactly that call, its function makes the base / label tests KeepOwn mirrors, and every pointer it
+  2. Thinker: the source writes the call (and the two jumps the chain sits behind) in every mode; the pinned release
+     binary (thinker_overlap.pinned_thinker_dll(), 5.6) stores exactly that call, its function makes the base / label tests KeepOwn mirrors, and every pointer it
      reads is the engine's;
   3. KeepOwn, native, over every base kind, label, id and label-table state;
-  4. the composition, end to end: Thinker's REAL function from the 5.5 binary run under Unicorn, behind KeepOwn's
+  4. the composition, end to end: Thinker's REAL function from the pinned binary run under Unicorn, behind KeepOwn's
      choice, over every base kind (ordinary / captured / sphere / staple and their mixes) and render_base_info on and
      off: every row reads its own label except the captured countdown, which is Thinker's;
   5. the module: every chained Thinker target must land inside thinker.dll (base_energy, base_compute and this call;
@@ -49,9 +49,12 @@ SWITCH, TABLE, ROW_JOIN, AFTER = 0x408C94, 0x408E94, 0x408DAC, 0x408DC5
 L_UNMOD, L_FAC, L_POLICE, L_SP, L_CAPTURED, L_STAPLED = 322, 323, 324, 327, 970, 971
 TEXT = {L_UNMOD: "Unmodified", L_FAC: "Facilities", L_POLICE: "Police", L_SP: "Secret Projects",
         L_CAPTURED: "Captured Base", L_STAPLED: "Stapled Base"}
-TH_FN = 0x14E10                                  # BaseWin_draw_psych_strcat in the 5.5 release (RVA)
-TH_STRCMP, TH_STRNCAT, TH_SNPRINTF = 0x713C7320, 0x713C7348, 0x713CD410
-TH_CONF_RBI, TH_CUR_ID_PTR, TH_BASES_PTR, TH_LABELS_PTR, TH_FMT = 0x713E6E58, 0x713E9F40, 0x713E5D60, 0x713E5CB0, 0x713E6480
+# Thinker 5.6 (official release; 5.5 was 0x14E10, appending with strncat): the function now
+# appends with snprintf(buffer + strnlen(buffer, 256), 256 - prev, "%s", ...).
+TH_FN = 0x14910                                  # BaseWin_draw_psych_strcat in the 5.6 release (RVA)
+TH_HAS_FAC, TH_LABEL_GET, TH_STRNLEN = 0x8C70, 0x56A60, 0xF2D70   # RVAs, run as Thinker's own code under Unicorn
+TH_STRCMP, TH_SNPRINTF, TH_PCT_S = 0x713F98A0, 0x713FF990, 0x7141C212   # msvcrt strcmp thunk, mingw snprintf, "%s"
+TH_CONF_RBI, TH_CUR_ID_PTR, TH_BASES_PTR, TH_LABELS_PTR, TH_FMT = 0x7141AA18, 0x7141D2C0, 0x71419930, 0x7141CD64, 0x7141A060
 
 
 def _code(text: str) -> str:
@@ -187,22 +190,31 @@ def test_thinker_writes_the_call_and_both_jumps_in_every_mode(thinker):
 
 
 def test_thinker_source_prints_what_the_squash_assumes(need_local):
-    """The rule KeepOwn mirrors and the countdown it must leave alone, as Thinker 5.5's source states them."""
+    """The rule KeepOwn mirrors and the countdown it must leave alone, as Thinker 5.6's source states them (5.5 appended
+    with strncat and wrote the countdown at the buffer's start; the buffer arrives empty, so the text is the same)."""
     src = need_local(T.THINKER_SRC / "basewin.cpp", "the Thinker source clone (refs/thinker)").read_text(encoding="utf-8")
     body = _fn(src, "void __cdecl BaseWin_draw_psych_strcat(char* buffer, char* source)")
     flat = " ".join(body.split())
-    assert "if (conf.render_base_info && *CurrentBaseID >= 0) {" in flat
+    assert "size_t prev = strnlen(buffer, StrBufLen); size_t len = StrBufLen - prev;" in flat
+    assert "if (conf.render_base_info && *CurrentBaseID >= 0) { BASE* base = &Bases[*CurrentBaseID];" in flat
     assert "if (base->nerve_staple_turns_left > 0 || has_fac_built(FAC_PUNISHMENT_SPHERE, *CurrentBaseID)) {" in flat
-    assert "if (!strcmp(source, label_get(971))) { // Stapled Base strncat(buffer, label_get(322), StrBufLen);" in flat
-    assert "if (!strcmp(source, label_get(327))) { // Secret Projects strncat(buffer, label_get(971), StrBufLen);" in flat
-    assert "if (turns > 0 && !strcmp(source, label_get(970))) { // Captured Base snprintf(buffer, StrBufLen, label_captured_base, turns);" in flat
-    assert flat.rstrip().endswith("strncat(buffer, source, StrBufLen);")
+    assert ('if (!strcmp(source, label_get(TL_StapledBase))) { snprintf(buffer + prev, len, "%s", '
+            'label_get(TL_Unmodified));') in flat
+    assert ('if (!strcmp(source, label_get(TL_SecretProjects))) { snprintf(buffer + prev, len, "%s", '
+            'label_get(TL_StapledBase));') in flat
+    assert ("if (turns > 0 && !strcmp(source, label_get(TL_CapturedBase))) { snprintf(buffer + prev, len, "
+            "label_captured_base, turns);") in flat
+    assert flat.rstrip().endswith('snprintf(buffer + prev, len, "%s", source);')
+    enums = need_local(T.THINKER_SRC / "engine_enums.h", "the Thinker source clone (refs/thinker)").read_text(encoding="utf-8")
+    for name, val in [("TL_Unmodified", L_UNMOD), ("TL_SecretProjects", L_SP), ("TL_CapturedBase", L_CAPTURED),
+                      ("TL_StapledBase", L_STAPLED)]:
+        assert re.search(rf"\b{name} = {val},", enums), name
 
 
 @pytest.fixture(scope="module")
 def th_dll(need_local):
     import pefile
-    p = need_local(ROOT.parent / "refs" / "thinker-release" / "v5.5" / "thinker.dll", "the Thinker 5.5 release")
+    p = need_local(T.pinned_thinker_dll(), "the pinned Thinker release (refs/thinker-release, or SMACX_THINKER_DLL)")
     pe = pefile.PE(str(p))
     return pe, bytes(pe.get_memory_mapped_image()), pe.OPTIONAL_HEADER.ImageBase
 
@@ -225,18 +237,38 @@ def test_the_release_function_makes_the_tests_keepown_mirrors(th_dll):
     import capstone
     _, img, base = th_dll
     md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_32)
-    text = " | ".join(f"{i.mnemonic} {i.op_str}" for i in md.disasm(img[TH_FN:TH_FN + 0x12D], base + TH_FN))
-    for needle in ["mov eax, dword ptr [0x713e9f40]", "mov edx, dword ptr [0x713e6e58]", "test edx, edx | je 0x71314e80",
-                   "test eax, eax | js 0x71314e80", "imul esi, eax, 0x134 | add esi, dword ptr [0x713e5d60]",
-                   "cmp byte ptr [esi + 8], 0 | jne 0x71314ea0", "mov dword ptr [esp], 0x17 | call 0x71308cb0",
-                   "movzx esi, byte ptr [esi + 7]", "mov dword ptr [esp], 0x3ca", "mov dword ptr [esp], 0x3cb",
-                   "mov dword ptr [esp], 0x147", "mov dword ptr [esp], 0x142", "mov dword ptr [esp + 8], 0x100"]:
+    text = " | ".join(f"{i.mnemonic} {i.op_str}" for i in md.disasm(img[TH_FN:TH_FN + 0x149], base + TH_FN))
+    h = lambda rva: f"0x{base + rva:x}"
+    for needle in ["mov dword ptr [esp + 4], 0x100 | mov dword ptr [esp], esi | call " + h(TH_STRNLEN),
+                   "mov ebx, eax | mov eax, 0x100 | sub eax, ebx | mov edi, eax",
+                   f"mov eax, dword ptr [0x{TH_CONF_RBI:x}] | test eax, eax | je {h(0x149C0)}",
+                   f"mov eax, dword ptr [0x{TH_CUR_ID_PTR:x}] | mov eax, dword ptr [eax] | test eax, eax | js {h(0x149C0)}",
+                   f"imul ebp, eax, 0x134 | add ebp, dword ptr [0x{TH_BASES_PTR:x}]",
+                   f"cmp byte ptr [ebp + 8], 0 | jne {h(0x149F0)}",
+                   "mov dword ptr [esp + 4], eax | mov dword ptr [esp], 0x17 | call " + h(TH_HAS_FAC),
+                   "movzx esi, byte ptr [ebp + 7]",
+                   "mov dword ptr [esp], 0x3ca | call " + h(TH_LABEL_GET), "mov dword ptr [esp], 0x3cb | call " + h(TH_LABEL_GET),
+                   "mov dword ptr [esp], 0x147 | call " + h(TH_LABEL_GET), "mov dword ptr [esp], 0x142 | call " + h(TH_LABEL_GET),
+                   f"mov dword ptr [esp + 8], 0x{TH_FMT:x} | mov dword ptr [esp + 4], edi | mov dword ptr [esp], ebx | "
+                   f"call 0x{TH_SNPRINTF:x}",
+                   f"mov dword ptr [esp + 8], 0x{TH_PCT_S:x} | mov dword ptr [esp + 4], edi | mov dword ptr [esp], ebx | "
+                   f"call 0x{TH_SNPRINTF:x}", f"call 0x{TH_STRCMP:x}"]:
         assert needle in text, needle
     rd = lambda va: struct.unpack_from("<I", img, va - base)[0]
     assert (rd(TH_CUR_ID_PTR), rd(TH_BASES_PTR), rd(TH_LABELS_PTR)) == (CURRENT_BASE_ID, BASES, TEXTLABELS)
+    assert img[TH_PCT_S - base:TH_PCT_S - base + 3] == b"%s\0"
     # has_fac_built: unsigned id <= 0x1FF, facility <= 0x40, Bases[id].facilities_built (+0x8C) bit
-    hf = " | ".join(f"{i.mnemonic} {i.op_str}" for i in md.disasm(img[0x8CB0:0x8CF0], 0x71308CB0))
-    assert "cmp eax, 0x1ff | ja 0x71308cc2" in hf and "imul eax, eax, 0x134" in hf and "movzx eax, byte ptr [eax + edx + 0x8c]" in hf
+    hf = " | ".join(f"{i.mnemonic} {i.op_str}" for i in md.disasm(img[TH_HAS_FAC:TH_HAS_FAC + 0x40], base + TH_HAS_FAC))
+    assert f"cmp eax, 0x1ff | ja {h(TH_HAS_FAC + 0x12)}" in hf and "imul eax, eax, 0x134" in hf and \
+        f"add eax, dword ptr [0x{TH_BASES_PTR:x}]" in hf and "movzx eax, byte ptr [eax + edx + 0x8c]" in hf
+    # label_get: TextLabels.labels[n], no other memory
+    lg = " | ".join(f"{i.mnemonic} {i.op_str}" for i in md.disasm(img[TH_LABEL_GET:TH_LABEL_GET + 0xF], base + TH_LABEL_GET))
+    assert lg == (f"mov eax, dword ptr [0x{TH_LABELS_PTR:x}] | mov edx, dword ptr [esp + 4] | mov eax, dword ptr [eax] | "
+                  "mov eax, dword ptr [eax + edx*4] | ret ")
+    # strnlen: Thinker's own leaf code (no call, no import), run as it is under Unicorn
+    sl = list(md.disasm(img[TH_STRNLEN:TH_STRNLEN + 0x34], base + TH_STRNLEN))
+    assert sl[-1].mnemonic == "ret" and not any(i.mnemonic in ("call", "jmp") and "ptr" in i.op_str for i in sl)
+    assert not any(i.mnemonic == "call" for i in sl)
 
 
 # ---------------------------------------------------------------------------------------------- 3. KeepOwn, native
@@ -311,7 +343,7 @@ def _target_line(b: bytes, at: int, op: int, lo: int, hi: int) -> str:
 def test_branch_target_is_the_rel32_decode_inside_the_range(keep_raw):
     import random
     rng = random.Random(0x408DBD)
-    lo, hi = 0x71300000, 0x7149F000                      # thinker.dll 5.5's image
+    lo, hi = 0x71300000, 0x714DB000                      # thinker.dll 5.6's image
     cases = []
     for at, op in [(0x4EB560, 0xE9), (0x4EC3B0, 0xE9), (SITE, 0xE8)]:
         for t in (lo, lo + 1, base_fn := lo + TH_FN, hi - 1, hi, hi + 1, lo - 1, 0x10000000, 0x645470, at, at + 5, 0):
@@ -342,8 +374,9 @@ def test_encode_branch_round_trips_and_matches_the_x86_rule(keep_raw):
 
 # ---------------------------------------------------------------------------------------------- 4. the composition
 class ThinkerFn:
-    """Thinker 5.5's BaseWin_draw_psych_strcat from the release binary under Unicorn, with the engine memory it reads
-    (CurrentBaseID, Bases, TextLabels, the label buffer) and its three CRT imports done in Python."""
+    """Thinker 5.6's BaseWin_draw_psych_strcat from the release binary under Unicorn, with the engine memory it reads
+    (CurrentBaseID, Bases, TextLabels, the label buffer); its strcmp import and its mingw snprintf are done in Python,
+    its own strnlen / label_get / has_fac_built run as they are."""
 
     LBL, STACK, RET = 0x20000000, 0x30000000, 0x3000F000
 
@@ -374,7 +407,7 @@ class ThinkerFn:
         assert len(table) <= 0x2000 and pool < self.LBL + 0x10000
         uc.mem_write(TEXTLABELS, struct.pack("<II", self.LBL, 1200))
         self.text = texts
-        for va, fn in [(TH_STRCMP, self._strcmp), (TH_STRNCAT, self._strncat), (TH_SNPRINTF, self._snprintf)]:
+        for va, fn in [(TH_STRCMP, self._strcmp), (TH_SNPRINTF, self._snprintf)]:
             uc.mem_write(va, b"\xC3")                     # the import thunk / mingw snprintf becomes a bare ret ...
             uc.hook_add(UC_HOOK_CODE, fn, begin=va, end=va)   # ... after the Python body runs
         self.calls = []
@@ -396,18 +429,15 @@ class ThinkerFn:
         uc.reg_write(self.X.UC_X86_REG_EAX, ((a > b) - (a < b)) & 0xFFFFFFFF)
         self.calls.append("strcmp")
 
-    def _strncat(self, uc, *_):
-        dest, src, n = self._args(3)
-        d = self._cstr(dest)
-        uc.mem_write(dest + len(d), self._cstr(src)[:n] + b"\0")
-        uc.reg_write(self.X.UC_X86_REG_EAX, dest)
-        self.calls.append("strncat")
-
     def _snprintf(self, uc, *_):
         buf, n, fmt, a = self._args(4)
         f = self._cstr(fmt).decode()
-        assert f.count("%") == 1 and "%d" in f, f
-        out = f.replace("%d", str(struct.unpack("<i", struct.pack("<I", a))[0])).encode()[:n - 1]
+        assert f.count("%") == 1 and ("%d" in f or f == "%s"), f
+        assert buf == BUF and n == 0x100, "the buffer arrives empty: prev = 0, len = StrBufLen"
+        if f == "%s":
+            out = self._cstr(a)[:n - 1]
+        else:
+            out = f.replace("%d", str(struct.unpack("<i", struct.pack("<I", a))[0])).encode()[:n - 1]
         uc.mem_write(buf, out + b"\0")
         uc.reg_write(self.X.UC_X86_REG_EAX, len(out))
         self.calls.append("snprintf")

@@ -20,6 +20,8 @@
 // is checked before the call. Works on the unpatched and the PRACX exe alike (no cave, no patcher artifact).
 
 #include "rowarrowfix.h"
+#include "thinkercompat.h"   // ThinkerChainWitness: the chained base-screen sites report at the leave
+#include "uimodlog.h"
 
 #include <windows.h>
 #include <cstdint>
@@ -60,7 +62,7 @@ void HideRowArrows()
     }
     if (hidden && !g_loggedHide) {
         g_loggedHide = true;
-        UimodLog("[uimod] rowarrowfix: hid the base screen's unit-row scroll arrows as it handed the console to another "
+        UimodDbg("[uimod] rowarrowfix: hid the base screen's unit-row scroll arrows as it handed the console to another "
                  "screen (base-game bug: they stayed over the Design Workshop's unit row)\n");
     }
 }
@@ -68,7 +70,10 @@ void HideRowArrows()
 // thiscall(iface, enter) RET 4 == fastcall(ecx, edx, 1 stack arg)
 void __fastcall BaseOnStatus(void* iface, void* /*edx*/, int enter)
 {
-    if (enter == 0) HideRowArrows();
+    if (enter == 0) {
+        HideRowArrows();
+        ThinkerChainWitness();
+    }
     g_origOnStatus(iface, enter);
 }
 
@@ -82,11 +87,13 @@ void InstallRowArrowFix()
         memcmp(At(kVA_BaseWinOnStatus), kOnStatusPrologue, sizeof kOnStatusPrologue) != 0 ||
         flatHide != reinterpret_cast<uintptr_t>(At(kVA_FlatButtonHide))) {
         UimodLog("[uimod] rowarrowfix: base screen handler bytes differ -> the unit-row arrow fix is not installed\n");
+        ThinkerChainWitnessUnavailable();
         return;
     }
     DWORD old;
     if (!VirtualProtect(slot, sizeof *slot, PAGE_READWRITE, &old)) {
         UimodLog("[uimod] rowarrowfix: VirtualProtect failed -> the unit-row arrow fix is not installed\n");
+        ThinkerChainWitnessUnavailable();
         return;
     }
     g_origOnStatus = reinterpret_cast<FOnStatus>(*slot);

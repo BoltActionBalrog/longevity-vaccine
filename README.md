@@ -26,9 +26,9 @@ You need *Sid Meier's Alpha Centauri Planetary Pack* from GOG, on Windows 7+.
 3. Run `INSTALL.bat`.
 4. Play with `terranx_PRACX.exe` or the "SMACX Longevity" shortcut. The GOG Galaxy shortcut does NOT work.
 
-**Thinker Mod 5.5** is supported. Install into your Thinker folder and start `thinker.exe` as usual. The installer sets the folder up for you. It keeps your original `terranx.exe` and puts it back when you uninstall.
+**Thinker Mod 5.6** is supported. Install into your Thinker folder and start `thinker.exe` as usual. The installer sets the folder up for you. It keeps your original `terranx.exe` and puts it back when you uninstall.
 
-The installer can also install Thinker Mod 5.5 for you, update an older Thinker to it, or put back missing Thinker files. Your previous Thinker is kept in `LongevityMods\backups`, and files you changed are left alone. When you uninstall, it asks whether to remove the Thinker Mod it installed too.
+The installer can also install Thinker Mod 5.6 for you, update an older Thinker to it, or put back missing Thinker files. Your previous Thinker is kept in `LongevityMods\backups`, and files you changed are left alone. When you uninstall, it asks whether to remove the Thinker Mod it installed too.
 
 The HD cinematics and HD portraits are optional: tick them in the installer's list. Uninstalling removes them.
 
@@ -76,7 +76,7 @@ Every scaled value is `vanilla × g/16`. `g` is the runtime scale from the scree
 ### Build and test
 
 - Some launchers, Frida probes and the Ghidra-side analysis scripts (the `work/scripts/*.py` that set `PROJECT_LOCATION`, plus a few assembler output paths) still hardcode the maintainer's checkout folder `D:\SmacxUi`. Edit the constant at the top of the file to point at yours. The patcher, the installer, the DLL build and the test suite do not depend on it.
-- Install Python 3.12 as a full install at `tools/python`, not a venv. Then run `pip install capstone keystone-engine unicorn pefile pyyaml pillow numpy scipy pytest pytest-xdist cryptography frida-tools pyghidra==3.1.0`. The pyghidra version must match Ghidra's.
+- Install 64-bit Python 3.12 as a full install at `tools/python`, not a venv. Then run `pip install capstone keystone-engine unicorn pefile pyyaml pillow numpy scipy pytest pytest-xdist cryptography frida-tools pyghidra==3.1.0`. The pyghidra version must match Ghidra's.
 - Copy `work/game-path.txt.example` to `work/game-path.txt` and point it at a PRACX GOG install. The patcher expects MD5 `2d0b1438` and keeps a `.bak`. If the PRACX executable there is not named `terranx.exe`, put its name in `work/game-exe.txt` (or set `SMACX_EXE_NAME`); without it the installer tests read the wrong `.bak` and fail instead of skipping.
 - Optional: Ghidra 12.1 at `tools/ghidra_12.1_PUBLIC` and JDK 21 at `tools/jdk-21.0.11+10` for decompiling.
 - Optional: Node.js for the JavaScript scaling tests, and PowerShell 7 for `work/run-<WxH>.bat`.
@@ -117,9 +117,10 @@ It writes to the game folder: the patched exe with a `.bak`, `uimod.dll`, the ff
 
 ### Not in this repo
 
-- Release publishing tools. `release.py` and `sign_manifest.py` are here. No key is.
+- Release publishing tools. `release.py` and `sign_manifest.py` are here. No key is. The operator half is private: `release_all.py`, `publish.py`, `publish_source.py`, `dev_candidate.py`, `sync_notes.py`, `notes_public_edits.py`, their launchers (`run-release.bat`, `run-publish.bat`, `run-publish-source.bat`) and their tests (`test_release_all.py`, `test_publish.py`, `test_publish_source.py`, `test_dev_candidate.py`, `test_split_pack_publish.py`, `test_sync_notes.py`). Code here that names them says what they do.
 - Most analysis scratch and game disassembly dumps. Tests that need them skip.
-- Thinker and PRACX source under `refs/`: clone them to `refs/thinker` and `refs/pracx` from their own repositories if you need them. Some Thinker tests and `work/scripts/gen_thinker_data.py` also read the extracted Thinker 5.5 release (`Thinker_v5.5.zip` from its GitHub release) at `refs/thinker-release/v5.5`. Tests that need any of these skip without them.
+- The maintainer's working files: the work log (`ACTION_ITEMS.md`), check lists and briefs under `work/briefs` (such as `IN-GAME-CHECKS-5.6.md`), and the Thinker re-pin's audit log and hook-conversion study (`work/thinker-repin/AUDIT-LOG.md`, `HOOK-CONVERSION.md`). Comments that cite them by name point at private files.
+- Thinker and PRACX source under `refs/`: clone them to `refs/thinker` and `refs/pracx` from their own repositories if you need them. Some Thinker tests and `work/scripts/gen_thinker_data.py` also read the extracted official releases (`Thinker_v5.5.zip` / `Thinker_v5.6.zip` from its GitHub releases) at `refs/thinker-release/v5.5` and `refs/thinker-release/v5.6`, and the re-pin tests read each release's source at `refs/thinker-pr/_v55/src` and `refs/thinker-pr/_v56/src` (a checkout of the matching tag). Tests that need any of these skip without them.
 - The HD portrait images (Turovetsky's pack; its terms are in `THIRD_PARTY.md`). The pipeline that packs them is here.
 - The HD cinematics (Z2k Retro's pack; its terms are in `THIRD_PARTY.md`). `work/scripts/hash_hd_pack.py` and `release.py` check and pack them.
 - The private working notes that `docs/notes/README.md` describes as withheld; the engineering notes are all here.

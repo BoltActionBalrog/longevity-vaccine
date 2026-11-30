@@ -15,6 +15,10 @@ sys.path.insert(0, str(_SCRIPTS))
 
 import thinker_data as td     # noqa: E402
 import thinker_ini as ti      # noqa: E402
+import thinker_state as st    # noqa: E402
+import version as ver         # noqa: E402
+
+TS = ver.THINKER_SUPPORTED_VERSION      # the pin; "5.4" / "5.5" below are header-text samples
 
 KNOWN = {b"video_mode", b"expansion_limit", b"script_label", b"DirectDraw", b"skip_event", b"cost_factor"}
 STOCK = (b"; header comment\r\n"
@@ -138,9 +142,11 @@ def test_repeated_key_is_carried_as_a_set_at_its_first_stock_place():
     player = b"[thinker]\nscript_label=X\nvideo_mode=1\nscript_label=Y\nscript_label=Z\n"
     r = ti.merge(player, STOCK, KNOWN, "5.5")
     body = r.data
-    assert body.count(b"script_label=") == 3
-    assert body.index(b"script_label=X") < body.index(b"script_label=Y") < body.index(b"script_label=Z")
-    assert b"script_label=A" not in body and b"script_label=B" not in body
+    # the player's set first, in their order; then (owner 2026-11-24) the stock labels they lack -- here every one,
+    # since "5.5" with no old_stock is an unknown previous build (test_an_unknown_previous_build_gets_every_stock_label_it_lacks)
+    assert body.count(b"script_label=") == 5
+    assert body.index(b"script_label=X") < body.index(b"script_label=Y") < body.index(b"script_label=Z")         < body.index(b"script_label=A") < body.index(b"script_label=B")
+    assert [v for _n, v in r.added] == [b"A", b"B"]
 
 
 def test_known_key_absent_from_stock_is_appended_active():
@@ -233,7 +239,7 @@ def test_console_names_filter_and_cap():
 # ---------------------------------------------------------------- the compiled data
 
 def test_compiled_data_shape():
-    assert td.PIN_VERSION == "5.5.0" and td.PIN_TAG == "v5.5"
+    assert (st.ts_display(td.PIN_VERSION), td.PIN_TAG) == (TS, ver.THINKER_SUPPORTED_TAG)     # the pin version.py names
     assert len(td.PIN_FILES) == 28 and "thinker.dll" in td.PIN_FILES
     assert td.PIN_DLL_SHA256 == td.PIN_FILES["thinker.dll"]
     assert {"video_mode", "DirectDraw", "skip_event", "script_label"} <= td.KNOWN_KEYS
@@ -251,16 +257,163 @@ def test_compiled_data_is_current():
     assert r.returncode == 0, r.stdout + r.stderr
 
 
-@pytest.mark.skipif(not (_REFS / "thinker-release" / "v5.5").is_dir(), reason="refs/thinker-release not present")
+def _git_has(repo: Path, spec: str) -> bool:
+    """`spec` (rev:path) is in the git clone at `repo` (gitignored: a worktree or an exported tree has none)."""
+    if not repo.is_dir():
+        return False
+    return subprocess.run(["git", "-C", str(repo), "cat-file", "-e", spec], capture_output=True).returncode == 0
+
+
+@pytest.mark.skipif(not (_REFS / "thinker-release" / td.PIN_TAG).is_dir(), reason="refs/thinker-release not present")
+@pytest.mark.skipif(not _git_has(_REFS / "thinker", "v5.3:docs/thinker.ini"),
+                    reason="refs/thinker (the git clone with the v5.3 tag) not present")
 def test_real_stock_file_reads_clean_and_merges_from_5_3():
-    stock = (_REFS / "thinker-release" / "v5.5" / "thinker.ini").read_bytes()
+    stock = (_REFS / "thinker-release" / td.PIN_TAG / "thinker.ini").read_bytes()
     known = {k.encode() for k in td.KNOWN_KEYS}
     assert ti.warnings(stock, known) == []
     old = subprocess.run(["git", "-C", str(_REFS / "thinker"), "show", "v5.3:docs/thinker.ini"],
                          capture_output=True).stdout
-    r = ti.merge(old, stock, known, "5.5", old_stock=td.STOCK_VALUES["v5.3"])
+    r = ti.merge(old, stock, known, TS, old_stock=td.STOCK_VALUES["v5.3"])
     assert r.carried == [] and ti.console_names(r.commented) == "nerve_staple"
     assert r.data.startswith(stock.rstrip(b"\r\n"))
+
+
+#: The real release players upgrade from: an older tagged release than the pin, with its own stock file under refs.
+PREVIOUS = "v5.5"
+
+
+@pytest.mark.skipif(not all((_REFS / "thinker-release" / t / "thinker.ini").is_file() for t in (PREVIOUS, td.PIN_TAG)),
+                    reason="refs/thinker-release not present")
+def test_a_previous_release_players_file_merges_into_the_pinned_stock():
+    """A player of the previous release: an untouched file gives the pinned stock file itself (every key the pin
+    added at its stock value, a repeated key's new stock values kept); a changed value is carried in place, and
+    nothing is commented out or appended."""
+    assert PREVIOUS != td.PIN_TAG and PREVIOUS in td.STOCK_VALUES
+    old = (_REFS / "thinker-release" / PREVIOUS / "thinker.ini").read_bytes()
+    stock = (_REFS / "thinker-release" / td.PIN_TAG / "thinker.ini").read_bytes()
+    known = {k.encode() for k in td.KNOWN_KEYS}
+    old_stock, pin_stock = td.STOCK_VALUES[PREVIOUS], td.STOCK_VALUES[td.PIN_TAG]
+    added = sorted(set(pin_stock) - set(old_stock))
+    r = ti.merge(old, stock, known, TS, old_stock=old_stock)
+    assert (r.data, r.carried, r.appended, r.commented) == (stock, [], [], [])
+    for name in added:
+        assert name in td.KNOWN_KEYS and pin_stock[name]
+        for v in pin_stock[name]:
+            assert f"\r\n{name}={v}\r\n".encode() in r.data, name
+    for v in pin_stock["script_label"]:
+        assert f"\r\nscript_label={v}\r\n".encode() in r.data, v
+    # one value changed from the previous stock: carried at its place; the pin's new keys still at their stock values
+    mine = old.replace(b"\r\nnerve_staple_turns=10\r\n", b"\r\nnerve_staple_turns=20\r\n")
+    assert mine != old
+    r = ti.merge(mine, stock, known, TS, old_stock=old_stock)
+    assert (r.carried, r.appended, r.commented) == ([b"nerve_staple_turns"], [], [])
+    assert r.data == stock.replace(b"\r\nnerve_staple_turns=10\r\n", b"\r\nnerve_staple_turns=20\r\n")
+
+
+def _labels(data: bytes) -> list:
+    return [rd.value.strip().upper() for pl in ti.scan(data) for rd in pl.reads
+            if rd.kind == "key" and rd.name == b"script_label"]
+
+
+_NEEDS_RELEASES = pytest.mark.skipif(
+    not all((_REFS / "thinker-release" / t / "thinker.ini").is_file() for t in (PREVIOUS, td.PIN_TAG)),
+    reason="refs/thinker-release not present")
+
+
+@_NEEDS_RELEASES
+def test_a_changed_label_set_gets_only_the_labels_new_in_the_pin():
+    """Owner 2026-11-24: a player of a tagged release who changed their script_label set keeps it, plus the labels
+    the pin's stock set added against THEIR release's stock set (5.6: WILLYFREE2, its jailer fix, and GIMMETECH2). A
+    label they deliberately removed stays removed; nothing of theirs is removed."""
+    old = (_REFS / "thinker-release" / PREVIOUS / "thinker.ini").read_bytes()
+    stock = (_REFS / "thinker-release" / td.PIN_TAG / "thinker.ini").read_bytes()
+    known = {k.encode() for k in td.KNOWN_KEYS}
+    old_stock, pin_stock = td.STOCK_VALUES[PREVIOUS], td.STOCK_VALUES[td.PIN_TAG]
+    new = [v.upper().encode() for v in pin_stock["script_label"] if v not in old_stock["script_label"]]
+    assert new, "the pin's stock adds labels (5.6: GIMMETECH2, WILLYFREE2)"
+    old_labels = _labels(old)
+    removed = old_labels[0]
+    assert removed not in new
+    # the player removed one stock label and added one of their own
+    mine = old.replace(b"\r\nscript_label=" + old_stock["script_label"][0].encode() + b"\r\n", b"\r\n", 1)
+    mine = mine.replace(b"\r\nscript_label=", b"\r\nscript_label=MYOWNLABEL\r\nscript_label=", 1)
+    assert _labels(mine) != old_labels
+    r = ti.merge(mine, stock, known, TS, old_stock=old_stock)
+    assert b"script_label" in r.carried and (r.appended, r.commented) == ([], [])
+    got = _labels(r.data)
+    assert removed not in got, "a label the player removed stays removed"
+    assert b"MYOWNLABEL" in got, "never removes one of theirs"
+    assert set(got) == (set(_labels(mine)) | set(new)), "exactly theirs plus the pin's new labels"
+    assert sorted(v for _n, v in r.added) == sorted(new)
+    assert len(got) == len(set(got)), "no label twice"
+    assert ti.warnings(r.data, known) == []
+
+
+@_NEEDS_RELEASES
+def test_an_emptied_label_set_from_a_known_release_gets_only_the_new_labels():
+    """Owner 2026-11-24 (A): a player of a known release who deleted EVERY script_label line keeps that choice and gets
+    only the labels new in the pin (5.6: WILLYFREE2, GIMMETECH2), not the whole stock set; every other setting they
+    left out still takes its stock value."""
+    old = (_REFS / "thinker-release" / PREVIOUS / "thinker.ini").read_bytes()
+    stock = (_REFS / "thinker-release" / td.PIN_TAG / "thinker.ini").read_bytes()
+    known = {k.encode() for k in td.KNOWN_KEYS}
+    old_stock, pin_stock = td.STOCK_VALUES[PREVIOUS], td.STOCK_VALUES[td.PIN_TAG]
+    new = sorted(v.upper().encode() for v in pin_stock["script_label"] if v not in old_stock["script_label"])
+    lines = old.split(b"\r\n")
+    mine = b"\r\n".join(l for l in lines if not l.startswith(b"script_label="))
+    assert _labels(mine) == [] and mine != old
+    r = ti.merge(mine, stock, known, TS, old_stock=old_stock)
+    assert sorted(_labels(r.data)) == new == sorted(v for _n, v in r.added)
+    assert (r.carried, r.appended, r.commented) == ([], [], [])
+    # everything else is the stock file: only the script_label lines differ
+    rest = lambda d: [l for l in d.split(b"\r\n") if not l.startswith(b"script_label=")]
+    assert rest(r.data) == rest(stock)
+    assert ti.warnings(r.data, known) == []
+    # from an unknown build the same file gets the whole stock set (nothing known about their release)
+    r = ti.merge(mine, stock, known, TS, old_stock=None)
+    assert sorted(_labels(r.data)) == sorted(_labels(stock))
+
+
+@_NEEDS_RELEASES
+def test_an_unknown_previous_build_gets_every_stock_label_it_lacks():
+    """Owner 2026-11-24: from a development or unrecognised build (its stock set unknown, old_stock=None) the carried
+    set gets every stock label it lacks; nothing of theirs is removed."""
+    old = (_REFS / "thinker-release" / PREVIOUS / "thinker.ini").read_bytes()
+    stock = (_REFS / "thinker-release" / td.PIN_TAG / "thinker.ini").read_bytes()
+    known = {k.encode() for k in td.KNOWN_KEYS}
+    first = td.STOCK_VALUES[PREVIOUS]["script_label"][0].encode()
+    mine = old.replace(b"\r\nscript_label=" + first + b"\r\n", b"\r\nscript_label=MYOWNLABEL\r\n", 1)
+    r = ti.merge(mine, stock, known, TS, old_stock=None)
+    got = set(_labels(r.data))
+    assert got == set(_labels(mine)) | set(_labels(stock)), "theirs plus every stock label they lack"
+    assert first.upper() in got and b"MYOWNLABEL" in got
+    assert {b"WILLYFREE2", b"GIMMETECH2"} <= got
+    assert ti.warnings(r.data, known) == []
+
+
+def test_a_stock_set_group_with_continuations_adds_only_its_new_values():
+    """A stock group `script_label=AAA` + continuation `NEW`: a player who removed AAA (their release had it) gets NEW
+    only, as its own key line -- never the whole group back (final review 2026-11-24)."""
+    stock = b"[thinker]\r\nscript_label=AAA\r\n  NEW\r\nvideo_mode=0\r\n"
+    known = {b"script_label", b"video_mode"}
+    r = ti.merge(b"[thinker]\r\nscript_label=ZZZ\r\n", stock, known, "5.6", old_stock={"script_label": ["AAA"]})
+    assert sorted(_labels(r.data)) == [b"NEW", b"ZZZ"] and [v for _n, v in r.added] == [b"NEW"]
+    assert ti.warnings(r.data, known) == []
+
+
+def test_a_set_key_merge_adds_nothing_when_nothing_is_new():
+    """A set already holding every stock label, or a stock set the player's release already had, adds nothing."""
+    stock = b"[thinker]\r\nscript_label=AAA\r\nscript_label=BBB\r\n"
+    known = {b"script_label"}
+    r = ti.merge(b"[thinker]\r\nscript_label=BBB\r\nscript_label=AAA\r\nscript_label=CCC\r\n", stock, known, "5.6",
+                 old_stock=None)
+    assert r.added == [] and sorted(_labels(r.data)) == [b"AAA", b"BBB", b"CCC"]
+    # the player removed AAA; their release's stock already had AAA and BBB: AAA stays removed
+    r = ti.merge(b"[thinker]\r\nscript_label=BBB\r\n", stock, known, "5.6", old_stock={"script_label": ["AAA", "BBB"]})
+    assert r.added == [] and _labels(r.data) == [b"BBB"]
+    # case and spaces as Thinker compares them (strupr(strtrim)): " aaa " is AAA
+    r = ti.merge(b"[thinker]\r\nscript_label= aaa \r\n", stock, known, "5.6", old_stock={"script_label": ["AAA"]})
+    assert [v for _n, v in r.added] == [b"BBB"]
 
 
 

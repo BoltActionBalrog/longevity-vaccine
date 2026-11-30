@@ -854,5 +854,5 @@ def test_no_thinker_write_touches_the_landing_sites(thinker, bak_path, need_loca
     hits = [(hex(w.addr), w.kind) for w in thinker["writes"] for lo, hi in ((HEAD, BODY + 9), (COUNT, COUNT + 0x26))
             if w.addr < hi and lo < w.addr + max(1, T.footprint(w, img))]
     assert hits == []
-    dll = need_local(ROOT.parent / "refs" / "thinker-release" / "v5.5" / "thinker.dll", "the Thinker 5.5 release").read_bytes()
+    dll = need_local(T.pinned_thinker_dll(), "the pinned Thinker release").read_bytes()
     assert [i for i in range(len(dll) - 3) if HEAD <= struct.unpack_from("<I", dll, i)[0] < BODY + 9] == []

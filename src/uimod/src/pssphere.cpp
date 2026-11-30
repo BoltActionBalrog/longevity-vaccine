@@ -61,6 +61,7 @@
 #include "pslabel_core.h"    // which PSYCH-tab row labels skip Thinker's relabel
 #include "thinkercompat.h"   // ThinkerRange(): every Thinker target we chain must lie inside thinker.dll
 #include "thinkerversion.h"  // ThinkerPresent() / ThinkerOnPin(): the startup check's one decision
+#include "uimodlog.h"
 
 void UimodLog(const char* msg);   // init.cpp
 
@@ -289,7 +290,7 @@ void ThinkerCheck(bool inGame)
         if (BYTE* compute = ThinkerBranchTarget(c, 0xE9)) {
             g_computeNext = reinterpret_cast<FInt>(compute);
             Branch(c, 0xE9, &WrapBaseCompute);
-            UimodLog("[uimod] pssphere: Thinker: base_energy 0x4EB560 and base_compute 0x4EC3B0 are its jumps -> both "
+            UimodDbg("[uimod] pssphere: Thinker: base_energy 0x4EB560 and base_compute 0x4EC3B0 are its jumps -> both "
                      "chained; the would-be psych runs through Thinker's mod_base_energy after its base_compute\n");
             // Thinker's PSYCH-tab label append (its relabel of a sphere / stapled base's rows, and the captured-base
             // countdown) is chained, with the relabel squashed where row 4 holds our would-be totals.
@@ -297,7 +298,7 @@ void ThinkerCheck(bool inGame)
             if (BYTE* label = ThinkerBranchTarget(s, 0xE8)) {
                 g_labelNext = reinterpret_cast<FLabel>(label);
                 Branch(s, 0xE8, &PsychLabelChain);
-                UimodLog("[uimod] pssphere: Thinker: its PSYCH-tab label append at 0x408DBD is chained -> a sphere / "
+                UimodDbg("[uimod] pssphere: Thinker: its PSYCH-tab label append at 0x408DBD is chained -> a sphere / "
                          "stapled base keeps its own row labels over our would-be totals; every other label is Thinker's\n");
             } else {
                 UimodLog("[uimod] pssphere: Thinker: 0x408DBD is not a call into thinker.dll -> the PSYCH-tab labels "
@@ -325,7 +326,7 @@ void ThinkerCheck(bool inGame)
     // leftover faces there).
     if (AllNops(At(kVA_SuperAlienSite), sizeof kSuperAlien) && AllNops(At(kVA_SuperHumanSite), sizeof kSuperHuman)) {
         g_superNoped = true;
-        UimodLog("[uimod] pssphere: Thinker: draw_pop's superdrone faces are NOPed by Thinker -> the vanilla bytes are "
+        UimodDbg("[uimod] pssphere: Thinker: draw_pop's superdrone faces are NOPed by Thinker -> the vanilla bytes are "
                  "put back only while the row draws our would-be totals\n");
     }
 }

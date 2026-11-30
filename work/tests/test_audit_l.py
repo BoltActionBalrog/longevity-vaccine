@@ -21,7 +21,9 @@ import install as inst              # noqa: E402
 import installer_exit as ix         # noqa: E402
 import patch_helptext as ph         # noqa: E402
 import safe_fs                      # noqa: E402
+import thinker_data as td           # noqa: E402
 import thinker_flow as tf           # noqa: E402
+from test_thinker_flow import TS  # noqa: E402
 import thinker_state as st          # noqa: E402
 import thinker_update as tu         # noqa: E402
 from test_audit_k import patched_help, stock_help  # noqa: E402
@@ -46,8 +48,8 @@ def _update(tmp_path, files: dict):
     game = _folder(tmp_path / "game", {**OLD, **files})
     staged_dir = _folder(tmp_path / "staged", NEW)
     staged = {rel: staged_dir.joinpath(*rel.split("/")) for rel in NEW}
-    p = tu.plan(game, "5.5.0", staged, known=KNOWN, old_stock=None, ts="5.5", from_label=V54)
-    prep = tf.Prepared(game, tf.compiled_pin(), tf.compiled_meta(), types.SimpleNamespace(label=V54), p, "5.5", st.UP)
+    p = tu.plan(game, td.PIN_VERSION, staged, known=KNOWN, old_stock=None, ts=TS, from_label=V54)
+    prep = tf.Prepared(game, tf.compiled_pin(), tf.compiled_meta(), types.SimpleNamespace(label=V54), p, TS, st.UP)
     return game, prep
 
 
@@ -155,7 +157,7 @@ class _Exclusive:
 
 @windows
 def test_a_failed_help_restore_keeps_the_marked_record_and_says_nothing_false(tmp_path, monkeypatch, capsys):
-    """U3: our Thinker 5.5, whose smac_mod\\helpx.txt (the release's stock text) Longevity Vaccine patched; the
+    """U3: our pinned Thinker, whose smac_mod\\helpx.txt (the release's stock text) Longevity Vaccine patched; the
     uninstall's restore of it fails."""
     import hashlib
     files = {**NEW, H: stock_help(), "Changelog.md": b"what's new"}
