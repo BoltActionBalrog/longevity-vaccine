@@ -125,6 +125,7 @@
     <ClCompile Include="src\riotfix.cpp" />
     <ClCompile Include="src\basehd.cpp" />
     <ClCompile Include="src\objecthd.cpp" />
+    <ClCompile Include="src\flaghd.cpp" />
     <ClCompile Include="src\menuhd.cpp" />
     <ClCompile Include="src\terrainhd.cpp" />
     <ClCompile Include="src\rowindent.cpp" />
@@ -144,6 +145,7 @@
     <ClInclude Include="src\basehd_law.h" />
     <ClInclude Include="src\hdpack.h" />
     <ClInclude Include="src\objecthd.h" />
+    <ClInclude Include="src\flaghd.h" />
     <ClInclude Include="src\objecthd_table.h" />
     <ClInclude Include="src\menuhd.h" />
     <ClInclude Include="src\menuhd_law.h" />

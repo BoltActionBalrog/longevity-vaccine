@@ -37,6 +37,7 @@
 #include "riotfix.h"
 #include "basehd.h"
 #include "objecthd.h"
+#include "flaghd.h"
 #include "menuhd.h"
 #include "terrainhd.h"
 #include "blinkfix.h"
@@ -409,6 +410,11 @@ extern "C" void __stdcall Init(HMODULE self)
     // or without the Longevity tab; "HD Map Objects" in Longevity Mod Preferences ([UIMod] ObjectHD) switches it
     // live, and off holds no memory. 36 byte-checked E8 retargets. See objecthd.cpp.
     InstallObjectHd();
+
+    // Drop-in HD unit markers: <game>\terrain\flags_x8.pcx (the 28 unit markers at 8x) replaces the box with the health
+    // bar beside each unit. Nothing is patched without a usable pack or without the Longevity tab; "HD Unit Markers"
+    // there ([UIMod] FlagHD) switches it live. Two byte-checked E8 retargets in veh_draw. See flaghd.cpp.
+    InstallFlagHd();
 
     // Drop-in HD terrain textures: <game>\terrain\texture_x8.pcx (TEXTURE.PCX at 8x) replaces the ground textures
     // wherever the terrain is drawn, at one level for the session (2x / 4x / 8x from the screen's deepest zoom).
