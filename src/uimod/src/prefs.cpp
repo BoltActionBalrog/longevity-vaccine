@@ -55,6 +55,7 @@
 #include "update.h"
 #include "basehd.h"
 #include "objecthd.h"
+#include "flaghd.h"
 #include "menuhd.h"
 #include "terrainhd.h"
 
@@ -231,6 +232,7 @@ struct ArtRow { const char* text; bool (*avail)(); int (*get)(); void (*set)(int
 const ArtRow kArtRows[] = {
     { "HD Base Sprites", &BaseHdAvailable, &BaseHdGet, &BaseHdSet, &BaseHdSave, kBaseHdDefault },   // basehd.cpp, [UIMod] BaseHD
     { "HD Map Objects", &ObjectHdAvailable, &ObjectHdGet, &ObjectHdSet, &ObjectHdSave, kObjectHdDefault },   // objecthd.cpp, [UIMod] ObjectHD
+    { "HD Unit Markers", &FlagHdAvailable, &FlagHdGet, &FlagHdSet, &FlagHdSave, kFlagHdDefault },   // flaghd.cpp, [UIMod] FlagHD
     { "HD Main Menu", &MenuHdAvailable, &MenuHdGet, &MenuHdSet, &MenuHdSave, kMenuHdDefault },   // menuhd.cpp, [UIMod] MenuHD
     { "HD Terrain", &TerrainHdAvailable, &TerrainHdGet, &TerrainHdSet, &TerrainHdSave, kTerrainHdDefault },   // terrainhd.cpp, [UIMod] TerrainHD
 };
