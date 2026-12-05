@@ -1,7 +1,8 @@
 """uimod's music fixes (src/uimod/src/musicfix.cpp, movie.cpp GameSoundHold) against the pristine exe.
 
-musicfix: desktop_close's first call (`call DesignWin_reset` at 0x58EFF5) is redirected to a stub that
-destroys g_music the way load_music does.  GameSoundHold: the in-process movie player brackets playback
+musicfix: the entry of mapwin_system_shutdown (0x4710E0, reached by every desktop teardown, the engine's and Thinker
+5.6's own desktop_close) is detoured to a stub that destroys g_music the way load_music does (the detour's soundness:
+test_entry_detours.py).  GameSoundHold: the in-process movie player brackets playback
 with the calls the native player (set_video_mode 0x4BEA50) makes on the sound manager.
 The addresses and bytes in the sources must be the ones the pristine exe carries.
 """
@@ -28,7 +29,7 @@ FIX = (SRC_DIR / "musicfix.cpp").read_text(encoding="utf-8")
 MOVIE = (SRC_DIR / "movie.cpp").read_text(encoding="utf-8")
 INIT = (SRC_DIR / "init.cpp").read_text(encoding="utf-8")
 
-DESKTOP_CLOSE, RESET_CALL, DESIGN_RESET, MUSIC = 0x58EFF0, 0x58EFF5, 0x43C1A0, 0x74DAA0
+SHUTDOWN, MUSIC = 0x4710E0, 0x74DAA0
 SOUND_MGR, SUSPEND, RESUME, PAUSE, UNPAUSE, PREFS_GET2 = 0x90D978, 0x4C4FC0, 0x4C4FD0, 0x4C51D0, 0x4C51C0, 0x59DB40
 
 
@@ -48,18 +49,17 @@ def call_target(pe, va):
 
 
 def test_port_carries_the_sites_and_bytes():
-    assert "kVA_ResetCall     = 0x58EFF5" in FIX and "kVA_DesignReset   = 0x43C1A0" in FIX
-    assert "kVA_Music         = 0x74DAA0" in FIX and "{ 0xE8, 0xA6, 0xD1, 0xEA, 0xFF }" in FIX
+    assert "kVA_MapwinShutdown = 0x4710E0" in FIX and "kVA_Music          = 0x74DAA0" in FIX
+    assert "{ 0x56, 0x57, 0xBF, 0x3C, 0x3C, 0x7D, 0x00 }" in FIX
     assert "kVA_SoundMgr     = 0x0090D978" in MOVIE and "kVA_PrefsGet2    = 0x0059DB40" in MOVIE
     assert "kVA_SndSuspend   = 0x004C4FC0" in MOVIE and "kVA_SndResume    = 0x004C4FD0" in MOVIE
     assert "kVA_SndPause     = 0x004C51D0" in MOVIE and "kVA_SndUnpause   = 0x004C51C0" in MOVIE
     assert "InstallMusicFix();" in INIT
 
 
-def test_desktop_close_site_is_the_designwin_reset_call(pe):
-    assert rd(pe, DESKTOP_CLOSE, 5) == bytes.fromhex("B9B0F27100")          # mov ecx, DesignWin
-    assert rd(pe, RESET_CALL, 5) == bytes.fromhex("E8A6D1EAFF")
-    assert call_target(pe, RESET_CALL) == DESIGN_RESET
+def test_the_engine_desktop_close_calls_the_detoured_shutdown(pe):
+    # desktop_close 0x58EFF0: ...; call mapwin_system_shutdown at 0x58F004 (the quit-to-menu teardown without Thinker)
+    assert call_target(pe, 0x58F004) == SHUTDOWN
 
 
 def test_stub_destroys_the_music_as_load_music_does(pe):

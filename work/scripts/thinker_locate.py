@@ -26,7 +26,10 @@ import capstone
 import pefile
 
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_DLL = Path(r"D:\SmacxThinker\game\thinker.dll")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import thinker_overlap  # noqa: E402
+
+DEFAULT_DLL = thinker_overlap.pinned_thinker_dll()    # the official release of the pinned tag
 DEFAULT_MAP = ROOT / "work" / "_thinker_symbols_5.5.json"
 
 ENGINE_LO, ENGINE_HI = 0x400000, 0xA00000

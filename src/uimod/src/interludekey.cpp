@@ -1,7 +1,7 @@
 // interludekey.cpp -- the keystroke that closes a story interlude no longer leaks to the map.
 //
 // BASE-GAME BUG (user 2026-10-30, reproduced on the unmodded exe; traced with work\scripts\hook_interlude_esc.js,
-// mechanism verified by the audit's disassembly): a story interlude (interlude 0x5230E0 -> load_credits_b 0x45F2E0)
+// mechanism verified by the audit's disassembly): a story interlude (interlude 0x5230E0 -> Interlude_exec 0x45F2E0)
 // is a modal GraphicWin of the InterludeWin class (vtable 0x66C708, a stack object in interlude()). WinProc 0x5F0650
 // hands WM_KEYDOWN to the active target's on_key_message (vtbl+0x138 Win_on_key 0x5F5D10); for a char-producing key
 // the key dispatcher 0x5EEB90 skips Win_key_default and calls the window's raw on_keydown (vtbl+0x68) -- for an
@@ -21,6 +21,7 @@
 // when those bytes differ. Works on the unpatched and the PRACX exe alike (no cave, no patcher artifact).
 
 #include "interludekey.h"
+#include "uimodlog.h"
 
 #include <windows.h>
 #include <cstdint>
@@ -64,7 +65,7 @@ LRESULT CALLBACK GetMsgProc(int code, WPARAM wParam, LPARAM lParam)
                 // the key-down closed the interlude: its character must not reach whatever is active now
                 m->message = WM_NULL;
                 if (++g_swallowed == 1)
-                    UimodLog("[uimod] interludekey: swallowed the character of the keystroke that closed an interlude "
+                    UimodDbg("[uimod] interludekey: swallowed the character of the keystroke that closed an interlude "
                              "(base-game bug: it reached the map and opened the game menu)\n");
             }
             g_armedWin = nullptr; g_armedHwnd = nullptr;

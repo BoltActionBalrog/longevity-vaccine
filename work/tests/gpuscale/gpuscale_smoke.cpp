@@ -9,6 +9,8 @@
 #include "../../../src/uimod/src/lineoverlay.h"
 
 void UimodLog(const char* msg) { std::fputs(msg, stdout); }
+bool UimodDebugLogOn() { return true; }                           // uimodlog.h's gate: the smoke shows every line
+void UimodDbg(const char* msg) { UimodLog(msg); }
 
 int main()
 {

@@ -1,4 +1,4 @@
-// uimod "Longevity Mod Preferences" -- a new tab in the game's Preferences window with a
+// uimod "Longevity Preferences" -- a new tab in the game's Preferences window with a
 // font-scale slider for the on-map base-name/landmark labels.
 //
 // The slider interpolates the map-label font size between PRISTINE (left, pct=0: the
@@ -10,8 +10,8 @@
 // "Alpha Centauri.ini" (same section as the movie player's UpscaledVideos).
 //
 // UI mechanism (ground truth from the PrefWin decompiles, 2026-07-12 session):
-//   * PrefWin (static @ 0x8578D8, vtable 0x66D424) builds in PrefWin_build (0x48D840, sole caller
-//     desktop_init @ 0x58EED5) -- AGAIN on every game load, tearing our widgets down (see BuildWidgets). Tab buttons are FlatButtons
+//   * PrefWin (static @ 0x8578D8, vtable 0x66D424) builds in PrefWin_build (0x48D840, called by the engine's
+//     desktop_init @ 0x58EED5 or Thinker 5.6's own; its entry is detoured) -- AGAIN on every game load, tearing our widgets down (see BuildWidgets). Tab buttons are FlatButtons
 //     (ids 0..5, y pitch 0x16) in ButtonGroup 0x8577F0; Gamma Correction (id 6) sits at
 //     y0+0x9A leaving one blank row after Map Preferences (y0+0x6E).
 //   * We patch (byte-checked, at Init time -- the DLL loads before desktop_init):
@@ -45,6 +45,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <intrin.h>
+#pragma intrinsic(_ReturnAddress)
 
 #include "prefs.h"
 #include "aivis.h"
@@ -53,6 +55,8 @@
 #include "dragdelay.h"
 #include "modernctl.h"
 #include "update.h"
+#include "thinkerversion.h"   // ThinkerPresent / ThinkerOnPin: why a gameplay row is unavailable
+#include "uimodlog.h"
 #include "basehd.h"
 #include "objecthd.h"
 #include "menuhd.h"
@@ -71,8 +75,12 @@ constexpr uintptr_t kVA_PrefWin        = 0x008578D8;  // PrefWin object (Graphic
 constexpr uintptr_t kVA_PrefWinVtbl    = 0x0066D424;  // PrefWin class vtable (.rdata)
 constexpr uintptr_t kVA_PrefTabGroup   = 0x008577F0;  // the 6-tab ButtonGroup static
 constexpr uintptr_t kVA_GammaAddImm    = 0x0048DD01;  // ADD EDX,0x9A (imm32 at +2)
-constexpr uintptr_t kVA_BuildCallSite  = 0x0058EED5;  // desktop_init: E8 -> PrefWin_build
-constexpr uintptr_t kVA_PrefWinBuild   = 0x0048D840;
+constexpr uintptr_t kVA_PrefWinBuild   = 0x0048D840;  // thiscall, no args, plain ret; its ENTRY is detoured (below)
+constexpr uintptr_t kVA_DesktopInit    = 0x0058EE60;  // cdecl desktop_init(flag): the engine's, or Thinker's E9 there
+// The two engine calls of desktop_init that are NOT a game start (Console menu 0x20D; 0x515430). Their return
+// addresses are what AiVisOnGameStart tells apart.
+constexpr uintptr_t kVA_DesktopInitNotStart1 = 0x0051C5D4;   // returns to 0x51C5D9
+constexpr uintptr_t kVA_DesktopInitNotStart2 = 0x0051543C;   // returns to 0x515441
 
 // engine widget API (all __thiscall)
 constexpr uintptr_t kVA_FindFont       = 0x005882F0;  // cdecl(size, variant) -> Font*
@@ -204,16 +212,19 @@ constexpr int  kSliderFrameRows = 2;     // our slider frame holds two rows (the
 constexpr int  kSliderBlockDy = (4 - kSliderFrameRows) * kAudioRowPitch;   // ... and sits 44 native lower, same bottom edge
 constexpr int  kSliderFrameH  = kSliderFrameRows * kAudioRowPitch + 4;     // 48 native (the audio frame: 4*22 + 4 = 92)
 constexpr int  kMoreRowDy = 0x17;       // the stock More button sits on the Cancel button's row (PrefWin_build: y0 - 0x17, buttons 0x17 apart) ...
-constexpr int  kSliderY   = kSliderBlockDy - kMoreRowDy;   // ... so our slider block sits one button row higher, clear of it
+constexpr int  kMoreGapDy = 6;          // ... plus room so More stands clear (owner 2026-11-14): frame bottom 350, More top 360 --
+                                        // scaling_laws.PREF_DLL_MORE_GAP / PREF_FRAME_NATIVE["dll"] (the baked frame tables)
+constexpr int  kSliderY   = kSliderBlockDy - kMoreRowDy - kMoreGapDy;   // ... so our slider block sits above it: 15
 // camera rows (modernctl.cpp): the map stays put on a left click / when a base closes
 constexpr int  kClickViewChkId = 0x76;   // "Left Click Doesn't Recenter the Map" ([UIMod] ClickKeepsView)
 constexpr int  kBaseViewChkId  = 0x77;   // "Closing a Base Never Recenters Map" ([UIMod] BaseCloseKeepsView)
 constexpr int  kClipChkId      = 0x78;   // "Constrain Mouse to Window" nested under the display-mode row ([UIMod] ConstrainMouse,
                                          // vidmode.cpp); dimmed and inert outside Fullscreen
-// The page's second page, "HD art" (one row per drop-in art pack whose hook is installed), behind the STOCK "More"
-// button (PrefWin_btn_more, id 0x5E: PrefWin_on_command 0x491400's More case 0x4914B0 flips tab 2 <-> 6 with it, and the show/hide
-// switches 0x48FFB0 / 0x490140 show it on those two tabs only). On our tab we show it ourselves and take its click
-// (WrapCommand); its own case never runs there. Row ids 0x7A..0x7F are the art rows (kArtRows); next free 0x80
+// The tab's second page (replacement art) behind the STOCK "More" button (PrefWin_btn_more, id 0x5E:
+// PrefWin_on_command 0x491400's More case 0x4914B0 flips tab 2 <-> 6 with it, and the show/hide switches 0x48FFB0 /
+// 0x490140 show it on those two tabs only). On our tab we show it ourselves and take its click (WrapCommand); its own
+// case never runs there. The mechanism is the contributor's (longevity-vaccine PR #2); row ids 0x7A..0x7F stay free for
+// its HD art rows, so "Hide Move Line" takes 0x80; next free 0x81
 constexpr int  kMoreBtnId   = 0x5E;
 constexpr uintptr_t kVA_MoreBtn = 0x00872140;   // PrefWin_btn_more (PrefWin +0x1A868)
 // Its caption: PrefWin_show_cur_page 0x490140 sets it at every show, BaseButton_set_name 0x6074E0 with
@@ -224,6 +235,7 @@ constexpr uintptr_t kVA_TextTable   = 0x009B90D8;   // TextTable: the labels' st
 constexpr uintptr_t kVA_StringsGet  = 0x006169A0;   // Strings_get: thiscall (Strings*, char*) RET 4
 constexpr uintptr_t kVA_BtnSetName  = 0x006074E0;   // BaseButton_set_name: thiscall (button, const char*)
 constexpr int  kLabelMore = 1088, kLabelBack = 664;
+constexpr int  kHideLineChkId = 0x80;    // "Hide Move Line" nested under Modern Control Set ([UIMod] HideMoveLine, modernctl.cpp)
 constexpr int  kArtChkId0   = 0x7A;
 constexpr int  kArtRowMax   = 6;
 struct ArtRow { const char* text; bool (*avail)(); int (*get)(); void (*set)(int); void (*save)(); int def; };
@@ -242,12 +254,14 @@ constexpr int  kSbValueOfs = 0xA2C;      // ScrollBar raw position; +0xA20/+0xA2
 constexpr int  kModeCells  = 3;
 constexpr int  kModeRow    = 0;          // the page's first row ...
 constexpr int  kOptRow0    = 1;          // ... "Constrain Mouse to Window" nested under it (neither without PRACX's window code),
-                                         // then the option rows.  15 row INDICES (0..14) fit above the two-row slider frame:
-                                         // with PRACX the mode + clip rows take 0..1 and the 13 option rows (BuildWidgets' k = 0..12)
-                                         // take 2..14 -- ZERO slack; the overlap log in BuildWidgets is the guard
+                                         // then page 1's option lines.  At vanilla's 22-native pitch, with PRACX the mode + clip rows
+                                         // take lines 0..1 and the 10 option lines 2..11 (the Modern children share one), ending at
+                                         // 276 above the slider frame's top 302 -- one more line would still fit (14 native slack
+                                         // after it); scaling_laws.PREF_LONGEVITY_PAGE1_LINES; the overlap log in BuildWidgets guards
 constexpr uintptr_t kVA_WinIsVisible = 0x005F7E90;   // Win_is_visible: thiscall(ecx=Win) -> int
 constexpr int  kChkSubIndent = 18;       // a sub-option row sits one box width (native) to the right of its parent
-constexpr int  kChkRowPitch = 20;         // row-to-row pitch (native): the stock CheckList rowH, logged live as 50 px at g=40 (chkrow line in uimod.log)
+constexpr int  kChkRowPitch = 22;         // row-to-row pitch (native): vanilla's own option rows (19-row bar + 3 gap), owner 2026-11-14
+                                          // (it was 20 while one page held every row) -- scaling_laws.PREF_LONGEVITY_ROW_PITCH
 constexpr int  kChkRowDy   = 3;           // box top = TabY0 + 3 (native): the stock box is 18 native tall with the same
                                           // bottom as ours (17), so ours sits one native higher; the text keeps its place (+1)
 constexpr int  kChkTextDy  = 3;           // label cell y inside the row (native): 1 measured ~2 native high vs the stock rows at 4K/1600/1920 (user AB shots 2026-09-13)
@@ -289,7 +303,7 @@ BYTE* At(uintptr_t va)
 template <typename T> T Rd(uintptr_t va) { return *reinterpret_cast<T*>(At(va)); }
 template <typename T> void Wr(uintptr_t va, T v) { *reinterpret_cast<T*>(At(va)) = v; }
 
-void Dbg(const char* s) { UimodLog(s); }
+void LogLine(const char* s) { UimodLog(s); }   // a player's line (the development ones go through UimodDbg)
 
 void IniPath(char* out, size_t n)
 {
@@ -389,6 +403,7 @@ struct alignas(16) Widgets {
     BYTE markcheck[0xC00];   // the "Show Alert Icon on Detected Cloaked Units" row: ditto
     BYTE moderncheck[0xC00]; // the "Modern Control Set" row (modernctl.cpp): ditto
     BYTE rcmovecheck[0xC00]; // "Right-Click Drags to Move", nested under it: ditto
+    BYTE hidelinecheck[0xC00]; // "Hide Move Line", nested under it after Right-Click Drags to Move: ditto
     BYTE dragcell[kDragCells][0xC00];   // "Middle-Click Drags Map" / "Right-Click Drags Map", side by side on one line: ditto
     BYTE clickview[0xC00];   // "Left Click Doesn't Recenter the Map" (modernctl.cpp camera options): ditto
     BYTE baseview[0xC00];    // "Closing a Base Never Recenters Map": ditto
@@ -418,8 +433,12 @@ const char kCargoChkText[] = "Cloaked Transport Hides Its Cargo";
 const char kMarkChkText[] = "Show Alert Icon on Detected Cloaked Units";
 const char kModernChkText[] = "Modern Control Set";             // [UIMod] ModernControls (modernctl.cpp)
 const char kRcMoveChkText[] = "Right-Click Drags to Move";      // [UIMod] RightClickDragsToMove, nested under it
+const char kHideLineChkText[] = "Hide Move Line";               // [UIMod] HideMoveLine, nested under it (owner wording 2026-11-14)
 const char* const kDragCellText[kDragCells] = { "Middle-Click Drags Map", "Right-Click Drags Map" };   // [UIMod] MapDragButton 1 / 2
 bool g_modernRow = false;                                       // the Modern Control Set rows exist (modernctl's byte checks passed)
+// Hide Move Line means nothing with Modern off (vanilla's own drag line) or with Right-Click Drags to Move on (the
+// engine's drag line, never hidden): dimmed and inert then, like a child under a parent that is off
+bool HideMoveLineDimmed() { return ModernControlsGet() == 0 || RightClickDragGet() != 0; }
 bool g_dragRow = false;                                         // the map-drag cells exist (PRACX's drag sites bound)
 const char kClickViewText[] = "Left Click Doesn't Recenter the Map";        // [UIMod] ClickKeepsView
 const char kBaseViewText[]  = "Closing a Base Never Recenters Map";         // [UIMod] BaseCloseKeepsView
@@ -430,7 +449,7 @@ const char kCustomChkText[] = "Enable Custom Portraits";        // user wording 
 const char kHdChkText[] = "Use Turovetsky's HD Portrait Pack";   // user wording 2026-10-03, pack renamed 2026-11-06 ([UIMod] HdPortraits)
 bool g_hdRow = false;                                           // the HD row exists (the pack is installed)
 bool g_artRow[kArtRowMax] = {};        // art row i exists (its pack's hook installed; latched at the first build)
-int  g_page = 0;                       // our tab's page: 0 the settings, 1 "HD art" (More flips it; leaving the tab resets it)
+int  g_page = 0;                       // our tab's page: 0 the settings, 1 replacement art (More flips it; leaving the tab resets it)
 bool g_moreShown = false;              // we showed the stock More button on our tab (we hide it again when leaving)
 const char kScanChkText[] = "Add Scanlines";                    // user wording 2026-09-30 ([UIMod] PortraitScanlines)
 const char kAirdropChkText[] = "Air Drops Divert Around Unseen Defenders";   // [UIMod] AirdropDiversion (aivis.cpp)
@@ -482,6 +501,67 @@ void* g_tipSb = nullptr;                             // the slider whose tooltip
 bool  g_holdDisabled = false;
 int   g_greyText = kGreyMid;                         // dimmed row text for a child whose parent is off (palette-matched at build)
 int   g_holdApplied = -1;                            // the arrows' tooltip state: 1 enabled (none), 0 disabled (set), -1 unknown
+
+// ---- gameplay rows switched off by a mismatched Thinker (user 2026-11-14) -----------------------------------------
+// The AI filter with the two rows nested under it, and the air-drop diversion, under a Thinker Mod build this release
+// does not support (reduced mode). Such a row reads UNTICKED, dimmed and inert, whatever is stored, and says why on
+// hover; its stored value is never written while so: OK does not save it and Restore Defaults leaves it. When the
+// supported Thinker is back, the player's own choice comes back as they left it.
+// ONLY the mismatch: under it every effect behind these rows is off (each gates on ThinkerAllows(), and the air-drop
+// diversion is the Thinker half's, pinned-build only). A failed byte check without a mismatch (g_coreOk false) leaves
+// some of them running (the alert mark, the cargo rule, the pod radius do not read g_coreOk), so those rows keep their
+// former look there -- dimmed and inert, showing the stored tick (audit 2026-11-14).
+bool ThinkerMismatched() { return ThinkerPresent() && !ThinkerOnPin(); }
+bool CloakGroupUnavailable() { return ThinkerMismatched() && AiVisForcedOff(); }
+bool AirdropUnavailable() { return ThinkerMismatched() && !AiVisAirdropInstalled(); }
+const char kMismatchTip[] = "Unavailable with mismatched Thinker";   // the engine keeps a strdup'd copy
+// "Cloaked Transport Hides Its Cargo" under ANY Thinker (owner 2026-11-24): its rule lives in the engine's spot_all,
+// which Thinker 5.6 replaces, and it is not ported into Thinker's (aivis.cpp stands it down). It reads like a row of
+// the mismatch case: unticked, dimmed, inert, never saved, kept by Restore Defaults, and says why on hover. Under a
+// mismatched Thinker the whole cloak group's reason (kMismatchTip) is shown instead.
+const char kThinkerTip[] = "Unavailable under Thinker";              // wording approved by the owner 2026-11-24
+bool CargoUnavailable() { return CloakGroupUnavailable() || ThinkerPresent(); }
+const char* CargoTip() { return CloakGroupUnavailable() ? kMismatchTip : kThinkerTip; }
+
+// The mismatch tooltip shows AT ONCE (user 2026-11-14: "Remove the delay in the tooltip for the preference menu when
+// showing the mismatched Thinker tooltip"); every other tooltip keeps the engine's 1000 ms. The four rows carry the
+// text as the engine's per-button bubble (BaseButton_set_bubble_text at build). FlatButton_on_mouse_move (vtbl+0x44,
+// 0x608500) arms a 1000 ms timer whose target is BaseButton_show_bubble(0) when the pointer enters; right after it,
+// RowMouseMove calls that target itself: it stops the timer and shows the bubble over the row. No timer is left
+// armed, so the tooltip cannot appear late. Leaving the row is the engine's: its +0x44 (pointer outside) and +0x48
+// clear the bubble because the row has bubble text; moving to the next row shows that row's at its first move.
+constexpr uintptr_t kVA_BtnShowBubble = 0x00607B30;   // BaseButton_show_bubble: thiscall(int mode) RET 4; 0 = stop the hover timer, show +0xA80 over the button
+constexpr int kBtnSlotMove = 0x44;                     // FlatButton_on_mouse_move: thiscall(x, y) RET 8
+constexpr int kBtnHoverOfs = 0xA74;                    // 1 while the pointer is over the button
+constexpr int kBtnBubbleTextOfs = 0xA80;               // the button's bubble text (strdup'd), or null
+using FBtnMove = void(__fastcall*)(void* self, void* edx, int x, int y);
+FBtnMove g_origRowMove = nullptr;
+
+bool IsMismatchTipRow(const void* w)      // cheap address test first: PrefsBubblePoll runs for every message
+{
+    if (w == static_cast<const void*>(g_w.airdropcheck)) return AirdropUnavailable();
+    if (w == static_cast<const void*>(g_w.cargocheck)) return CargoUnavailable();
+    return (w == static_cast<const void*>(g_w.aicheck) ||
+            w == static_cast<const void*>(g_w.markcheck)) && CloakGroupUnavailable();   // both include ThinkerMismatched()
+}
+
+void __fastcall RowMouseMove(void* self, void* edx, int x, int y)
+{
+    g_origRowMove(self, edx, x, y);
+    if (!IsMismatchTipRow(self)) return;
+    const BYTE* b = static_cast<const BYTE*>(self);
+    if (*reinterpret_cast<const int*>(b + kBtnHoverOfs) != 1 || !*reinterpret_cast<void* const*>(b + kBtnBubbleTextOfs))
+        return;                                                   // not over it (or no text): the engine's own path
+    if (Rd<void*>(kVA_BubbleOwner) == self) return;               // already up: no erase/repaint per mouse move
+    reinterpret_cast<void(__fastcall*)(void*, void*, int)>(At(kVA_BtnShowBubble))(self, nullptr, 0);
+}
+
+// Drops a mismatch tooltip that is still up when its rows go away (tab change, window closed, page rebuilt).
+void RowTipClear()
+{
+    const void* owner = Rd<void*>(kVA_BubbleOwner);
+    if (owner && IsMismatchTipRow(owner)) reinterpret_cast<void(__cdecl*)()>(At(kVA_ClearBubble))();
+}
 
 void* WinVtbl(void* w) { return *reinterpret_cast<void**>(w); }
 void WinShow(void* w)
@@ -592,7 +672,7 @@ void SliderBubbleShow(void* sb)
     lastA = a;
     memcpy(lastText, g_bubbleBuf, sizeof lastText);
     static int logged = 0;
-    if (logged < 4) {                                   // a few samples for the first in-game check
+    if (logged < 4 && UimodDebugLogOn()) {              // a few samples for the first in-game check
         ++logged;
         char msg[200];
         _snprintf_s(msg, sizeof msg, _TRUNCATE,
@@ -770,19 +850,40 @@ void __fastcall CheckContentDraw(void* self, void* /*edx*/)
     int artRow = -1;                     // the "HD art" page's rows
     for (int i = 0; i < kArtRows_n; ++i)
         if (self == static_cast<void*>(g_w.artcheck[i])) artRow = i;
-    const bool on = artRow >= 0 ? kArtRows[artRow].get() != 0
+    const bool hideLineRow = self == static_cast<void*>(g_w.hidelinecheck);
+    // a setting that cannot be in force this session: the AI filter with the two rows nested under it, and the
+    // air-drop diversion, under a Thinker Mod build this release does not support (reduced mode). They also say why
+    // on hover, and are never saved while so (CommitAll): the stored value underneath is not touched.
+    const bool unavailable = cargoRow ? CargoUnavailable() : (aiRow || markRow) ? CloakGroupUnavailable()
+                           : airdropRow ? AirdropUnavailable() : false;
+    // a row that means nothing right now reads dimmed: a child under a parent that is off (the same conditions
+    // WrapCommand ignores its clicks on), Hide Move Line under Right-Click Drags to Move, the right-drag cell while the
+    // right button moves units, the pointer hold outside Fullscreen (the only mode that holds it), a row that cannot
+    // be in force (above, or its sites were not installed). A dimmed row also reads UNCHECKED, whatever it stores
+    // (owner 2026-11-14): its stored value is kept and shows again with the parent.
+    const bool dim = rcRow ? (ModernControlsGet() == 0 || !RightClickDragAvailable())
+                   : hideLineRow ? HideMoveLineDimmed()
+                   : dragCell == 1 ? !MapDragRightAllowed()
+                   : unavailable ? true
+                   : aiRow ? AiVisForcedOff()
+                   : airdropRow ? !AiVisAirdropInstalled()
+                   : (cargoRow || markRow) ? (AiVisGetLocal() == 0 || AiVisForcedOff())
+                   : (hdRow || scanRow) ? PortraitCustomGet() == 0
+                   : clipRow ? !VidModeFullscreenRunning() : false;
+    const bool on = !dim && (artRow >= 0 ? kArtRows[artRow].get() != 0
                   : modeCell >= 0 ? VidModeDetect() == modeCell
                   : aiRow ? AiVisGetLocal() != 0 : cargoRow ? AiVisGetCargoOne() != 0 : markRow ? AiVisGetMark() != 0
                   : modernRow ? ModernControlsGet() != 0 : rcRow ? RightClickDragGet() != 0
-                  : dragCell >= 0 ? (MapDragButtonGet() == kDragCellValue[dragCell] && (dragCell != 1 || MapDragRightAllowed()))
+                  : hideLineRow ? HideMoveLineGet() != 0
+                  : dragCell >= 0 ? MapDragButtonGet() == kDragCellValue[dragCell]
                   : clickViewRow ? ClickKeepsViewGet() != 0 : baseViewRow ? BaseCloseKeepsViewGet() != 0
                   : updRow ? UpdateCheckGet() != 0
                   : customRow ? PortraitCustomGet() != 0 : hdRow ? PortraitHdGet() != 0
-                  : scanRow ? PortraitScanGet() != 0 : airdropRow ? AiVisGetAirdrop() != 0 : VidModeClipGet() != 0;
+                  : scanRow ? PortraitScanGet() != 0 : airdropRow ? AiVisGetAirdrop() != 0 : VidModeClipGet() != 0);
     const char* text = artRow >= 0 ? kArtRows[artRow].text
                      : modeCell >= 0 ? kModeText[modeCell]
                      : aiRow ? kAiChkText : cargoRow ? kCargoChkText : markRow ? kMarkChkText
-                     : modernRow ? kModernChkText : rcRow ? kRcMoveChkText
+                     : modernRow ? kModernChkText : rcRow ? kRcMoveChkText : hideLineRow ? kHideLineChkText
                      : dragCell >= 0 ? kDragCellText[dragCell]
                      : clickViewRow ? kClickViewText : baseViewRow ? kBaseViewText : updRow ? kUpdChkText
                      : customRow ? kCustomChkText : hdRow ? kHdChkText
@@ -812,14 +913,6 @@ void __fastcall CheckContentDraw(void* self, void* /*edx*/)
         f0 = *reinterpret_cast<void**>(At(0x00858338 + kFontSlotOfs));
     if (void* font = f0) {
         reinterpret_cast<FBufSetFont>(At(kVA_BufSetFont))(buf, nullptr, font, nullptr, nullptr, nullptr);
-        // a row that means nothing right now reads dimmed: a child under a parent that is off (the same
-        // conditions WrapCommand ignores its clicks on), the right-drag cell while the right button moves units,
-        // the pointer hold outside Fullscreen (the only mode that holds it)
-        const bool dim = rcRow ? (ModernControlsGet() == 0 || !RightClickDragAvailable())
-                       : dragCell == 1 ? !MapDragRightAllowed()
-                       : (cargoRow || markRow) ? AiVisGetLocal() == 0
-                       : (hdRow || scanRow) ? PortraitCustomGet() == 0
-                       : clipRow ? !VidModeFullscreenRunning() : false;
         reinterpret_cast<FBufSetColor>(At(kVA_BufSetColor))(buf, nullptr, dim ? g_greyText : kChkTextColor, -1, 1, 1);
         const int tx = sc ? (kChkTextDx * g) >> 4 : kChkTextDx;
         // the stock painter's label placement relative to the box (RowLabelY, see kPrefChkList)
@@ -862,7 +955,7 @@ int RowLabelY(int g, const BYTE* rowFont, uintptr_t sprVA)
     }
     static int lastKey = -1;
     const int key = (rowH * 131 + gap) * 131 + descW * 7 + capH * 3 + g;
-    if (key != lastKey) {
+    if (key != lastKey && UimodDebugLogOn()) {
         lastKey = key;
         char msg[256];
         _snprintf_s(msg, sizeof msg, _TRUNCATE,
@@ -878,18 +971,18 @@ int RowLabelY(int g, const BYTE* rowFont, uintptr_t sprVA)
 // Our tab has two fixed pages, flipped by the stock More button (see kMoreBtnId); a setting is always on the same
 // page whatever packs are installed, and rows that are absent close up within their own page:
 //   page 1, how the game runs and plays -- the display-mode row (+ Constrain Mouse), the update row, the mouse group
-//     (Modern Control Set, the map-drag cells, the camera rows), the cloak rules and the airdrop row, in main's
-//     order and positions, then the slider frame (Base Font Size, Drag Hold Time);
+//     (Modern Control Set with Right-Click Drags to Move and Hide Move Line on one line, the map-drag cells, the camera rows), the
+//     cloak rules and the airdrop row, then the slider frame (Base Font Size, Drag Hold Time);
 //   page 2, replacement art -- the portrait group and the HD art rows (kArtRows). Never empty: two portrait rows
 //     always exist.
-// (Assignment: the maintainer, 2026-11-13. One page could not hold the art rows and the More button.)
+// (The owner's fixed split, 2026-11-12/13; the mechanism is the contributor's, longevity-vaccine PR #2.)
 // ForPage1 / ForPage2 visit every BUILT widget of a page: an optional row is never touched unbuilt (zeroed vtable = AV).
 template <typename F> void ForPage1(F f)
 {
     if (g_modeRow) { f(g_w.clipcheck); for (auto& c : g_w.modecheck) f(c); }
     f(g_w.updcheck);
     f(g_w.subbtn);
-    if (g_modernRow) { f(g_w.moderncheck); f(g_w.rcmovecheck); }
+    if (g_modernRow) { f(g_w.moderncheck); f(g_w.rcmovecheck); f(g_w.hidelinecheck); }
     if (g_dragRow) for (auto& c : g_w.dragcell) f(c);
     if (g_cameraRow) { f(g_w.clickview); f(g_w.baseview); }
     f(g_w.aicheck);
@@ -915,6 +1008,7 @@ void HidePage1()
     ForPage1([](void* w) { WinHide(w); });
     SliderBubbleClear();
     SliderTipClear();
+    RowTipClear();               // the mismatch tooltip of a page-1 row (the four reduced-mode rows sit on page 1)
 }
 
 void HidePage2() { ForPage2([](void* w) { WinHide(w); }); }
@@ -931,6 +1025,141 @@ void SetMoreCaption(int i)
     if (text) reinterpret_cast<void(__thiscall*)(void*, const char*)>(At(kVA_BtnSetName))(At(kVA_MoreBtn), text);
 }
 
+// ---- the More / Back button's yellow face (owner 2026-11-14: so it stands out; on every tab that shows it -- ours and
+// the stock Warning Preferences pages -- one button, one look). The face is NOT recoloured at its sprites: on the
+// patched exe the More button (the inclusive top of thunk_pref_btnzoom's range) is drawn through the zoom pipeline,
+// whose stripe regeneration (thunk_btn_devfill, thunk_fe_pair_remap) works on the stock face's exact indices -- teal
+// 0xAE / 0xEE, blue 0xE0 / 0xE1, navy 0xC4 / 0x41 -- so recoloured sprites would bypass it and band (audit
+// 2026-11-14). Instead the More button gets a PRIVATE vtable copy whose +0x30 content_draw runs the stock slot (the
+// whole pipeline) and then maps the finished canvas index for index: every bright bluish face index to the game
+// palette's nearest yellow of the same brightness, the two members of a stripe pair kept distinct so the regenerated
+// stripes survive; the label (index 0, black: label_color -1 keeps the canvas colour BaseButton_init takes from
+// 0x697060, which popups_normal zeroes), the navy outline and anything else untouched. The map is idempotent with the
+// game palette (no yellow it produces is itself a face colour), and the stock draw clears the canvas to the key first,
+// so a repeated pass changes nothing. No resample: the device pattern is
+// exactly the pipeline's.
+constexpr size_t kBufData = 0x54, kBufW = 0x80, kBufH = 0x84, kBufStride = 0x4A8;   // Buffer (h negative = top-down)
+constexpr size_t kCanvasOfs = 0x444;                    // GraphicWin's Buffer
+constexpr uintptr_t kVA_DefaultBtnFrame = 0x009B8E44;   // g_default_btn_frame_sprites: Sprite*[9 * 3], the stock face pieces
+constexpr int    kBtnFrameSlots = 27;
+void* g_moreVtbl[kVtblBytes / 4];                       // the FlatButton vtable copy for the More button
+void (__fastcall* g_moreOrigDraw)(void*, void*) = nullptr;
+BYTE g_moreMap[256];                                    // canvas index -> face colour (identity = untouched)
+BYTE g_moreMapPal[1024];                                // the palette g_moreMap was built from
+bool g_moreMapBuilt = false, g_moreFailed = false;
+
+// The palette index for the yellow of brightness v (v, 0.82v, 0.18v), nearest among the game's own ramps (10..245),
+// never `key` and never `avoid` (a stripe pair's other member, so the pair stays two colours).
+int YellowIndex(const BYTE* pal, int v, int key, int avoid)
+{
+    const int tr = v, tg = v * 82 / 100, tb = v * 18 / 100;
+    int best = -1, bestD = 0x7FFFFFFF;
+    for (int i = 10; i < 246; ++i) {
+        if (i == key || i == avoid) continue;
+        const int dr = pal[i * 4] - tr, dg = pal[i * 4 + 1] - tg, db = pal[i * 4 + 2] - tb;
+        const int d = 2 * dr * dr + 3 * dg * dg + db * db;
+        if (d < bestD) { bestD = d; best = i; }
+    }
+    return best;
+}
+
+void BuildMoreMap(const BYTE* pal)
+{
+    for (int c = 0; c < 256; ++c) g_moreMap[c] = static_cast<BYTE>(c);
+    const int key = Rd<BYTE>(kVA_TransKey);
+    auto face = [&](int c) {                             // a face colour: bright and bluish (not the black label, not navy)
+        const int r = pal[c * 4], g = pal[c * 4 + 1], b = pal[c * 4 + 2];
+        const int v = r > g ? (r > b ? r : b) : (g > b ? g : b);
+        return c != key && v >= 80 && b >= r;
+    };
+    auto vOf = [&](int c) { const int r = pal[c * 4], g = pal[c * 4 + 1], b = pal[c * 4 + 2];
+                            return r > g ? (r > b ? r : b) : (g > b ? g : b); };
+    // the stripe pairs first (each pair's members stay distinct), then every other face index the stock sprites hold
+    const int pairs[2][2] = { { 0xAE, 0xEE }, { 0xE0, 0xE1 } };
+    for (const auto& p : pairs) {
+        // a pair is decided TOGETHER (either member qualifying maps both): the Gamma slider re-gammas this palette,
+        // and a dark setting can drop one member under the brightness test -- half a pair yellow would stripe
+        // teal / yellow (audit round 2)
+        if (!face(p[0]) && !face(p[1])) continue;
+        const int a = YellowIndex(pal, vOf(p[0]), key, -1);
+        const int b = YellowIndex(pal, vOf(p[1]), key, a);
+        if (a >= 0) g_moreMap[p[0]] = static_cast<BYTE>(a);
+        if (b >= 0) g_moreMap[p[1]] = static_cast<BYTE>(b);
+    }
+    void* const* def = reinterpret_cast<void* const*>(At(kVA_DefaultBtnFrame));
+    for (int i = 0; i < kBtnFrameSlots; ++i) {
+        const BYTE* s = static_cast<const BYTE*>(def[i]);
+        if (!s || *reinterpret_cast<void* const*>(s) != nullptr) continue;   // file-backed (name set): the blit reads the file
+        const BYTE* bits = *reinterpret_cast<BYTE* const*>(s + 4);
+        const int pitch = *reinterpret_cast<const int*>(s + 0xC), h = *reinterpret_cast<const int*>(s + 0x14);
+        if (!bits || pitch <= 0 || pitch > 4096 || h <= 0 || h > 4096) continue;   // a file-backed piece: its pixels unknown
+        for (int p = 0; p < pitch * h; ++p) {
+            const int c = bits[p];
+            if (g_moreMap[c] != c || !face(c)) continue;
+            const int y = YellowIndex(pal, vOf(c), key, -1);
+            if (y >= 0) g_moreMap[c] = static_cast<BYTE>(y);
+        }
+    }
+}
+
+void __fastcall MoreContentDraw(void* self, void* edx)
+{
+    g_moreOrigDraw(self, edx);                           // the stock face through the zoom / stripe pipeline, then the label
+    const BYTE* pal = At(kVA_GamePalette);
+    if (!g_moreMapBuilt || memcmp(g_moreMapPal, pal, sizeof g_moreMapPal) != 0) {   // a palette change (gamma) rebuilds it
+        memcpy(g_moreMapPal, pal, sizeof g_moreMapPal);
+        BuildMoreMap(pal);
+        g_moreMapBuilt = true;
+    }
+    BYTE* buf = static_cast<BYTE*>(self) + kCanvasOfs;
+    BYTE* data = *reinterpret_cast<BYTE**>(buf + kBufData);
+    const int w = *reinterpret_cast<int*>(buf + kBufW), h = -*reinterpret_cast<int*>(buf + kBufH);
+    const int stride = *reinterpret_cast<int*>(buf + kBufStride);
+    if (!data || w <= 0 || h <= 0 || w > 4096 || h > 4096 || stride < w) return;
+    for (int y = 0; y < h; ++y) {
+        BYTE* row = data + static_cast<size_t>(y) * stride;
+        for (int x = 0; x < w; ++x) row[x] = g_moreMap[row[x]];
+    }
+}
+
+// Points the More button at its private vtable (idempotent; every PrefWin build and refresh). A vtable that is
+// neither the stock FlatButton one nor ours means someone else owns the button: left alone.
+void ApplyYellowMore()
+{
+    if (g_moreFailed) return;
+    void** vp = reinterpret_cast<void**>(At(kVA_MoreBtn));
+    if (*vp == static_cast<void*>(g_moreVtbl)) return;
+    if (*vp != static_cast<void*>(At(kVA_FlatBtnVtbl))) {
+        LogLine("[uimod] prefs: More button vtable is not the stock FlatButton one -> yellow face skipped\n");
+        g_moreFailed = true;
+        return;
+    }
+    if (!g_moreOrigDraw) {
+        memcpy(g_moreVtbl, At(kVA_FlatBtnVtbl), kVtblBytes);   // incl. the patched exe's +0x30 (thunk_pref_btnzoom)
+        g_moreOrigDraw = reinterpret_cast<void(__fastcall*)(void*, void*)>(g_moreVtbl[kSlotContentDraw / 4]);
+        g_moreVtbl[kSlotContentDraw / 4] = reinterpret_cast<void*>(&MoreContentDraw);
+    }
+    *vp = g_moreVtbl;
+}
+
+// Warning Preferences' More page (tab 6) leaves its list on our tab (ACTION_ITEMS, found 2026-11-13; user shot
+// 20261114-165245): a tab click records the previous tab as the selected tab BUTTON (PrefWin_group_sel_changed
+// 0x48FF60 stores 0..5 only, and on the More page that button is still Warnings, 2), so PrefWin_hide_prev_page runs
+// case 2 (0x4900B1: page 1's list +0x8614 and More) and never case 6 (0x4900DC), the only one that hides the More
+// page's list (PrefWin +0x913C, lists[5]). On our tab we hide that list the way case 6 does -- its virtual hide
+// (vtbl+8) on the Win subobject its virtual-base offset names -- and only while it is shown, so a refresh repaints once.
+constexpr size_t kWarnMoreListOfs = 0x913C;
+void HideStockMorePageList()
+{
+    BYTE* obj = At(kVA_PrefWin) + kWarnMoreListOfs;
+    const BYTE* vb = *reinterpret_cast<BYTE* const*>(obj);
+    if (!vb) return;                                     // not constructed
+    BYTE* win = obj + *reinterpret_cast<const int*>(vb + 4);
+    if (!(*reinterpret_cast<const uint32_t*>(win + 0x9C) & 1)) return;   // Win +0x9C bit 0: shown
+    void** vt = *reinterpret_cast<void***>(win);
+    reinterpret_cast<void(__fastcall*)(void*, void*)>(vt[2])(win, nullptr);
+}
+
 // Repaint the whole Preferences page through vtbl+0x30, so WrapRefresh re-issues our rows too.
 void RefreshPrefWin()
 {
@@ -941,6 +1170,7 @@ void RefreshPrefWin()
 // vtbl+0x30 on_redraw: chain, then show/hide our rows by tab and page and draw the slider frame.
 void __fastcall WrapRefresh(void* self, void* edx)
 {
+    if (g_built) ApplyYellowMore();       // before the engine paints its widgets: the More button draws yellow on every tab
     g_origRefresh(self, edx);
     if (!g_built) return;
 
@@ -962,6 +1192,7 @@ void __fastcall WrapRefresh(void* self, void* edx)
     // not have it (the engine's own show/hide switches handle tabs 2 and 6)
     const int tab = Rd<int>(kVA_PrefWin + kTabIdOfs);
     if (OurTabActive()) {
+        HideStockMorePageList();                           // Warning Preferences' More page left it shown (see there)
         SetMoreCaption(g_page ? kLabelBack : kLabelMore);   // page 1 "More", page 2 "Back" (the engine's own labels)
         WinShow(At(kVA_MoreBtn));
         WinRedraw(At(kVA_MoreBtn));
@@ -969,6 +1200,13 @@ void __fastcall WrapRefresh(void* self, void* edx)
     } else {
         g_page = 0;                       // a tab switch: our tab opens on its first page again
         if (g_moreShown && tab != 2 && tab != 6) WinHide(At(kVA_MoreBtn));
+        else if (g_moreShown) {
+            // Warning Preferences keeps the button we left shown: PrefWin_show_cur_page sets its caption (case 2
+            // "More", case 6 "Back") but its show is a no-op on a shown window, so our page-2 "Back" stayed on
+            // screen (user shot 20261114-190556). Set the engine's caption for that page and repaint it.
+            SetMoreCaption(tab == 6 ? kLabelBack : kLabelMore);
+            WinRedraw(At(kVA_MoreBtn));
+        }
         g_moreShown = false;
     }
 
@@ -1001,17 +1239,19 @@ void __fastcall WrapRefresh(void* self, void* edx)
 void CommitAll()
 {
     SavePct(g_pct);
-    AiVisSaveLocal();
-    AiVisSaveCargoOne();
-    AiVisSaveMark();
-    if (g_modernRow) { ModernControlsSave(); RightClickDragSave(); }
+    if (!CloakGroupUnavailable()) {      // shown unticked but never saved so: the stored choice is kept
+        AiVisSaveLocal();
+        if (!CargoUnavailable()) AiVisSaveCargoOne();
+        AiVisSaveMark();
+    }
+    if (g_modernRow) { ModernControlsSave(); RightClickDragSave(); HideMoveLineSave(); }
     if (g_dragRow) MapDragButtonSave();
     if (g_cameraRow) { ClickKeepsViewSave(); BaseCloseKeepsViewSave(); }
     UpdateCheckSave();
     PortraitCustomSave();
     PortraitHdSave();
     PortraitScanSave();
-    AiVisSaveAirdrop();
+    if (!AirdropUnavailable()) AiVisSaveAirdrop();
     if (g_modeRow) { VidModeSave(VidModeDetect()); VidModeClipSave(); }   // the mode the game is running in, however it got there
     HoldCommit();
     for (int i = 0; i < kArtRows_n; ++i)
@@ -1025,7 +1265,10 @@ void __fastcall WrapCommand(void* self, void* edx, int id)
         if (id == kLabelId || id == kHoldLabelId) return;   // the "Base Font Size" / "Drag Hold Time" labels are inert
         if (id == kMoreBtnId && OurTabActive()) {   // the stock More button on OUR tab: flip our pages
             g_page = g_page ? 0 : 1;                                // (never its own case: that would jump to tab 2 / 6)
-            RefreshPrefWin();
+            // vtbl+0xF8 (GraphicWin_redraw: our refresh, then InvalidateRect of the window) -- the stock command path
+            // ends the same way (0x491613); a bare vtbl+0x30 repainted the canvas without invalidating it, so the
+            // page-1 slider frame's edges could linger on page 2 (audit round 2, 2026-11-14)
+            WinRedraw(At(kVA_PrefWinInst));
             return;
         }
         for (int i = 0; i < kArtRows_n; ++i) {
@@ -1042,10 +1285,11 @@ void __fastcall WrapCommand(void* self, void* edx, int id)
             return;
         }
         if (id == kAiChkId) {             // live-apply; persisted on OK / Enter like the other settings
+            if (AiVisForcedOff()) return;     // dimmed: not in force this session (reduced mode), so not changeable in it
             // the two nested rows only mean something under this one: they follow it off AND on
             const int on = AiVisGetLocal() ? 0 : 1;
             AiVisSetLocal(on);
-            AiVisSetCargoOne(on);
+            if (!CargoUnavailable()) AiVisSetCargoOne(on);   // under Thinker its stored value is left alone
             AiVisSetMark(on);
             WinRedraw(g_w.aicheck);
             WinRedraw(g_w.cargocheck);
@@ -1055,7 +1299,7 @@ void __fastcall WrapCommand(void* self, void* edx, int id)
             return;
         }
         if (id == kCargoChkId) {
-            if (!AiVisGetLocal()) return;     // no meaning with the parent off
+            if (!AiVisGetLocal() || AiVisForcedOff() || CargoUnavailable()) return;   // no meaning: parent off / not in force
             AiVisSetCargoOne(AiVisGetCargoOne() ? 0 : 1);
             WinRedraw(g_w.cargocheck);
             return;
@@ -1084,6 +1328,7 @@ void __fastcall WrapCommand(void* self, void* edx, int id)
             return;
         }
         if (id == kAirdropChkId) {        // live: WrapActionAirdrop reads the flag per drop; persisted on OK / Enter
+            if (!AiVisAirdropInstalled()) return;   // dimmed: the diversion is not installed this session
             AiVisSetAirdrop(AiVisGetAirdrop() ? 0 : 1);
             WinRedraw(g_w.airdropcheck);
             return;
@@ -1092,6 +1337,7 @@ void __fastcall WrapCommand(void* self, void* edx, int id)
             ModernControlsSet(ModernControlsGet() ? 0 : 1);
             WinRedraw(g_w.moderncheck);
             WinRedraw(g_w.rcmovecheck);            // dims / undims with its parent (its stored value is kept)
+            WinRedraw(g_w.hidelinecheck);          // ditto
             if (g_dragRow) for (auto& c : g_w.dragcell) WinRedraw(c);
             UpdateHoldSliderState();
             return;
@@ -1100,8 +1346,15 @@ void __fastcall WrapCommand(void* self, void* edx, int id)
             if (!ModernControlsGet() || !RightClickDragAvailable()) return;   // no meaning with the parent off / PRACX's drag sites unbound
             RightClickDragSet(RightClickDragGet() ? 0 : 1);
             WinRedraw(g_w.rcmovecheck);
+            WinRedraw(g_w.hidelinecheck);          // dims while the engine's own drag line is the move line
             if (g_dragRow) for (auto& c : g_w.dragcell) WinRedraw(c);   // the right cell dims while the right button moves units
             UpdateHoldSliderState();
+            return;
+        }
+        if (g_modernRow && id == kHideLineChkId) {   // live (ModernCtlPoll re-posts once the map takes input); saved on OK / Enter
+            if (HideMoveLineDimmed()) return;      // no meaning with the parent off / under Right-Click Drags to Move
+            HideMoveLineSet(HideMoveLineGet() ? 0 : 1);
+            WinRedraw(g_w.hidelinecheck);
             return;
         }
         if (g_cameraRow && id == kClickViewChkId) {   // live: the set_center stub reads the flag per click
@@ -1124,7 +1377,7 @@ void __fastcall WrapCommand(void* self, void* edx, int id)
             return;
         }
         if (id == kMarkChkId) {
-            if (!AiVisGetLocal()) return;
+            if (!AiVisGetLocal() || AiVisForcedOff()) return;
             AiVisSetMark(AiVisGetMark() ? 0 : 1);
             WinRedraw(g_w.markcheck);
             reinterpret_cast<void(__cdecl*)(int)>(At(kVA_DrawMap))(1);   // the flags repaint with / without the mark
@@ -1151,6 +1404,7 @@ void __fastcall WrapCommand(void* self, void* edx, int id)
             RefreshPrefWin();             // the page repaints after the nested popup
             return;
         }
+        if (id == 0x5B || id == 0x5C) g_page = 0;   // Cancel / OK close the window (0x48FDD0): our tab reopens on page 1
         if (id == 0x5C) {                 // OK -> commit (engine writes volumes the same way)
             CommitAll();
         } else if (id == 0x5A) {          // Restore Defaults -> full scale, lawful ring
@@ -1159,17 +1413,21 @@ void __fastcall WrapCommand(void* self, void* edx, int id)
             auto set = reinterpret_cast<FSbSet>(At(kVA_ScrollBarSet));
             set(g_w.slider, nullptr, g_pct);
             if (g_modeRow) { VidModeClipSet(1); WinRedraw(g_w.clipcheck); }
-            AiVisSetLocal(kAiVisDefault);
+            if (!CloakGroupUnavailable()) {   // a row that cannot be in force is left as stored (it is not shown either)
+                AiVisSetLocal(kAiVisDefault);
+                if (!CargoUnavailable()) AiVisSetCargoOne(kCargoOneDefault);
+                AiVisSetMark(kCloakMarkDefault);
+            }
             WinRedraw(g_w.aicheck);
-            AiVisSetCargoOne(kCargoOneDefault);
             WinRedraw(g_w.cargocheck);
-            AiVisSetMark(kCloakMarkDefault);
             WinRedraw(g_w.markcheck);
             if (g_modernRow) {
                 ModernControlsSet(kModernControlsDefault);
                 RightClickDragSet(kRightClickDragDefault);
+                HideMoveLineSet(kHideMoveLineDefault);
                 WinRedraw(g_w.moderncheck);
                 WinRedraw(g_w.rcmovecheck);
+                WinRedraw(g_w.hidelinecheck);
             }
             if (g_dragRow) {
                 MapDragButtonSet(kMapDragButtonDefault);
@@ -1192,7 +1450,7 @@ void __fastcall WrapCommand(void* self, void* edx, int id)
             WinRedraw(g_w.customcheck);
             if (g_hdRow) WinRedraw(g_w.hdcheck);
             WinRedraw(g_w.scancheck);
-            AiVisSetAirdrop(kAirdropDivertDefault);
+            if (!AirdropUnavailable()) AiVisSetAirdrop(kAirdropDivertDefault);
             WinRedraw(g_w.airdropcheck);
             if (g_modeRow) {
                 VidModeSet(kVidModeDefault);
@@ -1216,6 +1474,7 @@ void __fastcall WrapCommand(void* self, void* edx, int id)
 int __fastcall WrapOnKey(void* self, void* edx, int a2, int key)
 {
     if (g_built && key == 0xD) CommitAll();
+    if (g_built && (key == 0xD || key == 0x1B)) g_page = 0;   // Enter / Esc close the window: our tab reopens on page 1
     return g_origOnKey(self, edx, a2, key);
 }
 
@@ -1280,10 +1539,8 @@ int RowW(int x, int want)
     const int tabX = Rd<int>(kVA_TabX);
     const int room = tabX > x ? tabX - x - 4 : want;          // tabs to the right of the page: stop short of them
     const int w = want < room ? want : room;
-    char msg[160];
-    _snprintf_s(msg, sizeof msg, _TRUNCATE, "[uimod] prefs: row x=%d want=%d tabX=%d tabW=%d frameX=%d frameW=%d -> w=%d\n",
-                x, want, tabX, Rd<int>(kVA_TabW), Rd<int>(kVA_FrameX), Rd<int>(kVA_FrameW), w);
-    UimodDbg(msg);
+    UimodDbgf("[uimod] prefs: row x=%d want=%d tabX=%d tabW=%d frameX=%d frameW=%d -> w=%d\n",
+              x, want, tabX, Rd<int>(kVA_TabW), Rd<int>(kVA_FrameX), Rd<int>(kVA_FrameW), w);
     return w > 8 ? w : 8;
 }
 
@@ -1324,7 +1581,7 @@ void BuildWidgets()
 
     // the tab button, one row under Map Preferences (gamma moved from +0x9A to +0xB0)
     ctor(g_w.tab, nullptr);
-    binit(g_w.tab, nullptr, "Longevity Mod Preferences", kTabId,
+    binit(g_w.tab, nullptr, "Longevity Preferences", kTabId,
           Rd<int>(kVA_TabX), Rd<int>(kVA_TabY0) + kTabRowY, Rd<int>(kVA_TabW), Rd<int>(kVA_TabH), prefwin, 0);
     auto gadd = reinterpret_cast<FGroupAdd>(At(kVA_ButtonGroupAdd));
     gadd(At(kVA_PrefTabGroup), nullptr, g_w.tab);
@@ -1359,6 +1616,8 @@ void BuildWidgets()
     if (first) {
         memcpy(g_chkVtbl, At(kVA_FlatBtnVtbl), kVtblBytes);
         g_chkVtbl[kSlotContentDraw / 4] = reinterpret_cast<void*>(&CheckContentDraw);
+        g_origRowMove = reinterpret_cast<FBtnMove>(g_chkVtbl[kBtnSlotMove / 4]);   // the mismatch tooltip, at once
+        g_chkVtbl[kBtnSlotMove / 4] = reinterpret_cast<void*>(&RowMouseMove);
     }
     {
         auto ff = reinterpret_cast<void*(__cdecl*)(int, int)>(At(kVA_FindFont));
@@ -1381,11 +1640,11 @@ void BuildWidgets()
                   Rd<int>(kVA_FrameX) + kChkSubIndent, Rd<int>(kVA_TabY0) + kChkRowDy + kOptRow0 * kChkRowPitch,
                   RowW(Rd<int>(kVA_FrameX) + kChkSubIndent, kChkTextDx + clipTextW + 4), boxH + kChkTextDy, prefwin, 0);   // room for the label's descenders below the box
         }
-        // The option rows, in the user's order (2026-11-07), over two fixed pages (the maintainer's assignment,
-        // 2026-11-13, see ForPage1/2): page 1 is how the game runs and plays, page 2 is replacement art.
+        // The option rows, in the user's order (2026-11-07), over two fixed pages (the owner's split, see ForPage1/2):
+        // page 1 is how the game runs and plays, page 2 is replacement art; vanilla's 22-native pitch (kChkRowPitch).
         // Page 1, under the display rows: the update row (a program setting, like the display rows above it), the
-        // mouse group (Modern Control Set with its child, the two map-drag cells on ONE line, the two camera rows),
-        // then the gameplay rules (the cloak group, then the airdrop row) -- the order and positions main has.
+        // mouse group (Modern Control Set with its two children, the two map-drag cells on ONE line, the two camera
+        // rows), then the gameplay rules (the cloak group, then the airdrop row).
         // Page 2, from its first row: the portrait group, then the HD art rows. A row never changes page.
         // A row whose feature is unbound is not built and the rows below it move up: k counts the rows built.
         // Every row is the same widget class, vtable and painter (CheckContentDraw); the row's window rect is
@@ -1434,7 +1693,21 @@ void BuildWidgets()
         }
         if (g_modernRow) {
             row(g_w.moderncheck, kModernChkId, kModernChkText, 0, k++);
-            row(g_w.rcmovecheck, kRcMoveChkId, kRcMoveChkText, kChkSubIndent, k++);
+            // its two children on ONE line (owner 2026-11-14): "Right-Click Drags to Move" at the child indent, "Hide
+            // Move Line" in the map-drag cells' second column (CellX), so it lines up with "Right-Click Drags Map" below.
+            // Each cell's window ends at the next one's start (the drag cells' rule), so neither takes the other's clicks.
+            const int fw = Rd<int>(kVA_FrameW);
+            const int y = rowY(k++);
+            const int x0 = fx + kChkSubIndent, x1 = CellX(fx, fw, kDragCells, 1);
+            auto cell = [&](BYTE* w, int id, const char* text, int x, int xEnd) {
+                int wd = kChkTextDx + labelW(text, 160) + 4;
+                if (wd > xEnd - x) wd = xEnd - x;
+                ctor(w, nullptr);
+                *reinterpret_cast<void**>(w) = g_chkVtbl;
+                binit(w, nullptr, "", id, x, y, RowW(x, wd), boxH + kChkTextDy, prefwin, 0);
+            };
+            cell(g_w.rcmovecheck, kRcMoveChkId, kRcMoveChkText, x0, x1);
+            cell(g_w.hidelinecheck, kHideLineChkId, kHideLineChkText, x1, fx + fw);
         } else {
             UimodDbg("[uimod] prefs: Modern Control Set unavailable -> no rows for it\n");
         }
@@ -1457,22 +1730,37 @@ void BuildWidgets()
 
         // the gameplay rules: the AI-visibility parent with its two nested rows, then the airdrop-diversion row
         // (top-level: it covers fog of war, not only cloaks)
+        BYTE* const tipRows[4] = { g_w.aicheck, g_w.cargocheck, g_w.markcheck, g_w.airdropcheck };
+        // BaseButton_init (in row()) frees a row's bubble text (vtbl+0x168 -> 0x6070C0): a bubble showing it must
+        // be dropped FIRST, or the engine's g_bubble_text points at freed memory (audit 2026-11-14)
+        for (BYTE* r : tipRows)
+            if (Rd<void*>(kVA_BubbleOwner) == r) reinterpret_cast<void(__cdecl*)()>(At(kVA_ClearBubble))();
         row(g_w.aicheck, kAiChkId, kAiChkText, 0, k++);
         row(g_w.cargocheck, kCargoChkId, kCargoChkText, kChkSubIndent, k++);
         row(g_w.markcheck, kMarkChkId, kMarkChkText, kChkSubIndent, k++);
         row(g_w.airdropcheck, kAirdropChkId, kAirdropChkText, 0, k++);
+        // their hover text under a mismatched Thinker: the engine's own per-button bubble, written again at every
+        // build because BaseButton_init has just cleared it (as for the hold slider's arrows)
+        for (int i = 0; i < 4; ++i) {
+            const bool cargo = tipRows[i] == g_w.cargocheck;
+            if (!(cargo ? CargoUnavailable() : i < 3 ? CloakGroupUnavailable() : AirdropUnavailable())) continue;
+            reinterpret_cast<void(__fastcall*)(void*, void*, const char*)>(At(kVA_SetBtnBubble))(tipRows[i], nullptr,
+                                                                                                cargo ? CargoTip() : kMismatchTip);
+        }
 
         {
             // the page's vertical room is runtime layout (PrefWin_build's statics): log it, and say so loudly if
             // the last row would reach the slider-area frame drawn below the option rows
             const int lastBottom = rowY(k - 1) + boxH + kChkTextDy;
             const int frameTop = Rd<int>(kVA_FrameY) - Rd<int>(kVA_BotShift) + kSliderY;
+            if (lastBottom > frameTop || UimodDebugLogOn()) {
             char msg[192];
             _snprintf_s(msg, sizeof msg, _TRUNCATE,
                         "[uimod] prefs: page 1: %d option rows at row indices %d..%d, y=%d..%d (native), slider frame top=%d%s\n",
                         k, base, base + k - 1, rowY(0), lastBottom, frameTop, lastBottom > frameTop ? "  !! OVERLAPS THE FRAME" : "");
-            if (lastBottom > frameTop) Dbg(msg);  // a real overlap is a fault: every log
+            if (lastBottom > frameTop) LogLine(msg);  // a real overlap is a fault: every log
             else UimodDbg(msg);
+            }
         }
 
         // page 2
@@ -1496,18 +1784,21 @@ void BuildWidgets()
         for (int i = 0; i < kArtRows_n; ++i)
             if (g_artRow[i]) { row(g_w.artcheck[i], kArtChkId0 + i, kArtRows[i].text, 0, k++); ++nArt; }
         {
-            // page 2 must end above the More button's row, which is where our page-1 slider frame ends
+            // page 2 must end where page 1's slider frame ends: the gap below it is More's (PREF_DLL_MORE_GAP)
             const int lastBottom = rowY(k - 1) + boxH + kChkTextDy;
-            const int moreTop = Rd<int>(kVA_FrameY) - Rd<int>(kVA_BotShift) + kSliderY + kSliderFrameH;
+            const int limit = Rd<int>(kVA_FrameY) - Rd<int>(kVA_BotShift) + kSliderY + kSliderFrameH;
+            if (lastBottom > limit || UimodDebugLogOn()) {
             char msg[192];
             _snprintf_s(msg, sizeof msg, _TRUNCATE,
-                        "[uimod] prefs: page 2: %d option rows (%d HD art), y=%d..%d (native), More row top=%d%s\n",
-                        k, nArt, rowY(0), lastBottom, moreTop, lastBottom > moreTop ? "  !! OVERLAPS THE MORE BUTTON" : "");
-            if (lastBottom > moreTop) Dbg(msg);
+                        "[uimod] prefs: page 2: %d option rows (%d HD art), y=%d..%d (native), limit (page 1's frame bottom)=%d%s\n",
+                        k, nArt, rowY(0), lastBottom, limit, lastBottom > limit ? "  !! INTO THE MORE BUTTON'S GAP" : "");
+            if (lastBottom > limit) LogLine(msg);
             else UimodDbg(msg);
+            }
         }
         g_page = 0;
         g_moreShown = false;
+        ApplyYellowMore();                                 // before any repaint of a rebuilt PrefWin (thunk_pref_show paints first)
 
         // the display-mode row: three cells on ONE line over the frame span, native x by
         // scaling_laws.pref_mode_cell_x (cum(): half_down(i*frameW, 3), never i*(frameW/3)); the gate
@@ -1614,7 +1905,8 @@ void BuildWidgets()
         g_holdApplied = -1;                      // the arrows were re-initialised: their tooltip must be written again
         UpdateHoldSliderState();
     } else {
-        Dbg("[uimod] prefs: drag-hold delay unavailable -> no Drag Hold Time row\n");
+        static bool said = false;                // once: PrefWin_build runs at every game start
+        if (!said) { said = true; LogLine("[uimod] prefs: drag-hold delay unavailable -> no Drag Hold Time row\n"); }
     }
 
     WinHide(g_w.label);                          // start hidden (shown by tab refresh)
@@ -1622,7 +1914,7 @@ void BuildWidgets()
     WinHide(g_w.aicheck);
     WinHide(g_w.cargocheck);
     WinHide(g_w.markcheck);
-    if (g_modernRow) { WinHide(g_w.moderncheck); WinHide(g_w.rcmovecheck); }
+    if (g_modernRow) { WinHide(g_w.moderncheck); WinHide(g_w.rcmovecheck); WinHide(g_w.hidelinecheck); }
     if (g_dragRow) for (auto& c : g_w.dragcell) WinHide(c);
     if (g_cameraRow) { WinHide(g_w.clickview); WinHide(g_w.baseview); }
     WinHide(g_w.updcheck);
@@ -1637,7 +1929,7 @@ void BuildWidgets()
     HidePage2();
 
     if (!first) {
-        Dbg("[uimod] prefs: Longevity tab rebuilt (PrefWin_build ran again)\n");
+        UimodDbg("[uimod] prefs: Longevity tab rebuilt (PrefWin_build ran again)\n");
         return;
     }
 
@@ -1659,24 +1951,64 @@ void BuildWidgets()
     VirtualProtect(vt, 0x168, old, &old);
 
     g_built = true;
-    Dbg("[uimod] prefs: Longevity tab built\n");
+    LogLine("[uimod] prefs: Longevity tab built\n");
 }
 
-// The retargeted desktop_init call lands here: chain the real PrefWin_build (ecx is
-// already the PrefWin static at the site, re-asserted for safety), then build ours.
+// PrefWin_build's ENTRY jumps here, whoever builds the window: the engine's desktop_init (its call at 0x58EED5) or
+// Thinker 5.6's own desktop_init, which replaces the engine's and calls PrefWin_build through its pointer (game.cpp).
+// Run the real build (the 6 displaced prologue bytes + jmp back; ecx = the PrefWin, as the caller set it), then ours.
+void* g_prefBuildRest = nullptr;
+bool  g_gameStartResetOk = false;   // both non-start calls wrapped (InstallPrefsTab step 1)
+// desktop_init's caller when it is one of the two engine calls that are not a game start (WrapDesktopInitNotStart);
+// 0 otherwise. A frame walk ([ebp+4] in desktop_init's frame) would only hold inside the engine's own desktop_init.
+unsigned g_desktopInitRet = 0;
+
 void __declspec(naked) BuildHookThunk()
 {
     __asm {
-        mov  ecx, 0x008578D8
-        mov  eax, 0x0048D840
-        call eax
+        call dword ptr [g_prefBuildRest]
         pushad
+        // every new game / load: a network session must not inherit the last one's masks (aivis.cpp)
+        cmp  byte ptr [g_gameStartResetOk], 0
+        je   no_reset
+        push dword ptr [g_desktopInitRet]
+        call AiVisOnGameStart
+        add  esp, 4
+    no_reset:
     }
     BuildWidgets();
     __asm {
         popad
         ret
     }
+}
+
+int __cdecl WrapDesktopInitNotStart(int flag)
+{
+    g_desktopInitRet = static_cast<unsigned>(reinterpret_cast<uintptr_t>(_ReturnAddress()));
+    const int r = reinterpret_cast<int(__cdecl*)(int)>(At(kVA_DesktopInit))(flag);
+    g_desktopInitRet = 0;
+    return r;
+}
+
+bool IsCallToVA(uintptr_t site, uintptr_t target)
+{
+    const BYTE* p = At(site);
+    int32_t rel;
+    memcpy(&rel, p + 1, 4);
+    return p[0] == 0xE8 && reinterpret_cast<uintptr_t>(p) + 5 + rel == reinterpret_cast<uintptr_t>(At(target));
+}
+
+bool WriteRel32(uintptr_t site, const void* fn)
+{
+    BYTE* p = At(site);
+    const int32_t rel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(fn) - (reinterpret_cast<uintptr_t>(p) + 5));
+    DWORD old;
+    if (!VirtualProtect(p + 1, 4, PAGE_EXECUTE_READWRITE, &old)) return false;
+    memcpy(p + 1, &rel, 4);
+    VirtualProtect(p + 1, 4, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), p, 5);
+    return true;
 }
 
 // Byte-checked in-place code patch helper.
@@ -1725,6 +2057,9 @@ bool CkLawPresent()
 
 } // namespace
 
+// prefs.h: AiVisOnGameStart runs at every desktop_init (the build hook and the two non-start wrappers are in).
+bool PrefsGameStartHookArmed() { return g_gameStartResetOk; }
+
 // The loaded exe's .pcave2 section as LIVE addresses [lo, hi); false on an unpatched exe (no such
 // section). Other modules use it to recognise a call site the patcher already re-pointed at a cave thunk.
 bool UimodPcave2Range(uintptr_t* lo, uintptr_t* hi)
@@ -1758,6 +2093,13 @@ void PrefsBubblePoll()
                  !OurTabActive())
             SliderTipClear();          // ... drop it when the window closed / the tab changed under the cursor
     }
+    // the mismatch tooltip: the same backstop (it shows at once, so a page closed by key under the pointer must not
+    // leave it on the map)
+    if (const void* owner = Rd<void*>(kVA_BubbleOwner)) {
+        if (IsMismatchTipRow(owner) &&
+            (!reinterpret_cast<int(__fastcall*)(void*, void*)>(At(kVA_WinIsVisible))(At(kVA_PrefWin), nullptr) || !OurTabActive()))
+            RowTipClear();
+    }
     if (!g_bubbleSb) return;
     if (Rd<void*>(kVA_BubbleOwner) != g_bubbleSb || Rd<const char*>(kVA_BubbleText) != g_bubbleBuf) {
         g_bubbleSb = nullptr;          // replaced or cleared by the engine: no longer ours
@@ -1773,34 +2115,60 @@ void InstallPrefsTab()
     // 0) patched-exe gate: the pristine/unpatched exe has no code cave -- the tab's
     //    machinery (registry slots, thunk_map_font, zoom stubs) does not exist there.
     if (!Pcave2Present()) {
-        Dbg("[uimod] prefs: no .pcave2 section (unpatched exe) -> Longevity tab disabled\n");
+        LogLine("[uimod] prefs: no .pcave2 section (unpatched exe) -> Longevity tab disabled\n");
         return;
     }
 
-    // 1) gamma button down one row: ADD EDX,0x9A -> ADD EDX,0xB0
+    // Every byte is checked before anything is written: the gamma move and the build hook are one install (a moved
+    // gamma button without the tab would leave a blank row).
     static const BYTE gammaExpect[6] = { 0x81, 0xC2, 0x9A, 0x00, 0x00, 0x00 };
     static const BYTE gammaNew[4] = { 0xB0, 0x00, 0x00, 0x00 };
-    if (!PatchBytes(kVA_GammaAddImm, gammaExpect, 6, gammaNew, 2, 4)) {
-        Dbg("[uimod] prefs: gamma-imm byte check FAILED -- tab not installed\n");
+    // PrefWin_build's head: push ebp ; mov ebp,esp ; sub esp,0x14 -- whole, position-independent instructions
+    static const BYTE buildHead[6] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x14 };
+    if (memcmp(At(kVA_GammaAddImm), gammaExpect, sizeof gammaExpect) != 0 ||
+        memcmp(At(kVA_PrefWinBuild), buildHead, sizeof buildHead) != 0) {
+        LogLine("[uimod] prefs: gamma-imm / PrefWin_build byte check FAILED -- tab not installed\n");
         return;
+    }
+    BYTE* tramp = static_cast<BYTE*>(VirtualAlloc(nullptr, 16, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+    if (!tramp) {
+        LogLine("[uimod] prefs: trampoline alloc failed -- tab not installed\n");
+        return;
+    }
+    BYTE* const fn = At(kVA_PrefWinBuild);
+    memcpy(tramp, buildHead, sizeof buildHead);
+    tramp[6] = 0xE9;
+    const int32_t back = static_cast<int32_t>((fn + 6) - (tramp + 11));
+    memcpy(tramp + 7, &back, 4);
+    FlushInstructionCache(GetCurrentProcess(), tramp, 11);
+    g_prefBuildRest = tramp;
+
+    // 1) the two desktop_init calls that are not a game start, so the mask reset can skip them. If either is not the
+    //    engine's call, the tab still builds but the reset never runs (a reset at a non-start would switch one
+    //    machine's network rules off until the next upkeep; a missing reset only keeps the previous session's mask
+    //    until the first upkeep of the new one, as a client already does).
+    if (IsCallToVA(kVA_DesktopInitNotStart1, kVA_DesktopInit) && IsCallToVA(kVA_DesktopInitNotStart2, kVA_DesktopInit) &&
+        WriteRel32(kVA_DesktopInitNotStart1, &WrapDesktopInitNotStart) &&
+        WriteRel32(kVA_DesktopInitNotStart2, &WrapDesktopInitNotStart)) {
+        g_gameStartResetOk = true;
+    } else {
+        LogLine("[uimod] prefs: desktop_init non-start call check FAILED -- network masks not reset at game start\n");
     }
 
-    // 2) desktop_init's PrefWin_build call -> our thunk (rel32 rewrite inside the E8)
-    BYTE* site = At(kVA_BuildCallSite);
-    static const BYTE callExpect[5] = { 0xE8, 0x66, 0xE9, 0xEF, 0xFF };
-    if (memcmp(site, callExpect, 5) != 0) {
-        Dbg("[uimod] prefs: build-call byte check FAILED -- tab not installed\n");
-        return;
-    }
-    const DWORD rel = reinterpret_cast<DWORD>(&BuildHookThunk)
-                      - (reinterpret_cast<DWORD>(site) + 5);
+    // 2) gamma button down one row: ADD EDX,0x9A -> ADD EDX,0xB0
+    PatchBytes(kVA_GammaAddImm, gammaExpect, 6, gammaNew, 2, 4);
+
+    // 3) PrefWin_build's entry -> our thunk (jmp + nop)
+    BYTE patch[6] = { 0xE9, 0, 0, 0, 0, 0x90 };
+    const int32_t fwd = static_cast<int32_t>(reinterpret_cast<BYTE*>(&BuildHookThunk) - (fn + 5));
+    memcpy(patch + 1, &fwd, 4);
     DWORD old;
-    VirtualProtect(site, 5, PAGE_EXECUTE_READWRITE, &old);
-    memcpy(site + 1, &rel, 4);
-    VirtualProtect(site, 5, old, &old);
-
+    VirtualProtect(fn, sizeof patch, PAGE_EXECUTE_READWRITE, &old);
+    memcpy(fn, patch, sizeof patch);
+    VirtualProtect(fn, sizeof patch, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), fn, sizeof patch);
     g_prefsInstalled = true;
-    Dbg("[uimod] Init: prefs tab hook installed\n");
+    LogLine("[uimod] Init: prefs tab hook installed (PrefWin_build entry)\n");
 }
 
 // The Longevity tab is hooked in on this exe: a feature whose only switch is a row on it installs only then.

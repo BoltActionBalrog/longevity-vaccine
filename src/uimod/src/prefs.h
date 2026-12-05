@@ -1,4 +1,4 @@
-// uimod "Longevity Mod Preferences" tab -- a new PrefWin tab with the map-label
+// uimod "Longevity Preferences" tab -- a new PrefWin tab with the map-label
 // font-scale slider. See prefs.cpp.
 #pragma once
 
@@ -9,6 +9,9 @@ void InstallPrefsTab();
 // True once InstallPrefsTab has hooked the tab in (false on an exe without the mod's code cave). A feature whose only
 // switch is a row on the tab installs only when this is true; init.cpp installs the tab before those features.
 bool PrefsTabInstalled();
+
+// AiVisOnGameStart (aivis.cpp) runs at every desktop_init: the build hook and both non-start wrappers are installed.
+bool PrefsGameStartHookArmed();
 
 // Per retrieved message (wheel.cpp's message hook): drops the slider value bubble once the slider is released.
 void PrefsBubblePoll();

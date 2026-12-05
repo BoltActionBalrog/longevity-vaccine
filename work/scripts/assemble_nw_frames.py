@@ -94,7 +94,7 @@ TITLE_INSET_SITE = 0x00481B33      # NetWin_draw: `mov eax, 3` (B8 03 00 00 00),
 TITLE_INSET_NATIVE = 3
 TITLE_OUTLINE_SITE = 0x00481B28    # NetWin_draw: the title outline's Buffer_box_sprite (rect = its local A14 copy)
 LOCK_ICON_SITE = 0x00480599        # NetWin_draw_players: the roster lock icon (call thunk_nw_toggle), x = cell L + 1
-CHAT_LOG_SITE = 0x00482A00         # NetWin_setup_lobby: TextScroll_attach(chat log) at the panel rect + native 3 / - 6
+CHAT_LOG_SITE = 0x00482A00         # NetWin_exec: TextScroll_attach(chat log) at the panel rect + native 3 / - 6
 TEXTSCROLL_ATTACH = 0x006292D0     # TextScroll_attach(thiscall; x, y, w, h, parent, 0, -1)
 K_MAX = 4
 
@@ -850,7 +850,7 @@ NEW_SITES = (   # (id, function, va, original, target, pattern, note)
      "call_target_redirect", "call Buffer_box_sprite (PLAYERS outline)"),
     ("NetWin_draw_settings.outline_d5a0", "NetWin_draw_settings", 0x00480993, "E8 3B 24 16 00", "t_nwf_bm",
      "call_target_redirect", "call Buffer_box_sprite (settings outline)"),
-    ("NetWin_setup_lobby.chat_log_attach", "NetWin_setup_lobby", CHAT_LOG_SITE, "E8 CB 68 1A 00", "t_nwf_ts",
+    ("NetWin_exec.chat_log_attach", "NetWin_exec", CHAT_LOG_SITE, "E8 CB 68 1A 00", "t_nwf_ts",
      "call_target_redirect", "call TextScroll_attach (chat log, the panel rect inset by a native 3)"),
 )
 assert {s[2] for s in NEW_SITES} == {va for _, va in OUTLINE_SITES} | {TITLE_OUTLINE_SITE, TITLE_INSET_SITE, CHAT_LOG_SITE}

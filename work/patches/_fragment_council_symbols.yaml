@@ -23,3 +23,4 @@
   thunk_sd_reblit_wrap:          { cave: pcave2, offset: 0x139d0 }   # council_scale (81B)
   thunk_popup_fieldpads:         { cave: pcave2, offset: 0x13a30 }   # council_scale (356B, RELOCATED from 0x4550 (old slot freed/zeros))
   t_gv_artx:                     { cave: pcave2, offset: 0xff80 }   # council_scale (19B)
+  t_cw_exec_tramp:               { cave: pcave2, offset: 0x47000 }   # council_scale (16B)

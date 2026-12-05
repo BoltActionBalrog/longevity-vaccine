@@ -1331,3 +1331,190 @@ def test_source_release_before_enumeration_and_lazy_paths():
     assert VID.count("MakeWorld(hwnd, g_safe.NeedsPaths(GetTickCount()))") == 1, "the timer: paths only for a due restore"
     assert VID.count("MakeWorld(hwnd") == VID.count("MakeWorld(hwnd)") + 4
     assert "return a.rc == b.rc && a.primary == b.primary && !strcmp(a.name, b.name);" in SAFE, "N-C: no path in the set check"
+
+
+# ---- 8. the game's Windows file dialogs (comdlg.cpp, 2026-11-26) ---------------------------------------------------
+# The owner's editor run: Save opened the Windows dialog BEHIND the Fullscreen game, and the game sat in its modal loop.
+# The dialog is the game thread's own unowned window: no WM_ACTIVATEAPP, and the WM_ACTIVATE(WA_INACTIVE) arrives
+# while the game is still the foreground window -- so nothing dropped the topmost band.
+
+
+def test_the_incident_reproduces_without_the_wrapper(exe):
+    """The model is faithful to the defect: a dialog the wrapper does not see leaves topmost and the clip held."""
+    d, _ = script(exe, f"""
+        {G80}
+        boot
+        dialog-open-unwrapped
+        dump open
+        wait 1000
+        dump later
+    """)
+    for k in ("open", "later"):
+        assert d[k]["fg"] == 0 and d[k]["topmost"] == 1 and d[k]["clip"] == 1, (k, d[k])
+
+
+@pytest.mark.parametrize("bb,mode", [("3840 2160", "fullscreen"), ("1600 1200", "fullscreen"),
+                                     ("1600 1200", "borderless"), ("1920 1080", "fullscreen"),
+                                     ("1600 1200", "windowed")])
+def test_a_dialog_holds_nothing_and_the_close_restates(exe, bb, mode):
+    """Native 4K Fullscreen, the scaled popup (4:3 and 16:9 backbuffers on the 4K monitor), Borderless, Windowed: nothing
+    is held from the moment the dialog opens until it returns, and what the mode holds comes back after it."""
+    d, _ = script(exe, f"""
+        {G80}
+        bb {bb}
+        boot
+        user {mode}
+        dump before
+        dialog-open
+        dump open
+        wait 1000
+        iconic 0
+        dump moved
+        dialog-close
+        dump after
+    """)
+    for k in ("open", "moved"):
+        released(d[k])
+        assert d[k]["dialog"] == 1 and d[k]["iconic"] == 0, (k, d[k])
+    b, a = d["before"], d["after"]
+    assert a["dialog"] == 0 and a["fg"] == 1
+    assert (a["topmost"], a["clip"], a["bd"]) == (b["topmost"], b["clip"], b["bd"]), (b, a)
+    if mode == "fullscreen":
+        assert a["topmost"] == 1 and a["clip"] == 1
+    if mode == "windowed":
+        assert (a["topmost"], a["clip"], a["bd"]) == (0, 0, 0)
+
+
+@pytest.mark.parametrize("bb", ["3840 2160", "1600 1200"])
+def test_switching_away_from_a_dialog_minimises_nothing(exe, bb):
+    """Alt+Tab while the dialog is open: the game does not minimise (PRACX's own Fullscreen skips once its dialog
+    wrapper ran; our scaled popup skips while one is open), nothing is held while the game is not the foreground window,
+    and coming back holds again."""
+    d, _ = script(exe, f"""
+        {G80}
+        bb {bb}
+        boot
+        dialog-open
+        fg 0
+        dump away
+        dialog-close-unowned
+        dump closed
+        fg 1
+        dump back
+    """)
+    assert d["away"]["iconic"] == 0
+    released(d["away"])
+    c = d["closed"]
+    # returned while the player is elsewhere: nothing topmost or clipped; the scaled popup's backdrop may come back,
+    # in the normal band right under the game (as Borderless keeps it when left)
+    assert c["topmost"] == 0 and c["clip"] == 0 and not (c["bd"] == 1 and c["bdTop"] == 1), c
+    assert d["back"]["topmost"] == 1 and d["back"]["clip"] == 1 and d["back"]["iconic"] == 0
+
+
+def test_an_unowned_close_does_not_hold_until_the_game_is_active(exe):
+    d, _ = script(exe, f"""
+        {G80}
+        boot
+        dialog-open
+        dialog-close-unowned
+        dump closed
+        wait 1000
+        dump later
+        fg 1
+        dump active
+    """)
+    released(d["closed"])
+    released(d["later"])
+    assert d["active"]["topmost"] == 1 and d["active"]["clip"] == 1
+
+
+def test_nested_dialogs_hold_nothing_until_the_last_returns(exe):
+    d, _ = script(exe, f"""
+        {G80}
+        boot
+        dialog-open
+        dialog-open
+        dialog-close
+        dump one
+        dialog-close
+        dump none
+    """)
+    released(d["one"])
+    assert d["one"]["dialog"] == 1
+    assert d["none"]["dialog"] == 0 and d["none"]["topmost"] == 1 and d["none"]["clip"] == 1
+
+
+def test_a_display_event_under_a_dialog_restores_after_it(exe):
+    """A topology event while the dialog is open: no restore re-places the window under the dialog; once it returns the
+    owed restore runs (the poll resumes) and the game holds again."""
+    d, logs = script(exe, f"""
+        {G80}
+        bb 1600 1200
+        boot
+        dialog-open
+        display displaychange
+        wait {SETTLE}
+        dump owed
+        wait 2000
+        dump still
+        dialog-close
+        wait 300
+        dump after
+    """)
+    for k in ("owed", "still"):
+        released(d[k])
+        assert d[k]["owed"] == 1 and d[k]["restores"] == 0, (k, d[k])
+    a = d["after"]
+    assert a["owed"] == 0 and a["topmost"] == 1 and a["clip"] == 1 and a["bd"] == 1, a
+
+
+def test_a_display_event_under_an_unowned_dialog_restores_on_return(exe):
+    """Nothing re-activates the game after an unowned dialog: the close itself resumes the owed restore's poll, and
+    the restore runs once the game is active."""
+    d, _ = script(exe, f"""
+        {G80}
+        bb 1600 1200
+        boot
+        dialog-open
+        display displaychange
+        wait {SETTLE}
+        dialog-close-unowned
+        fg 1
+        wait 300
+        dump after
+    """)
+    a = d["after"]
+    assert a["owed"] == 0 and a["topmost"] == 1 and a["clip"] == 1 and a["bd"] == 1, a
+
+
+def test_the_escape_hotkey_under_a_dialog(exe):
+    """The hotkey while the dialog is open: nothing held; the dialog's return re-activates its owner, which is the
+    user coming back to the game (the hotkey's rule), and it holds again."""
+    d, logs = script(exe, f"""
+        {G80}
+        boot
+        dialog-open
+        escape
+        dump esc
+        dialog-close
+        dump after
+    """)
+    released(d["esc"])
+    assert d["esc"]["escaped"] == 1
+    assert d["after"]["escaped"] == 0 and d["after"]["topmost"] == 1
+
+
+def test_source_dialog_glue():
+    begin = _body(VID, "bool VidModeDialogBegin()")
+    assert "GetWindowThreadProcessId(g_hwnd, nullptr) != GetCurrentThreadId()" in begin, "the game thread only"
+    assert begin.index("++g_dialogDepth") < begin.index("g_safe.OnDialog(MakeWorld(g_hwnd), fx);")
+    end = _body(VID, "void VidModeDialogEnd(bool began)")
+    assert "if (!began || g_dialogDepth <= 0) return;" in end
+    assert end.index("--g_dialogDepth") < end.index("g_safe.OnDialog(MakeWorld(g_hwnd), fx);")
+    assert "w.dialog = g_dialogDepth > 0;" in _body(VID, "vidsafety::World MakeWorld(HWND hwnd")
+    sub = _body(VID, "LRESULT CALLBACK SubclassProc(")
+    assert "ScaledFullscreen() && !IsIconic(hwnd) &&\n        g_dialogDepth == 0) {" in sub.replace("\r\n", "\n"), \
+        "our scaled Fullscreen does not minimise on focus loss while a dialog is open"
+    hold = _body(SAFE, "    bool Holdable(")
+    assert "!w.dialog" in hold
+    assert "!w.dialog" in _body(SAFE, "    bool CanRestore(")

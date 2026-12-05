@@ -26,8 +26,9 @@
 //     picks a mode, drags the window, or comes back to the game after leaving it -- which makes the monitor the
 //     game is on its monitor.
 //   * Topmost and the clip are held only while the game is the foreground window, not minimised, not in a quiet
-//     period, not waiting for a restore or for its monitor, and not after the escape hotkey (until the game is
-//     activated again).
+//     period, not waiting for a restore or for its monitor, not after the escape hotkey (until the game is
+//     activated again), and not while one of the game's Windows file dialogs is open (comdlg.cpp): nothing is held
+//     and nothing is re-placed until it returns, so the dialog is never under the game, the backdrop or a clip.
 //   * The backdrop follows the window's monitor; one thread owns it, decided once.
 //   * The watchdog thread (vidwatch.cpp) releases on a display event and on the escape hotkey, never on a stall: it
 //     only measures and logs the game thread's stalls (a long AI turn is one). It cannot drop a hung window out of
@@ -206,6 +207,7 @@ struct World {
     int  nMons = 0;
     int  cur = -1;                // the monitor nearest the window
     uint32_t escapeGen = 0;       // bumped by the escape hotkey (watchdog thread)
+    bool dialog = false;          // a Windows file dialog of the game's is open (vidmode.cpp VidModeDialogBegin)
 };
 
 // What the controller asks of the world. Every call must be idempotent: the controller re-states the whole wanted
@@ -278,6 +280,7 @@ public:
             return false;
         }
         if (quiet_.on || restoreOwed_ || awaitHome_) { Say(fx, "converge: deferred to the display restore"); return false; }
+        if (w.dialog) { Say(fx, "converge: deferred until the file dialog closes"); fx.Timer(true); return false; }
         pracxLeft_ = false;
         Say(fx, "converge: -> scaled Fullscreen");
         return true;
@@ -363,6 +366,16 @@ public:
         if (active && (restoreOwed_ || quiet_.on)) fx.Timer(true);
     }
 
+    // A Windows file dialog of the game's opened / closed (vidmode.cpp VidModeDialogBegin / End; `w.dialog` says which).
+    // Open: nothing is held from here on. Closed: re-state, and resume the poll a restore, a quiet period or a converge
+    // needs -- each waited while the dialog was open, and the game may not be re-activated by the dialog's close (an
+    // unowned dialog hands activation to whatever Windows picks).
+    void OnDialog(const World& w, Effects& fx)
+    {
+        Sync(w, fx);
+        if (!w.dialog && (restoreOwed_ || quiet_.on || pracxLeft_)) fx.Timer(true);
+    }
+
     // The user PUT the game where it is (the boot, the end of a drag): that monitor is its home from now on -- what
     // every restore returns to. Any provisional monitor and any wait for a vanished one are over.
     void NoteHome(const World& w)
@@ -436,10 +449,11 @@ public:
     static bool FullscreenRunning(const World& w) { return !w.fWindowed || w.mode == kFullscreen; }
 
     // Anything may be held at all: not in a quiet period, not with a restore still owed or the game's monitor gone
-    // (what is held comes back with the restore, on the right monitor), not after the escape hotkey, not minimised.
+    // (what is held comes back with the restore, on the right monitor), not after the escape hotkey, not minimised,
+    // not while a Windows file dialog of the game's is open.
     bool Holdable(const World& w) const
     {
-        return w.booted && !w.closing && !quiet_.on && !restoreOwed_ && !awaitHome_ && !escaped_ && !w.iconic;
+        return w.booted && !w.closing && !quiet_.on && !restoreOwed_ && !awaitHome_ && !escaped_ && !w.iconic && !w.dialog;
     }
     bool WantTopmost(const World& w) const { return Holdable(w) && FullscreenRunning(w) && w.foreground; }
     bool WantClip(const World& w) const { return w.clipWanted && WantTopmost(w); }
@@ -452,7 +466,8 @@ public:
 
     bool CanRestore(const World& w) const
     {
-        return w.booted && !w.closing && !quiet_.on && !escaped_ && w.foreground && !w.iconic && !w.movie && !w.applying;
+        return w.booted && !w.closing && !quiet_.on && !escaped_ && w.foreground && !w.iconic && !w.movie && !w.applying &&
+               !w.dialog;
     }
 
     // Which form, on which monitor: the user's own (home) whenever it is there -- also after the game played on a
@@ -556,6 +571,7 @@ private:
         if (!w.booted || w.closing || !CurNeedsScaled(w)) { pracxLeft_ = false; return; }   // PRACX's own Fullscreen fits here
         if (quiet_.on || restoreOwed_ || awaitHome_) return;               // the restore takes it from here
         fx.Timer(true);
+        if (w.dialog) return;                                              // nothing re-placed under a file dialog
         if (converge_.Live(w.now, kConvergeLatchMs)) return;              // in flight
         const bool again = converge_.on;
         converge_.Set(w.now);

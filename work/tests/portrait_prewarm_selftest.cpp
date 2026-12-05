@@ -66,6 +66,14 @@
 
 void UimodLog(const char* msg) { std::fputs(msg, stderr); }
 
+// uimodlog.h's DebugLog gate (init.cpp is not in this build): on, unless UIMOD_TEST_DEBUGLOG=0 asks for a player's
+// build (the gated lines then must not appear)
+bool UimodDebugLogOn()
+{
+    const char* v = std::getenv("UIMOD_TEST_DEBUGLOG");
+    return !(v && v[0] == '0');
+}
+
 namespace {
 
 bool ReadPal(const char* path, uint8_t pal[1024])

@@ -66,7 +66,9 @@ class Emu:
                            # the BIOSCAN colour bar's (g_diplo_colour_bar_sprite +4 = 0x7D1620)
                            (0x78E000, 0x5000), (0x7D1000, 0x1000),
                            # t_cw_mirror's page (W5B region): a landing here
-                           (AC.T_CW_MIRROR & ~0xFFF, 0x1000)):
+                           (AC.T_CW_MIRROR & ~0xFFF, 0x1000),
+                           # t_cw_exec_tramp's page (the cave's tail, 2026-11-21)
+                           (AC.T_CW_EXEC_TRAMP & ~0xFFF, 0x1000)):
             uc.mem_map(base, size)
         for name, (off, blob) in LAYOUT.items():
             uc.mem_write(AC.PCAVE2 + off, blob)
@@ -671,23 +673,110 @@ def test_sd_reblit_wrap(g, dest_is_quote):
 
 # ---- council exec bracket -----------------------------------------------------
 def test_cw_enter_bracket():
+    """thunk_cw_enter is reached from CouncilWin_exec's own ENTRY (`push thunk; ret`, 2026-11-21), so its stack is the
+    function's: [ret, arg, arg], ecx = this.  It runs the imm table, raises g_council_active, runs the function through
+    t_cw_exec_tramp -- the ten displaced head bytes, then 0x42723A -- and returns RET 8 with the flag down."""
     flag_seen = []
-    stub = b"\xb8\x42\x00\x00\x00\xc2\x08\x00"                               # mov eax,0x42; ret 8
-    e = Emu(25, stubs={AC.CW_EXEC: stub})
+    # the rest of the function, as its epilogue leaves: mov eax,0x42; mov esp,ebp; pop ebp; ret 8
+    stub = b"\xb8\x42\x00\x00\x00\x8b\xe5\x5d\xc2\x08\x00"
+    e = Emu(25, stubs={AC.CW_EXEC_RESUME: stub})
     e.uc.mem_write(0x426000, EXE_PAGES)
-    e.uc.mem_write(AC.CW_EXEC, stub)                                          # (the page load overwrote it)
+    e.uc.mem_write(AC.CW_EXEC_RESUME, stub)                                   # (the page load overwrote it)
     e.w32(AC.G_CW_VPDONE, 1)
 
     def probe(uc, addr, size, ud):
-        if addr == AC.CW_EXEC:
+        if addr == AC.CW_EXEC_RESUME:
             flag_seen.append(e.r32(AC.G_COUNCIL_ACTIVE))
     e.uc.hook_add(UC_HOOK_CODE, probe)
-    land = e.run(VA["thunk_cw_enter"], regs={"ecx": AC.CWIN}, stack=[RET_SITE, 0x1A, 0x2B])
+    land = e.run(VA["thunk_cw_enter"], regs={"ecx": AC.CWIN, "ebp": 0xB0B0B0B0}, stack=[RET_SITE, 0x1A, 0x2B])
     assert land == RET_SITE and e.reg("esp") == SP0 + 4 + 8 and e.reg("eax") == 0x42
+    assert e.reg("ebp") == 0xB0B0B0B0                                         # the caller's frame pointer survives
     assert flag_seen == [1] and e.r32(AC.G_COUNCIL_ACTIVE) == 0
-    assert e.calls[0][0] == AC.CW_EXEC and e.calls[0][3] == AC.CWIN and e.calls[0][2][1:3] == [0x1A, 0x2B]
+    addr, _esp, st, ecx = e.calls[0]
+    assert addr == AC.CW_EXEC_RESUME and ecx == AC.CWIN and len(e.calls) == 1
+    # the displaced head ran exactly once, in order: the SEH handler, -1, the caller's ebp; above it the return into
+    # the bracket and the bracket's copies of the two arguments
+    st = [v & 0xFFFFFFFF for v in st]
+    assert st[0] == 0x6530FF and st[1] == 0xFFFFFFFF and st[2] == 0xB0B0B0B0
+    assert VA["thunk_cw_enter"] < st[3] < VA["thunk_cw_enter"] + len(LAYOUT["thunk_cw_enter"][1]) and st[4:6] == [0x1A, 0x2B]
     # the imm table ran before exec
     assert struct.unpack_from("<b", bytes(e.uc.mem_read(0x42768B + 2, 1)))[0] == dp(4, 25)
+
+
+def test_cw_exec_tramp_is_the_displaced_head(bak_path):
+    """t_cw_exec_tramp = the bytes the entry detour overwrites, verbatim, then `push <resume>; ret`.  The head must be
+    WHOLE instructions with no relative operand (they run at another address), and the resume point the next one."""
+    import pefile
+    from capstone import CS_ARCH_X86, CS_MODE_32, Cs
+    pe = pefile.PE(str(bak_path), fast_load=True)
+    head = pe.get_data(AC.CW_EXEC - pe.OPTIONAL_HEADER.ImageBase, 16)
+    md = Cs(CS_ARCH_X86, CS_MODE_32)
+    md.detail = True
+    n, moved = 0, []
+    for ins in md.disasm(head, AC.CW_EXEC):
+        if n >= 6:                                  # `push imm32; ret` needs six bytes
+            break
+        assert not (ins.mnemonic.startswith("j") or ins.mnemonic in ("call", "loop")), ins.mnemonic
+        moved.append(ins.mnemonic)
+        n += ins.size
+    assert n == len(AC.CW_EXEC_HEAD) == 10 and head[:n] == AC.CW_EXEC_HEAD, (n, moved)
+    assert AC.CW_EXEC_RESUME == AC.CW_EXEC + n
+    tramp = LAYOUT["t_cw_exec_tramp"][1]
+    assert tramp == AC.CW_EXEC_HEAD + b"\x68" + struct.pack("<I", AC.CW_EXEC_RESUME) + b"\xc3"
+    assert LAYOUT["t_cw_exec_tramp"][0] + len(tramp) <= AC.SLOT_END[AC.OFF_CW_EXEC_TRAMP]
+
+
+def test_entry_site_is_the_detour_and_the_engine_call_is_the_engines(baked_exe, bak_path):
+    """The shipped image: CouncilWin_exec's entry holds `push thunk_cw_enter; ret` + NOPs over the displaced head, the
+    bracket calls the trampoline, and the engine's one call @0x4284CA is the engine's own again (a bracket there AND at
+    the entry would run the imm table twice and drop g_council_active inside the modal)."""
+    import pefile
+    pe, base = pefile.PE(str(baked_exe), fast_load=True), pefile.PE(str(bak_path), fast_load=True)
+    ib = pe.OPTIONAL_HEADER.ImageBase
+    entry = pe.get_data(AC.CW_EXEC - ib, 10)
+    assert entry == b"\x68" + struct.pack("<I", VA["thunk_cw_enter"]) + b"\xc3" + b"\x90" * 4
+    assert pe.get_data(0x4284CA - ib, 5) == base.get_data(0x4284CA - ib, 5) == bytes.fromhex(AC.rel32(0x4284CA, AC.CW_EXEC).replace(" ", ""))
+    enter = pe.get_data(VA["thunk_cw_enter"] - ib, len(LAYOUT["thunk_cw_enter"][1]))
+    assert enter == LAYOUT["thunk_cw_enter"][1]
+    call = enter.index(b"\xff\x74\x24\x08\xff\x74\x24\x08\xe8") + 8
+    assert VA["thunk_cw_enter"] + call + 5 + struct.unpack_from("<i", enter, call + 1)[0] == AC.T_CW_EXEC_TRAMP
+    assert pe.get_data(AC.T_CW_EXEC_TRAMP - ib, 16) == LAYOUT["t_cw_exec_tramp"][1]
+    # Nothing reaches the INSIDE of the displaced head (0x427231..0x427239 now hold the detour's operand, its ret and
+    # NOPs), from anywhere in the image -- the engine, the caves, any other section: no call / jmp / jcc rel32, no
+    # short branch, no absolute pointer.  And the entry itself keeps exactly its one direct caller.
+    import numpy as np
+    lo, hi = AC.CW_EXEC + 1, AC.CW_EXEC_RESUME           # the interior, [lo, hi)
+    entry_callers = []
+    for sec in pe.sections:
+        data = np.frombuffer(sec.get_data(), dtype=np.uint8)
+        va = ib + sec.VirtualAddress
+        n = len(data)
+        if n < 6:
+            continue
+        pos = np.arange(n - 5, dtype=np.int64)
+        le32 = (data[:-3].astype(np.int64) | (data[1:-2].astype(np.int64) << 8) | (data[2:-1].astype(np.int64) << 16)
+                | (data[3:].astype(np.int64) << 24))            # le32[i] = the dword at i (unsigned)
+        s32 = np.where(le32 >= 1 << 31, le32 - (1 << 32), le32)
+        # E8 / E9 rel32: opcode at i, operand at i+1, target = va + i + 5 + rel
+        op = data[:n - 5]
+        tgt = (va + pos + 5 + s32[1:n - 4]) & 0xFFFFFFFF
+        near = (op == 0xE8) | (op == 0xE9)
+        assert not np.any(near & (tgt >= lo) & (tgt < hi)), f"{sec.Name}: a call/jmp rel32 lands inside the displaced head"
+        entry_callers += [(int(va + i), int(op[i])) for i in np.nonzero(near & (tgt == AC.CW_EXEC))[0]]
+        # 0F 8x jcc rel32: target = va + i + 6 + rel
+        jcc = (data[:n - 5] == 0x0F) & ((data[1:n - 4] & 0xF0) == 0x80)
+        tgt6 = (va + pos + 6 + s32[2:n - 3]) & 0xFFFFFFFF
+        assert not np.any(jcc & (tgt6 >= lo) & (tgt6 < hi)), f"{sec.Name}: a jcc rel32 lands inside the displaced head"
+        # absolute pointers into the interior (jump tables, vtables, pushes)
+        assert not np.any((le32 >= lo) & (le32 < hi)), f"{sec.Name}: an absolute pointer into the displaced head"
+        # short branches (EB / 7x / E0..E3 rel8) can only come from within +-130 bytes
+        for i in range(max(0, AC.CW_EXEC - 130 - va), min(n - 1, AC.CW_EXEC_RESUME + 130 - va)):
+            if data[i] == 0xEB or 0x70 <= data[i] <= 0x7F or 0xE0 <= data[i] <= 0xE3:
+                t = va + i + 2 + int(np.int8(data[i + 1]))
+                # a byte pattern that only LOOKS like a short branch inside an instruction is tolerated when it is
+                # one of the detour's own bytes; anywhere else it must not point into the head
+                assert not (lo <= t < hi) or AC.CW_EXEC <= va + i < AC.CW_EXEC_RESUME, f"{va + i:#x}: short branch into the head"
+    assert entry_callers == [(0x4284CA, 0xE8)], entry_callers
 
 
 # ---- talk popups: fieldpads v6 (B-y + C), artalign v6 (B), textfollow v2 (A) --
@@ -872,7 +961,12 @@ def test_layout_fits_and_is_disjoint():
     spans.sort()
     for (a0, a1, n1), (b0, b1, n2) in zip(spans, spans[1:]):
         assert a1 <= b0, (n1, n2)
-    assert spans[-1][1] <= AC.SECTION_END
+    # The bake's own block ends by SECTION_END (the cave as it was on 2026-08-22).  A slot it placed elsewhere since
+    # (INPLACE) may lie past that: t_cw_exec_tramp sits in the cave's later tail.  Those are bounded by SLOT_END in
+    # assemble_all and, against the SHIPPED cave and every other bake, by test_patch_integrity.
+    inplace = {n for n, _o, _fn in AC.INPLACE}
+    assert max(a1 for _a0, a1, n in spans if n not in inplace) <= AC.SECTION_END
+    assert all(a1 <= AC.SLOT_END[a0] for a0, a1, n in spans if n in inplace and a0 in AC.SLOT_END)
     assert (AC.G_FLAG_LUT & 0x1FF) == 0                          # xor ebx,0x100 LUT toggle needs bit 8 CLEAR
     assert AC.verify_live() == []
 

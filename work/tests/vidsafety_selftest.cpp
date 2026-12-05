@@ -30,6 +30,13 @@
 //   resume                                 the game thread runs again: the queued requests apply
 //   probe                                  a watchdog probe (possibly a stale one) reaches the subclass
 //   drag <l> <t> <r> <b>                   the user drags the window there (WM_EXITSIZEMOVE -> NoteHome)
+//   dialog-open                            one of the game's Windows file dialogs opens (comdlg.cpp: VidModeDialogBegin,
+//                                          then the dialog, on the game's own thread, takes the activation: the game gets
+//                                          WM_ACTIVATE(WA_INACTIVE) but no WM_ACTIVATEAPP, and is no longer foreground)
+//   dialog-close                           it returns (OK, Cancel or an error): the game is re-activated as its owner
+//                                          (inside the call), then VidModeDialogEnd
+//   dialog-close-unowned                   it returns without re-activating the game (nothing re-activates it)
+//   dialog-open-unwrapped                  the same dialog without comdlg.cpp's wrapper (the defect, for the record)
 //   order                                  print what the last display message did first ("release" / "enum")
 //   trace 0|1                              print each change of the window effects as it happens: "fx clip <0|1>",
 //                                          "fx topmost <0|1>" (= one SetWindowPos), "fx backdrop <0|1>"
@@ -74,6 +81,8 @@ struct Fake final : Effects {
     std::deque<int> queue;
     bool loseNext = false;
     bool hung = false, queuedNoTopmost = false, resyncOwed = false;
+    int dialog = 0;               // vidmode.cpp g_dialogDepth
+    bool pracxDialogEver = false; // pracx.cpp m_fShowingCommDialog: set by its file-dialog wrappers, never cleared
     bool trace = false;           // `trace 1`: print every clip call and every topmost / backdrop change ("fx ...")
     Controller ctl;
     int converges = 0, setWindowedCalls = 0, depth = 0, timerTicks = 0, gpuEvents = 0, restores = 0;
@@ -118,6 +127,7 @@ struct Fake final : Effects {
         }
         w.cur = Nearest(win);
         w.escapeGen = escapeGen;
+        w.dialog = dialog > 0;
         return w;
     }
 
@@ -298,13 +308,13 @@ struct Fake final : Effects {
         const int ci = Nearest(win);
         std::printf("dump %s mode=%d fW=%d win=%d,%d,%d,%d on=%s topmost=%d clip=%d clipRect=%d,%d,%d,%d bd=%d bdRect=%d,%d,%d,%d "
                     "bdTop=%d quiet=%d owed=%d await=%d escaped=%d converges=%d setWindowed=%d restores=%d gpuEvents=%d "
-                    "timer=%d fg=%d iconic=%d queue=%d home=%s adopted=%s pathReads=%d\n",
+                    "timer=%d fg=%d iconic=%d queue=%d home=%s adopted=%s pathReads=%d dialog=%d\n",
                     label, Detect(), fWindowed ? 1 : 0, win.l, win.t, win.r, win.b, ci >= 0 ? mons[ci].name : "-",
                     topmost ? 1 : 0, clipOn ? 1 : 0, clip.l, clip.t, clip.r, clip.b, bdVisible ? 1 : 0,
                     bdRect.l, bdRect.t, bdRect.r, bdRect.b, bdTop ? 1 : 0, ctl.Quiet() ? 1 : 0, ctl.RestoreOwed() ? 1 : 0,
                     ctl.AwaitHome() ? 1 : 0, ctl.Escaped() ? 1 : 0, converges, setWindowedCalls, restores, gpuEvents,
                     timerOn ? 1 : 0, foreground ? 1 : 0, iconic ? 1 : 0, static_cast<int>(queue.size()),
-                    ctl.HomeSet() ? ctl.Home().name : "-", ctl.AdoptSet() ? ctl.Adopted().name : "-", pathReads);
+                    ctl.HomeSet() ? ctl.Home().name : "-", ctl.AdoptSet() ? ctl.Adopted().name : "-", pathReads, dialog);
     }
     // vidmode.cpp OnDisplayEvent: a message that always counts releases before the monitor list is read
     void DisplayMessage(unsigned msg, uintptr_t wp, intptr_t lp)
@@ -318,8 +328,11 @@ struct Fake final : Effects {
         foreground = active;
         if (hung) return;
         if (!active) {
-            // leaving Fullscreen minimises: PRACX's SetMinimised (native) / our subclass (scaled popup)
-            if (booted && Detect() == kFullscreen && !iconic) { iconic = true; Placement(); }
+            // leaving Fullscreen minimises: PRACX's SetMinimised (native, skipped once any file dialog was shown) /
+            // our subclass (scaled popup, skipped while one is open)
+            const bool pracxMin = !fWindowed && !pracxDialogEver;
+            const bool oursMin = fWindowed && dialog == 0;
+            if (booted && Detect() == kFullscreen && !iconic && (pracxMin || oursMin)) { iconic = true; Placement(); }
             Msg();
             ctl.OnActivate(W(), *this, false);
             return;
@@ -431,6 +444,27 @@ struct Fake final : Effects {
             win = { n[0], n[1], n[2], n[3] };
             Placement();
             if (!hung) ctl.NoteHome(W(true));
+        } else if (c == "dialog-open" || c == "dialog-open-unwrapped") {
+            if (hung) return;
+            if (c == "dialog-open") {                     // comdlg.cpp's wrapper: VidModeDialogBegin first
+                ++dialog;
+                ctl.OnDialog(W(), *this);
+            }
+            pracxDialogEver = true;                       // PRACX's wrapper, inside ours
+            // the dialog takes the activation on the game's own thread: WM_ACTIVATE(WA_INACTIVE) only (no
+            // WM_ACTIVATEAPP), sent while GetForegroundWindow() still names the game -- then nothing more reaches it
+            Msg();
+            ctl.OnActivate(W(), *this, false);
+            foreground = false;
+        } else if (c == "dialog-close" || c == "dialog-close-unowned") {
+            if (hung || dialog == 0) return;
+            if (c == "dialog-close" && !iconic) {         // the owner is re-activated while the dialog is destroyed
+                foreground = true;
+                Msg();
+                ctl.OnActivate(W(), *this, true);
+            }
+            --dialog;
+            ctl.OnDialog(W(), *this);                     // VidModeDialogEnd
         } else if (c == "trace") {
             std::sscanf(line, "%*s %d", &n[0]); trace = n[0] != 0;
         } else if (c == "mark") {               // a label in the fx trace

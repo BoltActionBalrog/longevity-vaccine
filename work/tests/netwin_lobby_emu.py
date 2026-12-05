@@ -1,4 +1,4 @@
-"""The MULTIPLAYER SETUP lobby on the real image (image_emu.py): NetWin_setup_lobby 0x482490 in the engine's own order
+"""The MULTIPLAYER SETUP lobby on the real image (image_emu.py): NetWin_exec 0x482490 in the engine's own order
 up to its first modal point, then the real FlatButton_content_draw of its buttons in any draw state.
 
 Lineage: the inv-lobby harness (scratch, which reproduced the user's 1920x1080 lobby shot 20261024-124117
@@ -12,7 +12,7 @@ thunk_ensure_scale sets it from the user's resolution: g_popup_scale_num AND, wi
 stripe_period(g) (the only other value that thunk derives; a 4K boot left at period 4 would stripe T = 2 below g = 22).
 Anything else the boot computed from the boot's g (the config_popups font pool) keeps the boot resolution's value: a
 check of label text or of anything config_popups sized must boot at the real resolution instead.  The network / session side of the builder (not UI) is
-stubbed to 0: 0x481FD0, 0x632070, 0x630080.  The pristine image has no g (no patches): build() is then the vanilla
+stubbed to 0 (STUBBED, each popping its own args): 0x481FD0, 0x632070, 0x630080.  The pristine image has no g (no patches): build() is then the vanilla
 lobby, whatever g.
 """
 import image_emu as IE
@@ -28,9 +28,13 @@ CONTENT_DRAW = 0x607E50
 G_VA = 0x668740
 G_STRIPE_PERIOD = 0x66879C       # thunk_ensure_scale writes it with g (menu_strip_thunks 0x59C)
 G_NETWIN_ACTIVE = 0xA10800       # pcave2 0x4800 (thunk_netwin_bracket's flag; the builder runs inside it in game)
+ENTRY_DETOUR_OP = 0x68           # the patched entry: `push thunk_netwin_bracket; ret` (site NetWin_exec.entry_bracket)
 B_LITERAL = 0x482876             # `mov ecx,0xE8` (B = 232) of the LAUNCH / CANCEL rows (0x482875 B9 E8 00 00 00)
 BOX_SETS = (0x78D960, 0x78D988, 0x78D9B0)    # the BoxSpriteParams the HUD TOOLBAR wears (MainWin_build @0x45AAB0)
 KEY = 9
+# the network / session callees stubbed to 0, each with its own callee cleanup (thiscall): 0x481FD0 `ret 4`, 0x632070
+# `ret`, 0x630080 `ret 0x10` -- so the builder keeps its real stack depth (its saved esi / edi / ebx where it pops them)
+STUBBED = ((0x481FD0, 4), (0x632070, 0), (0x630080, 0x10))
 
 
 class Lobby:
@@ -40,12 +44,15 @@ class Lobby:
         e.call(0x455610, count=0)
         e.call(0x6168F0, ecx=0x9B90D8, args=(0x40000,))
         e.call(0x616A00, count=50_000_000)
-        self.patched = bytes(e.uc.mem_read(0x58DBDA, 1)) == b"\xE8" and (e.s32(0x58DBDB) + 0x58DBDF) & 0xFFFFFFFF != SETUP_LOBBY
+        # the bake brackets the builder at its own ENTRY (2026-11-24; until then at the engine's one call @0x58DBDA), so
+        # `call(SETUP_LOBBY)` below enters thunk_netwin_bracket the way every caller does -- the engine's multiplayer_init
+        # and Thinker 5.6's own; the bracket raises g_netwin_active and keeps the forced g (thunk_ensure_scale: g != 0)
+        self.patched = bytes(e.uc.mem_read(SETUP_LOBBY, 1))[0] == ENTRY_DETOUR_OP
         self.inits = []
         e.observe(BASEBUTTON_INIT, self._bb)
         e.observe(MODAL_POINT, lambda e: e.uc.emu_stop())
-        for va in (0x481FD0, 0x632070, 0x630080):
-            e.stub_fn(va, lambda e: 0)
+        for va, popbytes in STUBBED:
+            e.stub_fn(va, lambda e: 0, popbytes)
         self.b_literal = bytes(e.uc.mem_read(B_LITERAL, 1))
 
     def patch(self, va, data):

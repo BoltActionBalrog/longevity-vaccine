@@ -3,7 +3,7 @@
 Boots the REAL terranx_PRACX image (a bake of patches.yaml, or the pristine .bak) under Unicorn with the shared
 harness image_emu.py and builds a screen that draws the checkbox X sprites, with its caller's own sequence:
 
-  LOBBY    NetWin_setup_lobby 0x482490 (session/network side stubbed, stopped before the modal), the window marked
+  LOBBY    NetWin_exec 0x482490 (session/network side stubbed, stopped before the modal), the window marked
            shown (NetWin_draw opens with Win_is_visible 0x5F7E90), then NetWin_draw 0x481AD0 (vtbl+0x30): every panel
            (the t_nw_box sites) and the 18 CUSTOM GAME OPTIONS boxes (sites 0x47FAD4 / 0x47FD2B).
   TREATY   the scenario editor's diplomacy modal: Console_editor_diplomacy 0x4DB870 with the EDITORWHO picker's
@@ -165,8 +165,8 @@ def lobby(exe, g, rec=None, panels=None, host=False, hooks=()):
     e.w32(0x9B2068, 0)
     e.w32(0x93E8C0, 1 if host else 0)
     e.w32(NW + 0x772C, 1)
-    if (e.r32(0x58DBDB) + 0x58DBDF) & 0xFFFFFFFF != 0x482490:   # the patched bracket call: its netwin flag
-        e.w32(0xA10800, 1)
+    if bytes(e.uc.mem_read(0x482490, 1)) == b"\x68":   # the patched entry (push thunk_netwin_bracket; ret): its netwin flag
+        e.w32(0xA10800, 1)                              # (the bracket at the entry raises it itself as well)
     e.call(0x482490, ecx=NW, count=300_000_000)
     e.w32(NW + 0x9C, e.r32(NW + 0x9C) | 1)             # shown, top level (what the modal's show sets)
     e.w32(NW + 0xC4, 0)

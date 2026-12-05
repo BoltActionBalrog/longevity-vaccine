@@ -24,9 +24,18 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_DLL = Path(r"D:\SmacxThinker\game\thinker.dll")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import thinker_overlap  # noqa: E402
+
+DEFAULT_DLL = thinker_overlap.pinned_thinker_dll()    # the official release of the pinned tag
 DEFAULT_SRC = ROOT / "refs" / "thinker" / "src" / "patch.cpp"
-CONFIRMED = {"mod_enemy_turn": 0xAEEB0, "mod_enemy_move": 0xAECE0, "mod_battle_fight_2": 0xA7350}   # v5.5, MD5 5af21362
+# --check: three offsets known independently of this join, per official build (keyed by PE TimeDateStamp).
+# 5.5 (MD5 5af21362): the live Frida trace of 2026-10-29. 5.6 (MD5 b9f70fa7): mod_enemy_move by byte-identical function
+# (thinker_dll_map.py), the other two by disassembly of the rewritten functions (2026-11-24); not traced live.
+CONFIRMED_BY_STAMP = {
+    0x6A821052: {"mod_enemy_turn": 0xAEEB0, "mod_enemy_move": 0xAECE0, "mod_battle_fight_2": 0xA7350},
+    0x6B05ED2E: {"mod_enemy_turn": 0xE1430, "mod_enemy_move": 0xE1270, "mod_battle_fight_2": 0xD9990},
+}
 
 
 def pairs_in_dll(dll: Path) -> dict[int, int]:
@@ -89,11 +98,16 @@ def main(argv=None) -> int:
     if a.out:
         Path(a.out).write_text(json.dumps(flat, indent=0, sort_keys=True), encoding="utf-8")
     if a.check:
-        bad = {k: (flat.get(k), v) for k, v in CONFIRMED.items() if flat.get(k) != v}
+        import pefile
+        stamp = pefile.PE(a.dll, fast_load=True).FILE_HEADER.TimeDateStamp
+        if stamp not in CONFIRMED_BY_STAMP:
+            print(f"CHECK: no known offsets for a build with stamp 0x{stamp:08X}", file=sys.stderr)
+            return 1
+        bad = {k: (flat.get(k), v) for k, v in CONFIRMED_BY_STAMP[stamp].items() if flat.get(k) != v}
         if bad:
             print("CHECK FAILED:", {k: (hex(x) if x else None, hex(y)) for k, (x, y) in bad.items()}, file=sys.stderr)
             return 1
-        print("check: the trace-confirmed offsets match", file=sys.stderr)
+        print("check: the known offsets match", file=sys.stderr)
     return 0
 
 

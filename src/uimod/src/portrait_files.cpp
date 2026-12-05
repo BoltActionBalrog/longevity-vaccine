@@ -25,6 +25,7 @@
 // in its own case ("GAIANS"), the directory listing in the file's, and both must mean one image.
 #include "portrait_files.h"
 #include "portrait_law.h"
+#include "uimodlog.h"
 
 #include <windows.h>
 #include <wincodec.h>
@@ -309,12 +310,14 @@ std::shared_ptr<const Image> Decode(const wchar_t* path, uint64_t id, const char
         if (pr > 0) img->rgb.swap(red);
         else img->rgb.swap(rgb);
         img->w = rw; img->h = rh; img->id = id;
-        char p[MAX_PATH * 2] = {};
-        RelPath(path, p, sizeof p);
-        char msg[600];
-        _snprintf_s(msg, sizeof msg, _TRUNCATE, "[uimod] portrait: %s: replacement %s (%dx%d -> %dx%d)\n",
-                    name, p, w, h, rw, rh);
-        UimodLog(msg);
+        if (UimodDebugLogOn()) {               // each image's success: a development line (its failures are a player's)
+            char p[MAX_PATH * 2] = {};
+            RelPath(path, p, sizeof p);
+            char msg[600];
+            _snprintf_s(msg, sizeof msg, _TRUNCATE, "[uimod] portrait: %s: replacement %s (%dx%d -> %dx%d)\n",
+                        name, p, w, h, rw, rh);
+            UimodLog(msg);
+        }
         return img;
     } catch (...) {                           // bad_alloc and friends: no replacement, never a crash
         Log("[uimod] portrait: %s: out of memory decoding %s -> vanilla\n", name, path);

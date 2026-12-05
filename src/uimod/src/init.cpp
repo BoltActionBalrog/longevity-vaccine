@@ -20,10 +20,12 @@
 // via uimod.def so either an ordinal-style (PRACX-mimicking) or by-name loader can reach it.
 
 #include <windows.h>
+#include <cstdarg>
 #include <cstdio>
 #include <cstring>
 
 #include "aivis.h"
+#include "uimodlog.h"
 #include "debugdump.h"
 #include "dragdelay.h"
 #include "modernctl.h"
@@ -33,17 +35,23 @@
 #include "portrait.h"
 #include "prefs.h"
 #include "pssphere.h"
+#include "comdlg.h"
+#include "mapvis.h"
 #include "musicfix.h"
 #include "riotfix.h"
 #include "basehd.h"
 #include "objecthd.h"
 #include "menuhd.h"
 #include "terrainhd.h"
+#include "leaderfree.h"
 #include "blinkfix.h"
+#include "coastclip.h"
+#include "rowarrowfix.h"
 #include "cursorscale.h"
 #include "hudmovesfix.h"
 #include "thinkercompat.h"
 #include "thinkeraivis.h"
+#include "netsync.h"
 #include "thinkertext.h"
 #include "thinkerversion.h"
 #include "hudsync.h"
@@ -55,6 +63,7 @@
 #include "vidmode.h"
 #include "wheel.h"
 #include "interludekey.h"
+#include "pracxfocus.h"
 #include "lanjoin.h"
 #include "logredact.h"
 #include "mptimefix.h"
@@ -161,11 +170,14 @@ void UimodLog(const char* msg)
 
 // Developer diagnostics: geometry dumps, per-row layout, settings changes.  Written only with [UIMod] DebugLog=1
 // in Alpha Centauri.ini (a player never has it), so a player's uimod.log stays to what helps a bug report:
-// load / install results, warnings, failures.  Read once per process.
+// load / install results, warnings, failures.  Read once per process (uimodlog.h: which lines are which).
+namespace {
+int g_debugLog = -1;            // -1 not read yet, else 0 / 1 (the executed tests set it: a fake game has no ini)
+} // namespace
+
 bool UimodDebugLogOn()
 {
-    static int on = -1;
-    if (on < 0) {
+    if (g_debugLog < 0) {
         char ini[MAX_PATH];
         DWORD n = GetModuleFileNameA(nullptr, ini, MAX_PATH);
         char* slash = nullptr;
@@ -173,14 +185,26 @@ bool UimodDebugLogOn()
             if (*p == '\\' || *p == '/') slash = p;
         if (!slash) return false;
         lstrcpyA(slash + 1, "Alpha Centauri.ini");
-        on = GetPrivateProfileIntA("UIMod", "DebugLog", 0, ini) != 0 ? 1 : 0;
+        g_debugLog = GetPrivateProfileIntA("UIMod", "DebugLog", 0, ini) != 0 ? 1 : 0;
     }
-    return on != 0;
+    return g_debugLog != 0;
 }
 
 void UimodDbg(const char* msg)
 {
     if (UimodDebugLogOn()) UimodLog(msg);
+}
+
+// The formatting form: nothing is formatted unless DebugLog is on.
+void UimodDbgf(const char* fmt, ...)
+{
+    if (!UimodDebugLogOn()) return;
+    char s[2048];
+    va_list ap;
+    va_start(ap, fmt);
+    _vsnprintf_s(s, sizeof s, _TRUNCATE, fmt, ap);
+    va_end(ap);
+    UimodLog(s);
 }
 
 namespace {
@@ -262,14 +286,19 @@ extern "C" void __stdcall PreInit(HMODULE prax)
     UimodLog("[uimod] PreInit: before PRACX init\n");
     EnsureDpiAware();
     EnsureNoGhosting();
+    // The Thinker Mod startup check: a thinker.dll that is not the build this release is pinned to gets our dialog
+    // HERE -- after the DPI / ghosting setup it needs, before anything touches the display, and before a single byte
+    // of ours is written. "Update now" starts the installer and ends the process. See thinkerversion.cpp.
+    ThinkerStartupCheck(true);
     VidModePreInit(prax);
 }
 
 extern "C" void __stdcall Init(HMODULE self)
 {
     g_self = self;
+    UimodDebugLogOn();      // [UIMod] DebugLog read by now (PreInit may have), before any worker thread asks
     UimodLog("[uimod] Init: v" UIMOD_VERSION_STRING "\n");
-    if (g_preInitRan) UimodLog("[uimod] Init: PreInit ran (two-phase bootstrap)\n");
+    if (g_preInitRan) UimodDbg("[uimod] Init: PreInit ran (two-phase bootstrap)\n");   // the PreInit line already says so
     EnsureDpiAware();   // a no-op after PreInit; the one-phase chain (older exe) sets it here, still before any window
     EnsureNoGhosting(); // likewise
 
@@ -280,20 +309,21 @@ extern "C" void __stdcall Init(HMODULE self)
         UimodLog("[uimod] Init: no PRACX -> standalone mode (native Alpha Centauri)\n");
     }
 
+    // The Thinker Mod startup check ran in PreInit; this call is a no-op then. Only the one-phase developer exe (no
+    // PreInit) decides here, and gets a plain box instead of the dialog. Either way it comes BEFORE the compatibility
+    // pass, which takes "is Thinker loaded, and is it the pinned build" from it. See thinkerversion.cpp.
+    ThinkerStartupCheck(false);
+
     // PRACX + Thinker: Thinker (thinker.dll) has already verified and patched the image in memory. The sites the
     // patcher left clean on disk for it go in now, the clobbered ones come back, and the two base-screen thunks are
     // chained into Thinker's functions -- FIRST, so every later module byte-checks the final bytes. Without Thinker
-    // this still writes the sites a Thinker-folder exe started directly would otherwise lack. See thinkercompat.cpp.
+    // this still writes the sites a Thinker-folder exe started directly would otherwise lack. On a Thinker that is not
+    // the pinned build the undos stay out (reduced mode); the chains run on any build. See thinkercompat.cpp.
     InstallThinkerCompat();
-
-    // A thinker.dll that is not the build this release is pinned to: one warning dialog (OK / Don't Show Again),
-    // before any window, in the installer's words. The pinned modules below still disable themselves on their own
-    // checks; this only tells the player. See thinkerversion.cpp.
-    ThinkerVersionWarning();
 
     // Thinker's own base-screen lines (satellite bonuses, stockpile, pop size, nerve staple) re-anchored at our scale:
     // its two text-writer function pointers are swapped for caller-aware wrappers. A no-op without thinker.dll;
-    // pinned to the 5.5 build. See thinkertext.cpp.
+    // pinned to the supported build (version.h). See thinkertext.cpp.
     InstallThinkerText();
 
     // Movie player: intercept amovie_project_2 so cinematics play in-process -- no external app (playuv15)
@@ -320,6 +350,14 @@ extern "C" void __stdcall Init(HMODULE self)
     // once the game window exists. See vidmode.cpp.
     InstallVidMode(pracx);
 
+    // The game's Windows file dialogs (Save / Open: the editor's map save, WindowsFileBox=1, or save_game with the map
+    // window not visible) open in front of a Fullscreen game: the safety layer holds nothing while one is open, and an
+    // unowned one gets the game window as its owner. Wraps whatever the two comdlg32 import slots hold (PRACX's own
+    // wrappers under PRACX). Both exes. Plus a diagnostic of when and from where the map window stops being visible
+    // (the engine's test for the Windows dialog). See comdlg.cpp, mapvis.cpp.
+    InstallComDlg();
+    InstallMapVisDiag();
+
     // Drag-move hold delay (accessibility): the [UIMod] DragMoveHoldMs setting rewrites the two imm32s of
     // MapWin_on_left_down's goto-timer delay. Byte-checked and cave-free, so both exes; before the prefs tab
     // BUILDS, whose "Drag Hold Time" slider exists only when this site checked out. See dragdelay.cpp.
@@ -333,7 +371,7 @@ extern "C" void __stdcall Init(HMODULE self)
     InstallMapScroll(pracx);
     InstallModernControls();
 
-    // Longevity Mod Preferences: a new PrefWin tab with the map-label font-scale
+    // Longevity Preferences: a new PrefWin tab with the map-label font-scale
     // slider. Byte-checked patches; self-disables on an unexpected exe. See prefs.cpp.
     InstallPrefsTab();
 
@@ -347,6 +385,15 @@ extern "C" void __stdcall Init(HMODULE self)
     // without thinker.dll. After the two installs above. See thinkeraivis.cpp.
     InstallThinkerAiVis();
 
+    // A network game's sync diagnostics (owner 2026-11-27, IN-GAME-CHECKS-5.6.md section 10): fingerprints of the
+    // replicated state at fixed points of every turn, the engine checksum and its compare, the host's resynchs, the
+    // bombard-scan decisions and Thinker's reveal of a hidden attacker -- uimod.log lines two machines' logs are diffed
+    // by (work\scripts\compare_net_logs.py). Observation only, written in network games only, and only with
+    // [UIMod] DebugLog=1 (off: nothing installed, no line). The Thinker side first (the per-faction points under the
+    // pinned Thinker); netsync.cpp's install line says what went in.
+    InstallThinkerNetSync();
+    InstallNetSync();
+
     // Mouse wheel scrolls the list popup under the cursor even while the map shows (PRACX would zoom
     // the map). A message hook only -- no code patched. See wheel.cpp.
     InstallWheelCapture();
@@ -355,6 +402,13 @@ extern "C" void __stdcall Init(HMODULE self)
     // menu over the interlude (base-game bug, user 2026-10-30). A thread-local message hook keyed on the InterludeWin
     // class swallows that one character. Both exes. See interludekey.cpp.
     InstallInterludeKeyFix();
+
+    // PRACX's map wheel zoom and right-drag scroll need the game window to hold keyboard focus. On Wine, closing PRACX's
+    // Preferences panel after clicking one of its buttons leaves nobody with focus, so both stayed dead until a restart
+    // (PRACX bug, issue longevity-vaccine #6); and on every system Esc stopped closing the panel once a button had
+    // focus. A thread-local message hook gives the focus back and hands that Esc to the panel. PRACX only. See
+    // pracxfocus.cpp.
+    InstallPracxFocusFix(pracx);
 
     // Multiplayer over TCP/IP: two PCs behind the same router find each other's games even when the router does not
     // loop traffic back through its public address (Windows' DirectPlay NAT helper only recognises its own machine's
@@ -389,6 +443,12 @@ extern "C" void __stdcall Init(HMODULE self)
     // its REVOLT roll was inverted as well. Both exes. See riotfix.cpp.
     InstallRiotFix();
 
+    // Base-game bug: an AI probe team "freeing a captured faction leader" freed faction (slot index + 1) instead of the
+    // captive, resetting a living faction (usually the player) to a colony pod; and the jailer was told "you liberated"
+    // the leader. Both exes. Under Thinker the module applies nothing: Thinker replaces probe() and fixes the pick, and
+    // from 5.6 carries the jailer's message fix itself (our #132). See leaderfree.cpp.
+    InstallLeaderFreeFix();
+
     // Base-game bug: the in-game music kept playing over the main menu after leaving a game. Both exes.
     // See musicfix.cpp.
     InstallMusicFix();
@@ -422,6 +482,14 @@ extern "C" void __stdcall Init(HMODULE self)
     // Longevity tab; "HD Main Menu" there ([UIMod] MenuHD) switches it. Buffer_load_pcx's entry + 7 byte-checked E8
     // retargets, PRACX and PRACX + Thinker. See menuhd.cpp.
     InstallMenuHd();
+
+    // Base-game bug: on a coast tile the uranium (and geothermal) art's overhang past the tile's upper edges stayed
+    // in the sea after the tile's own coast hid the rest of the dot. Both exes. See coastclip.cpp.
+    InstallCoastClip();
+
+    // Base-game bug: the base screen's unit-row scroll arrows stayed up over the screen that replaced it (a stray
+    // arrow over the Design Workshop's unit row when opened from a base). Both exes. See rowarrowfix.cpp.
+    InstallRowArrowFix();
 
     // The engine map cursors (go-to, patrol, airdrop, ...) at vanilla x g/16. Patched exe only. See cursorscale.cpp.
     InstallCursorScale();

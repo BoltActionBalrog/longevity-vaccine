@@ -4,9 +4,14 @@ console restore.  Static map work\\_cmb_static_map.md; ground truth work\\_cmb_p
 1024 + patched 1024/1600/4K runs of hook_combat_geom.js); laws scaling_laws.battlewin_rects /
 battle_portrait_layout / battle_slot / battle_unit_name_y / battle_stats_y.
 
-  t_cmb_init    wraps the sole BattleWin_init call (system_init 0x58F1DB): the engine derives the
+  t_cmb_init    the ENTRY of BattleWin_init 0x4219E0 (detour_inplace `push t_cmb_init; ret`, site
+                BattleWin_init.entry_bracket, 2026-11-24): the engine derives the
                 4 boxes from seed-SCALED D80/DC0 with NATIVE insets 4 / gap 3 -> recompute with
                 fl(4g/16) / fl(3g/16), far edges R-1/B-1 (inclusive band-map footprint; law battlewin_rects).
+                The function itself runs through t_cmb_tramp (its 9 displaced head bytes, then 0x4219E9).
+                Until 2026-11-24 the thunk sat on the engine's ONE call (system_init 0x58F1DB, now the engine's
+                call again); Thinker 5.6 has its own system_init that calls 0x4219E0 itself, so the call site
+                never ran there and the boxes kept their native insets.  At the entry every caller runs it.
   t_cmb_slot    0x421C90 `and ebx,0x19; add ebx,0x32` -> slot 75 x g/16 (veh centring, unit-name
                 y, "destroyed" y all read this one register/local).
   t_cmb_ins3a/b 0x421E13 / 0x421E19: the inner text-rect inset 3 (8 uses) x g/16.
@@ -47,6 +52,14 @@ G = 0x668740                           # g_popup_scale_num
 PS = 0x668750                          # popup_scale: eax = eax*g >> 4
 ENSURE = 0x668760                      # thunk_ensure_scale
 BW_INIT, BW_ONSTATUS = 0x4219E0, 0x422CC0
+# BattleWin_init's ENTRY (the bracket's detour): the bytes it displaces -- whole instructions, no relative operand:
+# push ebp; mov ebp,esp; sub esp,0x588 -- and where the function resumes (`push ebx`).  t_cmb_tramp sits on the
+# entry-trampoline page pcave2 0x47000..0x47FFF (council 0x47000, mon 0x47010, this 0x47020, lobby 0x47030;
+# cave_map --at 0x47020: FREE).
+BW_INIT_HEAD = bytes.fromhex("55 8B EC 81 EC 88 05 00 00")
+BW_INIT_RESUME = BW_INIT + len(BW_INIT_HEAD)          # 0x4219E9
+OFF_CMB_TRAMP, OFF_CMB_TRAMP_END = 0x47020, 0x47030
+T_CMB_TRAMP = PCAVE2 + OFF_CMB_TRAMP
 SEED_D80, SEED_D90, SEED_DB0, SEED_DC0 = 0x7AF5A0, 0x7AF5B0, 0x7AF5D0, 0x7AF5E0
 MW_CANVAS = 0x7AEC64
 CANVAS_DATA, CANVAS_STRIDE = MW_CANVAS + 0x54, MW_CANVAS + 0x4A8
@@ -74,7 +87,7 @@ T("t_cmb_init", f"""
     call {ENSURE:#x}
     pop ecx
     push ecx
-    call {BW_INIT:#x}
+    call {T_CMB_TRAMP:#x}
     pop ecx
     cmp dword ptr [{G:#x}], 16
     jle ci_out
@@ -313,6 +326,12 @@ for name, asm in THUNKS:
     print(f"OK  {name:14s} @0x{off:05X} len={len(b):3d}")
     off = (off + len(b) + 15) & ~15
 assert off <= LIMIT_OFF, hex(off)
+# t_cmb_tramp: BattleWin_init without its detoured entry -- the displaced head verbatim, then `push 0x4219E9; ret`
+# (absolute, so the slot is position-independent).  CALLed by t_cmb_init; the function's own `ret` returns into it.
+_tramp = BW_INIT_HEAD + b"\x68" + struct.pack("<I", BW_INIT_RESUME) + b"\xC3"
+assert OFF_CMB_TRAMP + len(_tramp) <= OFF_CMB_TRAMP_END
+OUT["t_cmb_tramp"] = (OFF_CMB_TRAMP, _tramp)
+print(f"OK  {'t_cmb_tramp':14s} @0x{OFF_CMB_TRAMP:05X} len={len(_tramp):3d} (the entry trampoline)")
 
 # ---------------- sites (original bytes read from the PRISTINE exe) ----------------
 bak = pathlib.Path(config.terranx_bak())      # the configured install (config.py), like every other assembler
@@ -329,8 +348,12 @@ def orig(va, n):
 
 
 # (id, function, va, length, target, pattern, note)
+# The bracket's site: BattleWin_init's ENTRY (detour_inplace: `push thunk; ret` + NOPs over the displaced head).
+ENTRY_SITE = ("BattleWin_init.entry_bracket", "BattleWin_init", BW_INIT, BW_INIT_HEAD, "t_cmb_init",
+              "push ebp; mov ebp,esp; sub esp,0x588 (every caller enters here: the engine's system_init and Thinker's) -> "
+              "t_cmb_init: the rects recomputed with scaled insets, the function through t_cmb_tramp")
+assert orig(BW_INIT, len(BW_INIT_HEAD)) == BW_INIT_HEAD, orig(BW_INIT, len(BW_INIT_HEAD)).hex()
 SITES = [
-    ("system_init.battlewin_init",        "system_init",             0x58F1DB, 5, "t_cmb_init",     "BattleWin_init call: rects recomputed with scaled insets"),
     ("battle_report.font_stats0",         "BattleWin_battle_report", 0x421CA8, 5, "thunk_hud_font", "Font_init(hud,12,0) local stats font"),
     ("battle_report.font_stats2",         "BattleWin_battle_report", 0x421CC0, 5, "thunk_hud_font", "Font_init(hud,12,2) local stats font"),
     ("battle_report.font_stats1",         "BattleWin_battle_report", 0x421CD7, 5, "thunk_hud_font", "Font_init(hud,12,1) local stats font"),
@@ -351,7 +374,7 @@ VTBL = ("battlewin_on_status_saveunder", 0x66AA44, "t_cmb_snap", BW_ONSTATUS)
 assert orig(VTBL[1], 4) == struct.pack("<I", BW_ONSTATUS), orig(VTBL[1], 4).hex()
 for sid, fn, va, ln, tgt, note in SITES:
     o = orig(va, ln)
-    if tgt in ("thunk_hud_font", "t_ffn", "thunk_cw_portrait", "t_cmb_init"):
+    if tgt in ("thunk_hud_font", "t_ffn", "thunk_cw_portrait"):
         assert o[0] == 0xE8 and ln == 5, (sid, o.hex())
 
 GROUP = "combat_console_scale"
@@ -370,7 +393,7 @@ for name, (o, b) in OUT.items():
     cave += f"      - id: {name}\n        offset: 0x{o:05x}\n        bytes: \"" + " ".join(f"{x:02X}" for x in b) + "\"\n"
 cave += M_CAVE[1]
 
-members = [s[0] for s in SITES] + [VTBL[0]]
+members = [ENTRY_SITE[0]] + [s[0] for s in SITES] + [VTBL[0]]
 grp = M_GRP[0] + f"""  - id: {GROUP}
     description: >
       COMBAT CONSOLE (BattleWin) scales with the HUD: box insets/gap (BattleWin_init recompute),
@@ -386,6 +409,12 @@ grp = M_GRP[0] + f"""  - id: {GROUP}
 
 PAD = {5: "", 6: " 90", 7: " 90 90"}
 site = M_SITE[0]
+_sid, _fn, _va, _head, _th, _note = ENTRY_SITE
+site += (f"  - id: {_sid}\n    status: confirmed\n    group: {GROUP}\n    function: {_fn}\n"
+         f"    virtual_addr: 0x{_va:08X}\n    length: {len(_head)}\n"
+         f"    original_bytes: \"{' '.join(f'{x:02X}' for x in _head)}\"\n"
+         f"    new_bytes:      \"68 {{abs32:{_th}}} C3{' 90' * (len(_head) - 6)}\"\n"
+         f"    pattern: detour_inplace\n    # {_note}\n")
 for sid, fn, va, ln, tgt, note in SITES:
     site += (f"  - id: {sid}\n    status: confirmed\n    group: {GROUP}\n    function: {fn}\n"
              f"    virtual_addr: 0x{va:08X}\n    length: {ln}\n"

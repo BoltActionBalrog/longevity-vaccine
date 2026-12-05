@@ -10,7 +10,7 @@ in-game at ALL resolutions + CHANGELOG'd**; 9380803a is the VERIFIED RELEASE LOC
 **The credits screen is NOT a movie.** `show_credits` 0x428DF0 (callers: top_menu, Console_menu_proc,
 Console_on_key_click, end_of_game) → `load_credits_a` 0x4289F0: fullscreen GraphicWin + credits2.pcx
 (1024×768; credits.pcx 800×600 on the ScreenWidth==800 branch) + a 400×400 scroller sub-window @(30,200)
-+ "Alpha Centauri" font 14 + 30ms timer (tick 0x428DD0 → draw 0x428C00). Interludes = `load_credits_b`
++ "Alpha Centauri" font 14 + 30ms timer (tick 0x428DD0 → draw 0x428C00). Interludes = `Interlude_exec`
 0x45F2E0 (caller `interlude` 0x5230E0): same pcx into a Buffer at obj+0xA54 + a wrapped text block.
 
 **ROOT CAUSE of the "video in the corner": `Buffer_load_pcx` 0x5D7DE0 RESIZES its target Buffer to the

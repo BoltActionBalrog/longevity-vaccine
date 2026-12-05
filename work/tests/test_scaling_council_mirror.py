@@ -480,6 +480,9 @@ def _check_new(c, inner):
                          ids=[f"{w}x{h}-{'outer' if gov >= 0 else 'inner'}{'-votes' if v else ''}" for (w, h), gov, v in E2E])
 def test_e2e_new(rig_new, res, gov, votes):
     c = rig_new.council(*res, gov=gov)
+    # entered at CouncilWin_exec's own entry (council_mirror_emu), the way a Thinker build's own council() enters it:
+    # the bracket must be in force all the same (2026-11-21; unbracketed, the window init cannot allocate at g > 16)
+    assert rig_new.e.r32(rig_new.sym["g_council_active"]) == 1, "the entry is the bracket's detour"
     _check_new(c, gov < 0)
     if not votes:
         return

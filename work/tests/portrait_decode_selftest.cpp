@@ -4,12 +4,21 @@
 //   nopack = "Use Turovetsky's HD Portrait Pack" off; off = "Enable Custom Portraits" off
 #include "../../src/uimod/src/portrait_files.cpp"
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #pragma comment(lib, "windowscodecs.lib")
 #pragma comment(lib, "ole32.lib")
 
 void UimodLog(const char* msg) { std::fputs(msg, stderr); }
+
+// uimodlog.h's DebugLog gate (init.cpp is not in this build): on, unless UIMOD_TEST_DEBUGLOG=0 asks for a player's
+// build (the gated lines then must not appear)
+bool UimodDebugLogOn()
+{
+    const char* v = std::getenv("UIMOD_TEST_DEBUGLOG");
+    return !(v && v[0] == '0');
+}
 
 int main(int argc, char** argv)
 {

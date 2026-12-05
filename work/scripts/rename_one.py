@@ -28,4 +28,4 @@ with pyghidra.open_program(
         print(f"renamed 0x{VA:08x}: {old} -> {NEW}")
     finally:
         program.endTransaction(txn, True)
-    program.save("rename", None)
+    # open_program saves on exit; an explicit save here fails (its own transaction is open)

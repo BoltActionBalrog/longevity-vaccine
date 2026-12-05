@@ -3,8 +3,8 @@
 Thinker patches the exe IN MEMORY behind its own byte guards; a failed guard is `exit_fail` and the game never
 starts.  These tests pin three things:
 
-  1. The parser reads ALL of Thinker 5.5's write surface (counts per mechanism).  A count drift means either the
-     clone moved off tag v5.5 or the parser lost a mechanism -- both need a re-measure, never a silent re-pin.
+  1. The parser reads ALL of the pinned Thinker's (5.6) write surface (counts per mechanism).  A count drift means
+     either the clone moved off tag v5.6 or the parser lost a mechanism -- both need a re-measure, never a silent re-pin.
   2. Thinker's guards are evaluated in ITS order on an image that carries its earlier writes (engine call order):
      the unit-array operand table was generated against the Scient-patched image, so every one of its guards passes
      only after the Scient triples are applied.
@@ -24,10 +24,13 @@ sys.path.insert(0, str(_SCRIPTS))
 
 import thinker_overlap as T  # noqa: E402
 
-# Thinker 5.5 (tag v5.5, 2026-08-16): the whole write surface of patch_setup() + the two tables.
-V55_COUNTS = {"direct": 7, "long_jump": 4, "memcpy": 1, "memset": 8, "read_check": 3, "remove_call": 35,
+# Thinker 5.6 (tag v5.6 = 3651a2d, 2026-11-24): the whole write surface of patch_setup() + the two tables.
+# Against 5.5 (long_jump 4, memcpy 1, memset 8, remove_call 35, write_call 572, write_jump 176): the engine-rewrite
+# wave (54 more write_jump, 25 more write_call, the six commlink_attempt retargets), the TRADETECH long_jump and the
+# faction_placement memcpy removed. The collision set below is unchanged (overlap-v5.6.md, measured 2026-11-24).
+V56_COUNTS = {"direct": 7, "long_jump": 3, "memset": 6, "read_check": 3, "remove_call": 33,
               "scient": 3127, "short_jump": 23, "veh_operand": 4053, "write_byte": 7, "write_bytes": 40,
-              "write_call": 572, "write_jump": 176, "write_offset": 25, "write_word": 5}
+              "write_call": 597, "write_jump": 230, "write_offset": 25, "write_word": 5}
 
 # The collision set under PRACX + Thinker (reduced_mode), measured 2026-10-28 on the PRACX bake (exe 5a3e20b0):
 # (group, site id, class).  FATAL = our bytes fail Thinker's guard (exit_fail at launch); CLOBBER = Thinker's
@@ -35,13 +38,13 @@ V55_COUNTS = {"direct": 7, "long_jump": 4, "memcpy": 1, "memset": 8, "read_check
 #   dw_scale / menu strip / credits subwin (the 4 FATAL + decoration_blit_redirect): ours, applied by uimod.dll
 #     AFTER Thinker (the FATAL four are `exclude_sites` of target pracx_thinker; the CLOBBERed E8 is restored);
 #   bw2.setfont_40f8f8 / bw2.l3_415ad8: BOTH -- uimod.dll chains our thunk into Thinker's function;
-#   load_credits_b / GraphicWin_load_pcx pcx_fullscreen: Thinker's (its Ctrl+F4 version label stays).
+#   Interlude_exec / GraphicWin_load_pcx pcx_fullscreen: Thinker's (its Ctrl+F4 version label stays).
 # This pin is the PRACX bake's view; `test_the_thinker_bake_has_no_fatal_collision` pins the shipped overlay's.
 PINNED_COLLISIONS = {
     ("basewin_interior_slice2", "bw2.setfont_40f8f8", "CLOBBER"),
     ("basewin_interior_slice2", "bw2.l3_415ad8", "CLOBBER"),
     ("credits_interlude_scaling", "load_credits_a.subwin", "FATAL"),
-    ("credits_interlude_scaling", "load_credits_b.pcx_fullscreen", "CLOBBER"),
+    ("credits_interlude_scaling", "Interlude_exec.pcx_fullscreen", "CLOBBER"),
     ("credits_interlude_scaling", "GraphicWin_load_pcx.pcx_fullscreen", "CLOBBER"),
     ("dw_scale", "Caviar.E_imm_618a92", "FATAL"),
     ("menu_strip_scaling", "SetupWin_draw_item.decoration_keyed_scaled", "FATAL"),
@@ -51,7 +54,7 @@ PINNED_COLLISIONS = {
 
 # Thinker guards that fail on the CLEAN PRACX base: Thinker's own `repair_*` write_bytes expect the pre-relocation
 # unit-array operand after its own VehPatchData loop has rewritten it (non-default options; not ours).
-BASE_FAILS_V55 = {0x52632E, 0x526376, 0x526422, 0x526540}
+BASE_FAILS_PIN = {0x52632E, 0x526376, 0x526422, 0x526540}
 
 
 @pytest.fixture(scope="module")
@@ -87,9 +90,9 @@ def measured(thinker, ours, base_img, patched_img) -> dict:
 
 # ---------------------------------------------------------------- 1. the parser reads everything
 
-def test_parser_counts_pin_thinker_v55(thinker):
-    assert thinker["counts"] == V55_COUNTS, (
-        "Thinker write-surface counts changed: the clone moved off tag v5.5, or the parser lost a mechanism. "
+def test_parser_counts_pin_thinker_v56(thinker):
+    assert thinker["counts"] == V56_COUNTS, (
+        "Thinker write-surface counts changed: the clone moved off tag v5.6, or the parser lost a mechanism. "
         "Re-measure with thinker_overlap.py and bring the collision set to the user before re-pinning.")
 
 
@@ -144,7 +147,7 @@ def test_read_gates_are_recorded(thinker):
 
 def test_guards_pass_on_the_clean_base_in_engine_call_order(measured):
     fails = {b["write"]["addr"] for b in measured["base_fails"]}
-    assert fails == BASE_FAILS_V55, (
+    assert fails == BASE_FAILS_PIN, (
         "a Thinker guard fails on the CLEAN PRACX base that did not before: either PRACX's base changed or the "
         "emulation order drifted (the unit-array table is only valid after the Scient triples)")
     for b in measured["base_fails"]:
@@ -216,7 +219,7 @@ def test_the_thinker_bake_has_no_fatal_collision(thinker, ours, base_img, thinke
     assert {h["site"]["id"] for h in m["hits"]} == THINKER_BAKE_HITS
     for h in m["hits"]:
         assert h["class"] == "CLOBBER", h
-    assert {b["write"]["addr"] for b in m["base_fails"]} == BASE_FAILS_V55
+    assert {b["write"]["addr"] for b in m["base_fails"]} == BASE_FAILS_PIN
 
 
 def test_report_renders(measured, ours, base_img, patched_img):

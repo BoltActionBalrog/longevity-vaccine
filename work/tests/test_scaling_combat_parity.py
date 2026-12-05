@@ -2,7 +2,10 @@
 scaling_laws.battlewin_rects / battle_portrait_layout / battle_slot / battle_stats_y.
 
 The REAL bytes from patches.yaml run at their real cave VAs, together with the real popup_scale
-helper bytes (menu_strip cave).  BattleWin_init / thunk_ensure_scale are stubbed with `ret`.
+helper bytes (menu_strip cave).  thunk_ensure_scale is stubbed with `ret`.  t_cmb_init is entered at BattleWin_init's own
+ENTRY 0x4219E0, as every caller enters it (the engine's system_init and Thinker 5.6's own): the shipped detour
+`push t_cmb_init; ret`, the function through t_cmb_tramp (its 9 displaced head bytes, then 0x4219E9), where a stub
+unwinds the head's frame (`mov esp, ebp; pop ebp; ret`) in place of the engine's body.
 Ground truth for g=16 = the PRISTINE probe run work\\_cmb_probe\\combat_geom_20260918T222427.log.
 """
 from __future__ import annotations
@@ -27,6 +30,9 @@ import scaling_laws as SL  # noqa: E402
 PCAVE2 = 0xA0C000
 G, PS, ENSURE = 0x668740, 0x668750, 0x668760
 BW_INIT = 0x4219E0
+BW_INIT_HEAD = bytes.fromhex("55 8B EC 81 EC 88 05 00 00")    # push ebp; mov ebp,esp; sub esp,0x588 (the detour displaces it)
+BW_INIT_RESUME = BW_INIT + len(BW_INIT_HEAD)
+UNWIND = bytes.fromhex("8B E5 5D C3")                       # mov esp, ebp; pop ebp; ret -- the body's epilogue
 SEED_D80, SEED_DC0 = 0x7AF5A0, 0x7AF5E0
 BW = 0x6EEED8
 STACK = 0x2500000
@@ -52,6 +58,9 @@ def mk(g: int) -> Uc:
     uc.mem_map(BW & ~0xFFF, 0x1000)
     uc.mem_map(STACK, 0x10000)
     uc.mem_map(RET_TO, 0x1000)
+    t_off, tramp = entry("t_cmb_tramp")
+    uc.mem_map((PCAVE2 + t_off) & ~0xFFF, 0x1000)
+    uc.mem_write(PCAVE2 + t_off, tramp)
     for name in ("t_cmb_init", "t_cmb_slot", "t_cmb_ins3a", "t_cmb_ins3b", "t_cmb_stat5",
                  "t_cmb_wL", "t_cmb_wR", "t_cmb_hL", "t_cmb_hR"):
         off, code = entry(name)
@@ -59,7 +68,9 @@ def mk(g: int) -> Uc:
     uc.mem_write(G, struct.pack("<I", g))
     uc.mem_write(PS, bytes.fromhex("0FAF05") + struct.pack("<I", G) + bytes.fromhex("C1F804C3"))
     uc.mem_write(ENSURE, b"\xc3")
-    uc.mem_write(BW_INIT, b"\xc3")
+    init_off, _ = entry("t_cmb_init")
+    uc.mem_write(BW_INIT, b"\x68" + struct.pack("<I", PCAVE2 + init_off) + b"\xc3" + b"\x90" * 3)   # the entry detour
+    uc.mem_write(BW_INIT_RESUME, UNWIND)
     uc.mem_write(RET_TO, b"\xf4")
     uc.mem_write(SP0, struct.pack("<I", RET_TO))
     uc.reg_write(UC_X86_REG_ESP, SP0)
@@ -68,8 +79,9 @@ def mk(g: int) -> Uc:
 
 def run(uc: Uc, name: str):
     off, _ = entry(name)
+    start = BW_INIT if name == "t_cmb_init" else PCAVE2 + off      # the bracket: from the function's own entry
     try:
-        uc.emu_start(PCAVE2 + off, RET_TO, count=2000)
+        uc.emu_start(start, RET_TO, count=2000)
     except Exception:
         pass
     assert uc.reg_read(UC_X86_REG_EIP) == RET_TO, name
@@ -199,3 +211,24 @@ def test_scaling_portrait_reads_feed_the_engine_formulas(g, side):
     else:
         top = uc.reg_read(UC_X86_REG_ESI)                          # thunk folds the lea
     assert top == want_top
+
+
+def test_entry_runs_the_function_once_through_the_trampoline():
+    """BattleWin_init entered at 0x4219E0: the body (the stub at the resume point) runs ONCE, with this = BattleWin and the
+    frame the displaced head builds (the caller's ebp saved, ebp = esp + 0x588); the thunk's own work follows it."""
+    uc = mk(25)
+    seen = []
+
+    def probe(uc_, addr, size, ud):
+        if addr == BW_INIT_RESUME:
+            esp, ebp = uc_.reg_read(UC_X86_REG_ESP), uc_.reg_read(UC_X86_REG_EBP)
+            seen.append((uc_.reg_read(UC_X86_REG_ECX), ebp - esp, struct.unpack("<I", bytes(uc_.mem_read(ebp, 4)))[0]))
+    from unicorn import UC_HOOK_CODE
+    uc.hook_add(UC_HOOK_CODE, probe)
+    uc.reg_write(UC_X86_REG_ECX, BW)
+    uc.reg_write(UC_X86_REG_EBP, 0x44)
+    run(uc, "t_cmb_init")
+    assert seen == [(BW, 0x588, 0x44)]
+    assert uc.reg_read(UC_X86_REG_EBP) == 0x44
+    t_off, tramp = entry("t_cmb_tramp")
+    assert tramp == BW_INIT_HEAD + b"\x68" + struct.pack("<I", BW_INIT_RESUME) + b"\xc3"

@@ -63,7 +63,7 @@ LAYOUT = {
     'g_il_f0':                0x3CE0,
     'g_il_f1':                0x3CE4,
     'g_il_f2':                0x3CE8,
-    'thunk_interlude_clamp':  0x3CF0,
+    'thunk_interlude_clamp':  0x3F170,      # v2 (2026-11-28, issue #11): RELOCATED from 0x3CF0 (26B v1 slot, now zeros)
     'thunk_interlude_nudge':  0x3D20,
     'thunk_credits_music':    0x3D40,
 }
@@ -337,10 +337,16 @@ docall:
 """
 
 # --------------------------------------------------------------------------
-# thunk_interlude_clamp — detour 0x45F49A..0x45F4A3 (cmp eax,0x19 / jl / mov
-# eax,0x19), resume 0x45F4A4. Entry: eax = text rect left. L = min(L, 25*g/16)
-# (identity at g=16). ecx dead at resume. g guaranteed computed (font thunk
-# ran earlier in this same function).
+# thunk_interlude_clamp v2 — detour 0x45F49A..0x45F4A3 (cmp eax,0x19 / jl / mov
+# eax,0x19), resume 0x45F4A4. Entry: eax = text rect left, esi = text RECT
+# (obj+0xA14, R already written at 0x45F492), edi = obj (client RECT at +0x474).
+#   L = min(L, floor(25*g/16))                         (v1, identity at g=16)
+#   g > 16: R = min(R, cl + R_ref), R_ref = vanilla's right edge on the 4:3
+#           reference client 64g wide (X = 64g; X - X/6 - (X - 2(X/6))/3)
+# = scaling_laws.interlude_text_rect (GitHub issue #11: the column was ~11/18
+# of the SCREEN width, 2313 px at 3840x1080). Exact no-op at every W = 64g.
+# eax/ecx/edx/flags dead at the resume; ebx saved. g guaranteed computed (the
+# font thunk ran thunk_ensure_scale earlier in this same function).
 # --------------------------------------------------------------------------
 THUNKS['thunk_interlude_clamp'] = f"""
     mov ecx, eax
@@ -350,6 +356,32 @@ THUNKS['thunk_interlude_clamp'] = f"""
     jl keep
     mov ecx, eax
 keep:
+    mov eax, [{G_SCALE}]
+    cmp eax, 16
+    jle done
+    push ecx
+    push ebx
+    shl eax, 6
+    mov ecx, eax
+    xor edx, edx
+    mov ebx, 6
+    div ebx
+    sub ecx, eax
+    mov edx, ecx
+    sub edx, eax
+    mov eax, edx
+    xor edx, edx
+    mov ebx, 3
+    div ebx
+    sub ecx, eax
+    add ecx, [edi+0x474]
+    cmp ecx, [esi+8]
+    jge nocap
+    mov [esi+8], ecx
+nocap:
+    pop ebx
+    pop ecx
+done:
     mov eax, ecx
     push 0x45F4A4
     ret
@@ -421,12 +453,12 @@ def show_site(label, va, total_len, dst, op=b'\xE8'):
     print(f"site {label} @ 0x{va:X} len={total_len}: {' '.join(f'{x:02X}' for x in body)}")
 
 show_site('GraphicWin_load_pcx.pcx_fullscreen', 0x5D552E, 5,  V['thunk_pcx_fullscreen'])
-show_site('load_credits_b.pcx_fullscreen',      0x45F3C2, 5,  V['thunk_pcx_fullscreen'])
+show_site('Interlude_exec.pcx_fullscreen',      0x45F3C2, 5,  V['thunk_pcx_fullscreen'])
 show_site('load_credits_a.subwin  (JMP)',       0x428A8C, 0x32, V['thunk_credits_subwin'], b'\xE9')
 show_site('load_credits_a.font    (JMP)',       0x428AF2, 10, V['thunk_credits_font'], b'\xE9')
 show_site('credits_draw.scroll    (CALL)',      0x428C21, 6,  V['thunk_credits_scroll'])
 show_site('credits_draw.fade      (JMP)',       0x428CEE, 0x5C, V['thunk_credits_fade'], b'\xE9')
-show_site('load_credits_b.font    (JMP)',       0x45F382, 0x1D, V['thunk_interlude_font'], b'\xE9')
-show_site('load_credits_b.clamp   (JMP)',       0x45F49A, 10, V['thunk_interlude_clamp'], b'\xE9')
-show_site('load_credits_b.nudge   (JMP)',       0x45F4D0, 21, V['thunk_interlude_nudge'], b'\xE9')
+show_site('Interlude_exec.font    (JMP)',       0x45F382, 0x1D, V['thunk_interlude_font'], b'\xE9')
+show_site('Interlude_exec.clamp   (JMP)',       0x45F49A, 10, V['thunk_interlude_clamp'], b'\xE9')
+show_site('Interlude_exec.nudge   (JMP)',       0x45F4D0, 21, V['thunk_interlude_nudge'], b'\xE9')
 show_site('load_credits_a.music   (CALL)',      0x428B64, 5,  V['thunk_credits_music'])

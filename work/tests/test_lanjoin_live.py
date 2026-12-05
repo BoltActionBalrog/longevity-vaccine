@@ -6,7 +6,13 @@ where it does not.
 The guarantee pinned here: a translation happens only where the router does NOT loop back AND the other machine's
 game accepts on its private address -- including the second audit's case (2026-11-07), where a stale mapping to a
 dead port after a cache reset used to poison the router-wide verdict and translate on a router that loops back.
-One build, one run (~3 s of 500 ms probes); every assertion reads that run's output."""
+One build, one run (~3 s of 500 ms probes); every assertion reads that run's output.
+
+The answers ride on lanjoin's real deadlines (800 ms per router exchange, 300 / 500 ms probes), so a machine stalled
+for longer than that -- the release gate's 64-worker run, once (2026-11-29) -- can turn a translation into
+"no-mapping". The harness warms up first (at normal priority: a test never raises its own over the user's input), and a run whose answers are not ALL the expected
+ones is repeated, at most ATTEMPTS runs in all; the tests read the last one. A real defect is in every run, so it still
+fails; only a one-off stall is absorbed."""
 from __future__ import annotations
 
 import pathlib
@@ -20,16 +26,45 @@ sys.path.insert(0, str(ROOT / "tests"))
 import cpp_harness  # noqa: E402
 
 
+ATTEMPTS = 3
+
+
+def expected(lines: dict) -> dict:
+    """Every answer the tests below assert, for one run's output (the game's port is the run's own)."""
+    g = lines.get("ports", "? ?").split()[0]
+    return {
+        "noloop_tcp": f"translated 127.0.0.1:{g}", "noloop_udp": "translated 127.0.0.1:2350",
+        "noloop_tcp_again": f"translated 127.0.0.1:{g}",
+        "loops_tcp": "router-loops-back", "loops_tcp_again": "router-loops-back", "loops_no_reprobe": "0",
+        "poison_dead": "unreachable", "poison_good": "router-loops-back",
+        "moved_before": "unreachable", "moved_stale": "loopback-unknown", "moved_new": "router-loops-back",
+        "port_a": f"translated 127.0.0.1:{g}", "port_dead": "unreachable",
+        "enum_port": "enum-port", "internet": "not-router-address", "helper_ok": "not-our-case", "no_soap": "0",
+        "slow_router": "no-mapping in-budget", "slow_again": "no-mapping",
+        "iid_unknown_patched": "0", "iid_known_patched": "1",
+        "hook": f"00000000 127.0.0.1:{g}", "hook_patched": "1", "hook_internet": "8015f050",
+    }
+
+
 @pytest.fixture(scope="module")
 def run():
     if not cpp_harness.have_toolchain():
         pytest.skip("Visual Studio x86 toolchain not available")
     exe = cpp_harness.build(ROOT / "tests" / "lanjoin_livetest.cpp", "lanjoin_livetest_", "/std:c++17")
-    out = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120).stdout
-    lines = dict(l.split(" ", 1) for l in out.splitlines() if " " in l)
+    for attempt in range(1, ATTEMPTS + 1):
+        out = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120).stdout
+        lines = dict(l.split(" ", 1) for l in out.splitlines() if " " in l)
+        if all(lines.get(k) == v for k, v in expected(lines).items()):
+            break
     game, dead = lines["ports"].split()
-    lines["_game"], lines["_dead"] = game, dead
+    lines["_game"], lines["_dead"], lines["_attempts"] = game, dead, str(attempt)
     return lines
+
+
+def test_the_expected_table_is_what_the_tests_assert(run):
+    """The retry's table must not drift from the assertions: when every test passes, the table matches too (else
+    every run would be repeated and the stall cover would be gone)."""
+    assert {k: run.get(k) for k in expected(run)} == expected(run)
 
 
 def test_no_loopback_translates_and_the_datagram_query_follows(run):

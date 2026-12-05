@@ -43,8 +43,10 @@
 #include <cstring>
 #include <cstdlib>
 
+#include "coastclip.h"
 #include "mapscroll.h"
 #include "modernctl.h"
+#include "uimodlog.h"
 
 void UimodLog(const char* msg);
 void UimodDbg(const char* msg);
@@ -126,7 +128,7 @@ FThis    g_calcDim = nullptr;           // PRACX's calculate_dimensions wrapper 
 int   g_steps = 0, g_full = 0;
 void Phase(const char* what, int a = 0, int b = 0, int c = 0, int d = 0)   // breadcrumbs: the last line names the phase a crash died in
 {                                                                          // (DebugLog=1 only: a player's log holds load/install/warnings)
-    if (g_steps >= 400 && (g_steps % 50) != 0) return;
+    if (!UimodDebugLogOn() || (g_steps >= 400 && (g_steps % 50) != 0)) return;   // nothing formatted with it off
     char m[160];
     _snprintf_s(m, sizeof m, _TRUNCATE, "[uimod] mapscroll: #%d %s %d %d %d %d\n", g_steps, what, a, b, c, d);
     UimodDbg(m);
@@ -225,6 +227,7 @@ bool ScrollStep(BYTE* con)
         const int sx = dx < 0 ? -dx : 0, tx = dx > 0 ? dx : 0, sy = dy < 0 ? -dy : 0, ty = dy > 0 ? dy : 0;
         if (dy > 0) { for (int y = rows - 1; y >= 0; --y) memmove(data + (ty + y) * stride + tx, data + (sy + y) * stride + sx, rowBytes); }
         else        { for (int y = 0; y < rows; ++y)      memmove(data + (ty + y) * stride + tx, data + (sy + y) * stride + sx, rowBytes); }
+        CoastClipCanvasShifted(canvas, dx, dy);                           // the coast clip's shore records move with the frame
     }
     POINT* pts = reinterpret_cast<POINT*>(At(kVA_CursorDiamond));
     for (int i = 0; i < 4; ++i) { pts[i].x -= dx; pts[i].y -= dy; }
@@ -399,7 +402,8 @@ const char* Bind(const BYTE* px)
         RdP<uintptr_t>(t + kTab_DrawMap) != 0x469CA0)
         return "prax ACADDRESSES table";
     // the engine sites this mirrors
-    if (memcmp(At(kVA_SiteSelfBlit), kSelfBlitBytes, sizeof kSelfBlitBytes) != 0) return "draw_map self-blit call";
+    if (memcmp(At(kVA_SiteSelfBlit), kSelfBlitBytes, sizeof kSelfBlitBytes) != 0 && !CoastClipOwnsSelfBlit(At(kVA_SiteSelfBlit)))
+        return "draw_map self-blit call";                                 // (the coast clip re-points it: same callee behind it)
     if (memcmp(At(0x46A55D), kGateBytes, sizeof kGateBytes) != 0) return "draw_map offset gate";
     if (memcmp(At(0x469CA0), kGenMapPrologue, sizeof kGenMapPrologue) != 0) return "gen_map prologue";
     if (RdP<BYTE>(At(kVA_SiteGenMap1)) != 0xE8 || RdP<BYTE>(At(kVA_SiteCalcDim)) != 0xE8) return "draw_map call sites";

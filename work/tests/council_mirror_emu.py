@@ -1,8 +1,8 @@
 """The Planetary Council tally screen on the real image (image_emu.py), in the engine's call order (2026-10-25 wave-5 W5B):
 
   council(W, H)  the real MainWin_build at that screen (mirror_pairs_emu.Rig.screen: SW / SH written, g recomputed by
-                 the image's own thunk_ensure_scale, the console seeded), then the real CouncilWin_exec 0x427230 through
-                 its caller's bracket (thunk_cw_enter: g_cw_immtab, g_council_active) on the real CouncilWin static
+                 the image's own thunk_ensure_scale, the console seeded), then the real CouncilWin_exec 0x427230 from
+                 its ENTRY -- the bracket's detour (thunk_cw_enter: g_cw_immtab, g_council_active) -- on the real CouncilWin static
                  0x6FEC80: the seed table + the E8 @0x427784 chain (t_cw_rowsym -> thunk_cw_seeds -> t_cw_mirror ->
                  Font_init), GraphicWin_init, then the show (vtbl+4 0x427130 -> the iface switch 0x45D310 -> the council
                  iface show CouncilWin_show_hide 0x426FA0): the repaint 0x426AA0 (the d690 backdrop @0x426B4E, the d5a0 ring @0x426B7B, the
@@ -160,7 +160,14 @@ class Rig(MPE.Rig):
             self.populate()
         e.w32(GOV, gov & 0xFFFFFFFF)
         e.w32(PREFS, e.r32(PREFS) & ~SLIDE_ANIM)
-        start = self.sym["thunk_cw_enter"] if self.patched else 0x427230
+        # CouncilWin_exec's own ENTRY, as every caller enters it (the engine's council() @0x4284CA and a Thinker build
+        # whose council() calls 0x427230 itself).  On the patched image the entry is the bracket's detour
+        # (`push thunk_cw_enter; ret`, site CouncilWin_exec.entry_bracket, 2026-11-21); until then the bracket sat on
+        # the engine's call and this harness had to start at the thunk -- which is how the unbracketed entry went
+        # unseen until a Thinker development build crashed the Council in game.
+        start = 0x427230
+        if self.patched:                       # the emulation stops inside the modal, with the bracket still up:
+            e.w32(self.sym["g_council_active"], 0)   # every Council starts from a lowered gate, as in the game
         self.rec = []
         try:
             self._call(start, ecx=CW, args=(prop, 0), count=6_000_000_000)

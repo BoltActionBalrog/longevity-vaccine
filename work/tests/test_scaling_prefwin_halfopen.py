@@ -102,7 +102,7 @@ def law_channels(g):
             "slider frame>labels T|B": (lab_t - (sf[1] + k), (sf[3] - k + 1) - lab_b),
             "slider frame>labels L | sliders R": (lab_l - (sf[0] + k), (sf[2] - k + 1) - sl_r),
             "right panel>Longevity frame L|R": (dl[0] - (rp[0] + k), (rp[2] - k + 1) - dl[2] - 1),
-            "Longevity frame>labels T|B": (fl(311, g) - (dl[1] + k), (dl[3] - k + 1) - (fl(333, g) + fl(20, g))),
+            "Longevity frame>labels T|B": (fl(305, g) - (dl[1] + k), (dl[3] - k + 1) - (fl(327, g) + fl(20, g))),
             "right panel>slider frame B": (rp[3] - k + 1) - sf[3] - 1}
 
 
@@ -419,3 +419,26 @@ def test_e2e_prefwin(baked_exe, bak_path, g):
         old = PH.screen(str(bak_path), w, h, page=4)
         assert np.array_equal(p, old["p"]), "g = 16: the pristine pixels"
         assert m == PH.measure(old)
+
+
+# ============================================================================== Longevity tab: two pages, More gap, rows
+
+@pytest.mark.parametrize("g", G_RANGE)
+def test_law_dll_more_gap(g):
+    """The Longevity frame sits PREF_DLL_MORE_GAP (10) native above the stock More button (owner, 2026-11-14): the
+    device gap from its drawn bottom to More's top stays within 1.625 px of 10 x g/16 and never under the native 10's
+    floor, at every g.  The frame's bottom mirrors its top about its labels (symmetry over 1-px exactness), so the
+    gap carries that rule's floors: over 1 px at g 22 (15 vs 13.75), 27, 30, 31 (21 vs 19.375, the worst) and 38 --
+    accepted by the owner 2026-11-14 (an 11-native gap, all standard screens within 0.5 px, was offered and declined)."""
+    gap = SL.pref_dll_more_gap(g)
+    assert abs(16 * gap - SL.PREF_DLL_MORE_GAP * max(g, 16)) <= 26, (g, gap)
+    assert gap >= SL.PREF_DLL_MORE_GAP * max(g, 16) // 16 - 1, (g, gap)
+
+
+def test_longevity_page1_rows_fit_above_frame():
+    """Page 1's lines at vanilla's 22-native pitch end above the Longevity frame's top (native; the gate's floor is
+    monotonic, so every g keeps the order): TabY0 11 (the in-game log) + 3 + 22 i, each row 20 tall."""
+    tab_y0 = 11
+    last = SL.pref_longevity_row_top(tab_y0, SL.PREF_LONGEVITY_PAGE1_LINES - 1) + SL.PREF_LONGEVITY_ROW_H
+    assert last <= SL.PREF_FRAME_NATIVE["dll"][1], (last, SL.PREF_FRAME_NATIVE["dll"])
+    assert SL.PREF_FRAME_NATIVE["dll"][3] + SL.PREF_DLL_MORE_GAP == SL.PREF_CONTENT_LAST_Y   # More's row top, 360

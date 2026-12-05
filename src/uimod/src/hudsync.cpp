@@ -25,6 +25,7 @@
 #include <cstring>
 
 #include "modernctl.h"
+#include "uimodlog.h"
 
 void UimodLog(const char* msg);
 
@@ -171,7 +172,7 @@ void InstallHudSync()
     g_htMove = At(kVA_HtResumeMove);
     g_htView = At(kVA_HtResumeView);
     if (WriteJmp(At(kVA_HtSite), kHtLen, &StubHumanTurnMode))
-        UimodLog("[uimod] hudsync: a resumed turn with a pending unit enters move mode (the unit is selected for real)\n");
+        UimodDbg("[uimod] hudsync: a resumed turn with a pending unit enters move mode (the unit is selected for real)\n");
     else
         UimodLog("[uimod] hudsync: VirtualProtect failed on Console_human_turn -> a loaded game may still resume half-selected\n");
 }

@@ -8,7 +8,7 @@ type: project
 first Esc does not close it; the game menu flashes over it; the second Esc closes both.
 
 **Mechanism (trace work\scripts\hook_interlude_esc.js + the audit's disassembly, 2026-10-30):** the interlude
-(interlude 0x5230E0 -> load_credits_b 0x45F2E0) is a modal GraphicWin of the InterludeWin class (vtable 0x66C708, a
+(interlude 0x5230E0 -> Interlude_exec 0x45F2E0) is a modal GraphicWin of the InterludeWin class (vtable 0x66C708, a
 STACK object in interlude()). WM_KEYDOWN -> vtbl+0x138 Win_on_key 0x5F5D10 -> Win_key_dispatch 0x5EEB90: a
 char-producing key skips Win_key_default and calls the raw on_keydown vtbl+0x68 = InterludeWin_on_keydown 0x45F6F0
 (`Win_release_modal; return 1` -- ANY key closes it, a click too via +0x50). Win_on_key's tail then calls

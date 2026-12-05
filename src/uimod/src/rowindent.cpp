@@ -17,6 +17,7 @@
 // g <= 16 makes the stub the engine's own two instructions. No cave VA is referenced.
 
 #include "rowindent.h"
+#include "uimodlog.h"
 
 #include <windows.h>
 #include <cstdint>
@@ -147,5 +148,5 @@ void InstallRowIndent()
     memcpy(d + 1, &rel2, 4);
     VirtualProtect(d, sizeof kExpectDiv, old, &old);
     FlushInstructionCache(GetCurrentProcess(), d, sizeof kExpectDiv);
-    UimodLog("[uimod] rowindent: reply line count divides by the drawn text width (1 site)\n");
+    UimodDbg("[uimod] rowindent: reply line count divides by the drawn text width (1 site)\n");   // its failure is the player's
 }

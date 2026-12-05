@@ -43,6 +43,14 @@ import apply_patches as ap  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 THINKER_SRC = ROOT / "refs" / "thinker" / "src"
+#: The OFFICIAL release of the pinned build (version.py THINKER_SUPPORTED_TAG), as its GitHub zip holds it
+#: (gen_thinker_data.py extracts it there). Every test that reads offsets inside thinker.dll reads this file;
+#: SMACX_THINKER_DLL overrides it.
+def pinned_thinker_dll() -> Path:
+    import os
+    import version
+    return Path(os.environ.get("SMACX_THINKER_DLL",
+                               str(ROOT / "refs" / "thinker-release" / version.THINKER_SUPPORTED_TAG / "thinker.dll")))
 PATCHES = ROOT / "work" / "patches" / "patches.yaml"
 UIMOD_SRC = ROOT / "src" / "uimod" / "src"
 

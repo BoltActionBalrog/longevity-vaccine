@@ -9,7 +9,7 @@ grown 0x2B000->0x2D000; src `work\scripts\assemble_mon.py`, laws `scaling_laws.p
 `tests\test_scaling_mon.py` + `tests\test_mon_asm_parity.py` all green) -- USER-CONFIRMED 2026-09-14 at 4K + 1600 + 1080p (19 shots measured:
 letterbox exact, faces 3/3 | 2/1 dark-on-top every state); CHANGELOG line added. ARC CLOSED (live exe ec11b091). Apply via
 run-apply-patches.bat. Bake shape (proto levers verbatim): t_mon_build wraps
-monument()'s one `call load_monicons` (window resize+clear, content rect, tables A/B/C, buttons resize/move/font/redraw);
+load_monicons' ENTRY (since 2026-11-24, load_monicons.entry_bracket: Thinker 5.6 replaces monument() and calls it itself; first at monument()'s one `call load_monicons`) (window resize+clear, content rect, tables A/B/C, buttons resize/move/font/redraw);
 copy_4 sites -> Lanczos-3 + FS resampler thunk (t_mon_resample; LUT per open from the DEST canvas table); near backdrop + panel
 scanline synthesis (t_mon_panel); keyed sprites -> thunk_sprite_scale_nn at num/16, opaque pictures -> the resampler; plaque
 font detour; CLOSE/BACK admitted via t_mon_gate wrapped at thunk_btn_shrink's E8 (rw region full, gate_pre untouched); faces

@@ -1,33 +1,41 @@
 r"""The hidden-unit zone-of-control rule (user, 2026-10-30): a HUMAN faction's unit that is hidden-kind (Cloaking Device,
 Deep Pressure Hull, scenario-invisible) and not yet seen by faction X exerts no zone of control on X, human or AI; once
-seen it exerts as before. aivis.cpp entry-detours the engine's zoc_any / zoc_veh / zoc_sea (the original answers first,
-a nonzero answer is recomputed without the exempt units); thinkeraivis.cpp detours Thinker 5.5's own ports
-(path.cpp mod_zoc_any / _veh / _sea) onto the same adjustment.
+seen it exerts as before. The natives (faction 0) keep the engine's answer (owner 2026-11-27). aivis.cpp entry-detours the engine's zoc_any / zoc_veh / zoc_sea (the original answers first,
+a nonzero answer is recomputed without the exempt units); thinkeraivis.cpp detours the pinned Thinker's (5.6) own ports
+(path.cpp zoc_any / _veh / _sea, mod_zoc_* before 5.6) onto the same adjustment.
 
 Pinned here:
   * the engine entries hold the prologues the C++ relocates, no patch of ours sits on them, zoc_move still calls
     zoc_sea, and each function's return shape is what the ports reproduce (owner+1 / max owner+1 / owner+1);
-  * the Thinker offsets hold their heads, the NearbyTiles immediates point inside the image, mod_zoc_move calls
-    mod_zoc_sea, order_veh's gate calls mod_zoc_move twice in a row, mod_enemy_veh's skip test calls mod_zoc_any;
+  * the Thinker offsets hold their heads, the NearbyTiles immediates point inside the image, zoc_move calls
+    zoc_sea, order_veh's gate calls zoc_move twice in a row, mod_enemy_veh's skip test calls zoc_any;
   * the source shape: the exemption is hidden-kind AND unseen AND human-owned, every hook asks the original first,
     the adjustment keeps a zero and keeps everything while the setting is off, the Thinker half uses kinds 0/1/2.
 """
 from __future__ import annotations
 
-import os
 import re
 import struct
+import sys
 from pathlib import Path
 
 import pytest
 
+import thinker_pin_src as PS  # the Thinker half's sources with the generated thinker_pin.h names
+
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "work" / "scripts"))
+
+import thinker_overlap as T  # noqa: E402
+
 SRC = ROOT / "src" / "uimod" / "src"
 ZOC_ANY, ZOC_VEH, ZOC_SEA, ZOC_MOVE = 0x5C89F0, 0x5C8AC0, 0x5C8BA0, 0x5C8D40
 ENGINE_VEH_AT = 0x5BFE90
 
 
 def _src(name: str) -> str:
+    if name in PS.NS:                 # the Thinker half: the .cpp plus the generated thinker_pin.h names it reads
+        return PS.source(name)
     return (SRC / name).read_text(encoding="utf-8")
 
 
@@ -114,13 +122,12 @@ def test_zoc_move_still_calls_zoc_sea_and_no_patch_touches_the_entries(image, pa
     assert not hits, f"a patch of ours sits on a zoc_* prologue: {hits}"
 
 
-# ---- Thinker 5.5 --------------------------------------------------------------------------------------------------
+# ---- the pinned Thinker (5.6) --------------------------------------------------------------------------------------------------
 
 @pytest.fixture(scope="module")
 def thinker(need_local) -> dict:
     pefile = pytest.importorskip("pefile")
-    dll = Path(os.environ.get("SMACX_THINKER_DLL", r"D:\SmacxThinker\game\thinker.dll"))
-    need_local(dll, "thinker.dll 5.5 (the Thinker workspace, or SMACX_THINKER_DLL)")
+    dll = need_local(T.pinned_thinker_dll(), "the pinned Thinker release (refs/thinker-release, or SMACX_THINKER_DLL)")
     p = pefile.PE(str(dll))
     img = bytes(p.get_memory_mapped_image())
     text = next(s for s in p.sections if s.Name.startswith(b".text"))
@@ -141,31 +148,34 @@ def test_thinker_zoc_pins(thinker):
     assert base <= imm_any < base + size and base <= imm_sea < base + size
     table = struct.pack("<16i", 1, -1, 2, 0, 1, 1, 0, 2, -1, 1, -2, 0, -1, -1, 0, -2)
     assert img[imm_any - base:imm_any - base + 64] == table and img[imm_sea - base:imm_sea - base + 64] == table
-    assert img[veh + 7:veh + 11] == struct.pack("<I", imm_any), "mod_zoc_veh loads the same table into ebx"
-    # mod_zoc_move: its one direct call besides mapsq is mod_zoc_sea
+    assert img[veh + 7:veh + 11] == struct.pack("<I", imm_any), "zoc_veh loads the same table into ebx"
+    # zoc_move: its one direct call besides mapsq is zoc_sea
     sea_calls = [move + i for i in range(0xC0) if _call_target(img, move + i) == sea]
-    assert len(sea_calls) == 1, "mod_zoc_move calls mod_zoc_sea once"
-    # order_veh's ZOC gate calls mod_zoc_move twice in a row (veh_action.cpp: mod_zoc_move(veh) && mod_zoc_move(tgt))
+    assert len(sea_calls) == 1, "zoc_move calls zoc_sea once"
+    # order_veh's ZOC gate calls zoc_move twice in a row (veh_action.cpp: zoc_move(veh) && zoc_move(tgt))
     gate = _const(src, "kSiteZocMoveGate")
     order_veh = _const(src, "kOrderVeh")
     assert order_veh < gate < order_veh + 0x3000
     assert _call_target(img, gate) == move
-    assert any(_call_target(img, gate + i) == move for i in range(5, 0x40)), "the second mod_zoc_move call of the gate"
-    # mod_enemy_veh's skip test calls mod_zoc_any (veh_turn.cpp:109)
-    enemy_veh = 0xAED10
-    assert any(_call_target(img, enemy_veh + i) == any_ for i in range(0x200)), "mod_enemy_veh -> mod_zoc_any"
+    assert any(_call_target(img, gate + i) == move for i in range(5, 0x40)), "the second zoc_move call of the gate"
+    # mod_enemy_veh's skip test calls zoc_any (veh_turn.cpp:109); 5.6's mod_enemy_veh is +0xE12A0 (thinker_symbols.py's
+    # join of patch_setup's immediates with patch.cpp names it; its head `57 31 FF 56 53 83 EC 10` is 5.5's)
+    enemy_veh = 0xE12A0
+    assert img[enemy_veh:enemy_veh + 8] == bytes.fromhex("5731ff565383ec10"), "mod_enemy_veh's head"
+    assert any(_call_target(img, enemy_veh + i) == any_ for i in range(0x200)), "mod_enemy_veh -> zoc_any"
 
 
 def test_thinker_zoc_callers_match_the_source(thinker):
     # completeness (audit 2026-10-30): the caller COUNT of each port equals its call sites in Thinker's source, so a
-    # compiler clone (.constprop / .isra) or an inlined copy of a mod_zoc_* body that would bypass the detour shows up
-    # here as a missing call. Source: mod_zoc_any 7 (gameturn.cpp 1270, path.cpp 86, veh.cpp 1324, veh_action.cpp 3267,
-    # veh_turn.cpp 109/275/361), mod_zoc_veh 3 (veh_action.cpp 3114/3322, veh_turn.cpp 394), mod_zoc_sea 1
-    # (mod_zoc_move), mod_zoc_move 4 (move.cpp 2364, veh_action.cpp 2124/2125, veh_combat.cpp 1973).
+    # compiler clone (.constprop / .isra) or an inlined copy of a zoc_* body that would bypass the detour shows up
+    # here as a missing call. Source (v5.6): zoc_any 7 (gameturn.cpp 1885, path.cpp 86, veh.cpp 1403, veh_action.cpp
+    # 3220, veh_turn.cpp 109/275/361), zoc_veh 3 (veh_action.cpp 3071/3275, veh_turn.cpp 394), zoc_sea 2
+    # (faction_event.cpp 1272 -- new in 5.6 -- and zoc_move), zoc_move 5 (move.cpp 2368, veh_action.cpp 967 -- new in
+    # 5.6, action_airdrop -- and 2093/2094, veh_combat.cpp 1976). The entry detours cover the new callers too.
     src = _src("thinkeraivis.cpp")
     img = thinker["img"]
     lo, hi = thinker["text"]
-    want = {_const(src, "kModZocAny"): 7, _const(src, "kModZocVeh"): 3, _const(src, "kModZocSea"): 1, _const(src, "kModZocMove"): 4}
+    want = {_const(src, "kModZocAny"): 7, _const(src, "kModZocVeh"): 3, _const(src, "kModZocSea"): 2, _const(src, "kModZocMove"): 5}
     callers = {f: [] for f in want}
     for m in re.finditer(rb"\xe8", img[lo:hi]):
         site = lo + m.start()
@@ -197,7 +207,8 @@ def test_every_hook_asks_the_original_first_and_a_zero_stays_zero():
     for kind, tramp in ((0, "g_zocAnyTramp"), (1, "g_zocVehTramp"), (2, "g_zocSeaTramp")):
         assert re.search(rf"return ZocAdjust\({kind}, {tramp}\(x, y, f\), x, y, f\);", src), f"hook kind {kind}"
     adjust = re.search(r"int ZocAdjust\(int kind, int r, int x, int y, int f\)\s*\{(.*?)\n\}", src, re.S).group(1)
-    assert "if (r == 0 || f < 0 || f >= 8 || !Enabled()) return r;" in adjust
+    # natives (faction 0) keep the engine's answer (owner 2026-11-27; executed: test_artillery_101_exec.py test_zoc_*)
+    assert "if (r == 0 || f <= 0 || f >= 8 || !Enabled()) return r;" in adjust
     # the ports repeat the engine's own tests: owner nibble, pact, units bit (and zoc_sea: same land/sea, sight bit, invisible flag)
     sea = re.search(r"int ZocSeaRule\(int x, int y, int f\)(.*?)\n\}", src, re.S).group(1)
     assert "kVA_MultiplayerActive" in sea and "kVflagInvisible" in sea and "kVehVisibility] >> f) & 1) return owner + 1" in sea
@@ -215,9 +226,11 @@ def test_thinker_half_uses_the_same_adjustment():
     assert "int   AiVisZocAdjust(int kind, int r, int x, int y, int f);" in hdr
     for kind, tramp in ((0, "g_zocAnyTramp"), (1, "g_zocVehTramp"), (2, "g_zocSeaTramp")):
         assert re.search(rf"return AiVisZocAdjust\({kind}, {tramp}\(x, y, f\), x, y, f\);", src), f"Thinker hook kind {kind}"
-    assert "DetourEntryN(g_base + kModZocAny, 6, &HookThinkerZocAny)" in src
-    assert "DetourEntryN(g_base + kModZocVeh, 6, &HookThinkerZocVeh)" in src
-    assert "DetourEntryN(g_base + kModZocSea, 9, &HookThinkerZocSea)" in src
+    # the lengths are the table's (thinker_pin.h): 6 / 6 / 9 on 5.6
+    assert "DetourEntryN(g_base + kModZocAny, kModZocAnyLen, &HookThinkerZocAny)" in src
+    assert "DetourEntryN(g_base + kModZocVeh, kModZocVehLen, &HookThinkerZocVeh)" in src
+    assert "DetourEntryN(g_base + kModZocSea, kModZocSeaLen, &HookThinkerZocSea)" in src
+    assert (PS.value("kModZocAnyLen"), PS.value("kModZocVehLen"), PS.value("kModZocSeaLen")) == (6, 6, 9)
     assert "if (ZocPortsLookRight(lo, hi))" in src
     # the residual note no longer lists mod_zoc_sea as left alone (the paragraph runs up to the first FIXED note)
     residual = re.search(r"Left as Thinker has them(.*?)FIXED", src, re.S).group(1)
