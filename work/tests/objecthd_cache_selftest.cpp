@@ -21,6 +21,7 @@
 static std::vector<std::string> g_log;
 void UimodLog(const char* msg) { g_log.push_back(std::string("LOG ") + msg); }
 void UimodDbg(const char* msg) { g_log.push_back(std::string("DBG ") + msg); }
+bool UimodDebugLogOn() { return true; }   // DebugLog on: the DBG lines are recorded too
 bool PrefsTabInstalled() { return true; }
 // The patched exe's .pcave2, when a scenario makes one; otherwise the unpatched exe (the popup draws Sprite_draw_2).
 static uintptr_t g_caveLo = 0, g_caveHi = 0;

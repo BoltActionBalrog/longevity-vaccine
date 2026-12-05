@@ -88,8 +88,7 @@
 #include <cstdlib>
 #include <cstring>
 
-void UimodLog(const char* msg);
-void UimodDbg(const char* msg);
+#include "uimodlog.h"
 bool PrefsTabInstalled();
 
 namespace {
@@ -684,7 +683,7 @@ bool InstallLevel(int k)
     Log("[terrainhd] %d textures at %dx (%d from texture_x8.pcx, %d from rainfall_x8.pcx, %u MB) in %lu ms; process %u "
         "MB private, peak %u MB\n", static_cast<int>(g_span.count), k, fromPack, fromRain,
         static_cast<unsigned>(level >> 20), GetTickCount() - t0, privMb, peakMb);
-    if (blank)
+    if (blank && UimodDebugLogOn())                    // repeats at every cut: a diagnostic
         Log("[terrainhd] %d cells are blank in texture_x8.pcx -> those pieces draw as stock\n", blank);
     return true;
 }

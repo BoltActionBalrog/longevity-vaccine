@@ -37,6 +37,8 @@ def src(name: str) -> str:
 # The judgment calls: kept although they are not plainly an install / failure / result line (the coordinator's
 # rule: a judgment call is kept, and listed).
 JUDGED = {
+    ("terrainhd.cpp", "[terrainhd] %d textures at %dx (%d from texture_x8.pcx, %d f"):
+        "once a game load: the HD terrain level and the memory it took (the 8x level's memory peak)",
     ("prefs.cpp", "[uimod] prefs: Longevity tab built\\n"): "once a process: the only proof the build hook ran",
     ("portrait.cpp", "[uimod] portrait: prewarm started (g=%d, scan mode %d, %d wo"):
         "once a game: the only line with the usable cores and workers (the CPU pin)",
@@ -590,6 +592,93 @@ KEPT = {
         "display: the game's monitor is gone -> nothing held until it": 1,
         'escape: hotkey -> clip, topmost and backdrop held off until ': 1,
         'escape: the game is active again -> clip / topmost allowed': 1,
+    },
+    # HD art hooks (hd-terrain-hooks): the install line, its stand-downs and the pack's failures (unusable, no
+    # memory, a cell outside it); the helpers that write them (<...>)
+    "basehd.cpp": {
+        '<*e, FactionFile(f), 1 + size * 101, 1 + >': 1,
+        '<*e, FactionFile(f), x, y, w, h>': 1,
+        '<buf>': 1,
+        '<stem>': 1,
+        "[basehd] %s %s (want an 8-bit %dx%d PCX in %s.pcx's palette)": 1,
+        '[basehd] %s: no memory to cut a base sprite -> stock at %dx%': 1,
+        '[basehd] %s: the cell (%d,%d) %dx%d lies outside the pack ->': 1,
+        '[basehd] %s: the faction file %s.pcx has no readable palette': 1,
+        '[basehd] all %d pack records are in use -> stock bases for %': 1,
+        '[basehd] bases\\\\%s_x%d.pcx has no art in any base cell -> st': 1,
+        '[basehd] installed: base sprites from bases\\\\*_x%d.pcx (extr': 1,
+        '[basehd] no Longevity Preferences tab on this exe -> HD base': 1,
+        '[basehd] no room for a %dx%d scratch -> stock at that size\\n': 1,
+        '[basehd] no usable pack in bases\\\\ -> HD bases NOT installed': 1,
+        '[basehd] unexpected bytes at draw call %X -> HD bases NOT in': 1,
+        '[basehd] unexpected bytes at extract call %X -> HD bases NOT': 1,
+    },
+    # HD art hooks (hd-terrain-hooks): the install line, its stand-downs, the pack's failures and the pieces it
+    # lacks (left empty); the helpers that write them (<...>)
+    "menuhd.cpp": {
+        '<buf>': 1,
+        '<stem, L, rw, rh>': 1,
+        '<stem, L.num, L.den, px, rw, rh, rw>': 1,
+        'S3L2C2': 1,
+        '[menuhd] could not detour Buffer_load_pcx / desktop_init -> ': 1,
+        '[menuhd] installed: HD main menu + planet setup from menu\\\\h': 1,
+        '[menuhd] menu\\\\hd\\\\%s %s (want an 8-bit %dx%d PCX) -> not sh': 1,
+        '[menuhd] menu\\\\hd\\\\%s is not an 8-bit %dx%d RLE PCX -> not s': 1,
+        '[menuhd] menu\\\\hd\\\\space_x%d.pcx %s (want an 8-bit %dx%d PCX': 1,
+        '[menuhd] menu\\\\hd\\\\space_x%d.pcx %s -> stock menu\\n': 1,
+        '[menuhd] no %dx%d drawing surface -> HD pictures not shown u': 1,
+        '[menuhd] no Longevity Preferences tab on this exe -> HD menu': 1,
+        '[menuhd] no memory for a %dx%d menu -> stock menu\\n': 1,
+        '[menuhd] no memory for menu\\\\hd\\\\%s -> not shown\\n': 1,
+        '[menuhd] not in the pack (left empty): %s\\n': 1,
+        "[menuhd] unexpected bytes at Buffer_load_pcx's entry -> HD m": 1,
+        '[menuhd] unexpected bytes at SetupWin_draw_item call %X -> H': 1,
+        "[menuhd] unexpected bytes at desktop_init's or Buffer_close'": 1,
+        "[menuhd] unexpected bytes at the opening's stretch %X -> HD ": 1,
+    },
+    # HD art hooks (hd-terrain-hooks): the install line, its stand-downs and the pack's failures; its writer (<buf>)
+    "objecthd.cpp": {
+        '<buf>': 1,
+        "[objecthd] %s %s (want an 8-bit %dx%d PCX in %s.pcx's palett": 1,
+        '[objecthd] %s could not be loaded (no memory) -> stock objec': 1,
+        '[objecthd] %s has no art in any object cell -> stock objects': 1,
+        '[objecthd] %s: no memory to cut an object -> stock at %dx%d\\': 1,
+        '[objecthd] %s: the cell (%d,%d) lies outside the pack -> tha': 1,
+        '[objecthd] %s: the stock %s.pcx has no readable palette -> s': 1,
+        '[objecthd] found %d + %d draw calls in the terrain pass, exp': 1,
+        '[objecthd] installed: %d TER1 / TER1WRECK objects from terra': 1,
+        '[objecthd] no Longevity Preferences tab on this exe -> HD ob': 1,
+        '[objecthd] no room for a %dx%d scratch -> stock at that size': 1,
+        '[objecthd] no usable pack in terrain\\\\ -> HD objects NOT ins': 1,
+        '[objecthd] unexpected bytes at Datalinks draw %X -> HD objec': 1,
+        '[objecthd] unexpected bytes at SpriteBox draw %X -> HD objec': 1,
+        '[objecthd] unexpected bytes at popup picture draw %X -> HD o': 1,
+        '[objecthd] unexpected bytes at sprite cut %X -> HD objects N': 1,
+    },
+    # HD art hooks (hd-terrain-hooks): the install line, its stand-downs, the packs' failures and the level cut
+    # (JUDGED); the rainfall checks name their piece as an argument (the coast composites, the border)
+    "terrainhd.cpp": {
+        '<buf>': 1,
+        '[terrainhd] %d textures at %dx (%d from texture_x8.pcx, %d f': 1,
+        "[terrainhd] RAINFALL's colour lists or palette are not the k": 1,
+        '[terrainhd] could not patch the span stores -> HD terrain NO': 1,
+        '[terrainhd] could not read the band at row %d of texture_x8.': 1,
+        '[terrainhd] installed: terrain\\\\texture_x8.pcx (22 texture c': 1,
+        '[terrainhd] no Longevity Preferences tab on this exe -> HD t': 1,
+        '[terrainhd] no address room for the %dx level (%u MB) -> sto': 1,
+        '[terrainhd] no memory for a %dx code map -> stock terrain un': 1,
+        '[terrainhd] no memory for the stock copy -> stock terrain un': 1,
+        '[terrainhd] no palette in texture.pcx -> HD terrain NOT inst': 1,
+        '[terrainhd] rainfall_x8.pcx: %d texels of %s are not one of ': 1,
+        '[terrainhd] terrain\\\\rainfall_x8.pcx is not usable (%s) -> s': 1,
+        '[terrainhd] terrain\\\\texture_x8.pcx is not usable (%s) -> st': 1,
+        '[terrainhd] texture %d is not a stock %dx%d texture -> stock': 1,
+        '[terrainhd] unexpected bytes at a span store -> HD terrain N': 1,
+        '[terrainhd] unexpected bytes at engine function %X -> HD ter': 1,
+        '[terrainhd] unexpected bytes at terrain pass call %X -> HD t': 1,
+        '[terrainhd] unexpected bytes at texture cut %X -> HD terrain': 1,
+        'the first coast composite': 1,
+        'the territory border': 1,
     },
 }
 

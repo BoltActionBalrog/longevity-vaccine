@@ -21,6 +21,7 @@
 static std::vector<std::string> g_log;
 void UimodLog(const char* msg) { g_log.push_back(std::string("LOG ") + msg); }
 void UimodDbg(const char* msg) { g_log.push_back(std::string("DBG ") + msg); }
+bool UimodDebugLogOn() { return true; }   // DebugLog on: the DBG lines are recorded too
 bool PrefsTabInstalled() { return true; }
 
 // ---- the fake engine -------------------------------------------------------------------------------------------

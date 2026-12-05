@@ -76,8 +76,7 @@
 #include <cstdlib>
 #include <cstring>
 
-void UimodLog(const char* msg);
-void UimodDbg(const char* msg);
+#include "uimodlog.h"
 bool PrefsTabInstalled();
 bool UimodPcave2Range(uintptr_t* lo, uintptr_t* hi);
 
@@ -197,6 +196,7 @@ void Log(const char* fmt, ...)
 
 void Dbg(const char* fmt, ...)
 {
+    if (!UimodDebugLogOn()) return;                    // DebugLog off: nothing formatted (uimodlog.h)
     char buf[512];
     va_list ap;
     va_start(ap, fmt);
