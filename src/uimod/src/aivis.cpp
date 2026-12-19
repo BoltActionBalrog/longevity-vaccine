@@ -2767,16 +2767,6 @@ void  AiVisAirdropSetNext(void* next)
 }
 
 // ---- 1.0.1 groups, for the Thinker halves (thinkeraivis.cpp) -------------------------------------------------------
-int   AiVisBombardScan(int stack, int type, int a3, int a4, int a5, int actor, void* next)
-{
-    return BombardScan(stack, type, a3, a4, a5, actor, reinterpret_cast<FStackCk>(next));
-}
-void  AiVisDuelRecord(int veh) { DuelRecord(veh); }
-bool  AiVisDuelActive() { return DuelActive(); }
-int   AiVisDuelRun(int veh, int offset, int a3, int a4, int a5, void* next)
-{
-    return DuelRun(veh, offset, a3, a4, a5, reinterpret_cast<FFight5>(next), true);
-}
 int   AiVisAskHasty(int atk, int f, int local, int ctype, int movesLeft, int defUnit)
 {
     return AskHastyCore(atk, f, local, ctype, movesLeft, defUnit);

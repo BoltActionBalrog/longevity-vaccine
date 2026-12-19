@@ -21,6 +21,7 @@ own asm, held equal to the table by that test.
 |---|---|
 | `thinker_sites_v5.5.json` / `.md` | the table and review report for the official 5.5 (MD5 `5af21362`) |
 | `thinker_sites_v5.6.json` / `.md` | the same for the official 5.6 (MD5 `b9f70fa7`), with the changes in kind from 5.5 |
+| `thinker_sites_v5.6.1.json` / `.md` | the same for the official 5.6.1 (MD5 `a002cc7c`), with the changes in kind from 5.6 |
 | `..\scripts\thinker_pin_header.py` | the table of the pinned version -> `src\uimod\src\thinker_pin.h` (`--write`; without it, a check) |
 | `HOOK-CONVERSION.md` | which mid-function sites could become entry hooks or run-time lookups, ranked by how much re-pin risk each removes (not in the public source) |
 | `AUDIT-LOG.md` | the nine antagonistic audit rounds, every finding and what became of it (not in the public source) |

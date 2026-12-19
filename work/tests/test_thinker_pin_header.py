@@ -277,7 +277,7 @@ def _length_violations(aivis: str, text: str) -> list[str]:
     lens = re.findall(r"DetourEntryN\(\s*g_base\s*\+\s*(\w+)\s*,\s*(\w+)\s*,", code)
     jmps = re.findall(r"siteJmp\(\s*(\w+)\s*,\s*(\w+)\s*,", code)
     slots = re.findall(r"DetourSlot\(\s*(\w+)\s*,\s*(\w+)\s*,\s*sizeof (\w+)\s*,", code)
-    if (len(lens), len(jmps), len(slots)) != (5, 2, 4):
+    if (len(lens), len(jmps), len(slots)) != (5, 1, 4):   # 5.6.1: the ask jump only (the nerve gate is fix 3, not installed)
         bad.append(f"thinkeraivis.cpp: detours {lens} jmps {jmps} slots {slots}")
     bad += [f"thinkeraivis.cpp: length {n} of {site}" for site, n in lens + jmps
             if not (site in names and n in names and n.endswith("Len"))]
@@ -384,12 +384,12 @@ RELATIVE = {
     "suffixed": ("thinkeraivis.cpp", "    memcpy(&immS, s + kModZocSeaImm, 4);", "    memcpy(&immS, s + 5u, 4); (void)kModZocSeaImm;"),
     "named_delta": ("thinkeraivis.cpp", "    memcpy(&immS, s + kModZocSeaImm, 4);",
                     "    constexpr size_t kSeaImmAt = 5;\n    memcpy(&immS, s + kSeaImmAt, 4); (void)kModZocSeaImm;"),
-    "char_literal": ("thinkeraivis.cpp", "        g_tNerveJoin = g_base + kNerveJoin;",
-                     "        g_tNerveJoin = g_base + kNerveSite + '\\x50'; (void)kNerveJoin;"),
+    "char_literal": ("thinkeraivis.cpp", "        g_tAskResume = g_base + kAskResume;",
+                     "        g_tAskResume = g_base + kAskSite + '\\x07'; (void)kAskResume;"),
     "string_prologue": ("thinkeraivis.cpp", "memcmp(g_base + kOrderVeh, kOrderVehPrologue, sizeof kOrderVehPrologue)",
                         'memcmp(g_base + kOrderVeh, "\\x55\\xB8\\x3C\\x54\\x00\\x00", sizeof kOrderVehPrologue)'),
-    "built_witness": ("thinkeraivis.cpp", "BytesAtT(kWNerveJoinNext)",
-                      'BytesAtT((Witness{ kNerveJoin + 5, "8B 10 8B 85 44 FF FF FF" })) && sizeof(BytesAtT(kWNerveJoinNext))'),
+    "built_witness": ("thinkeraivis.cpp", "BytesAtT(kWAskJne)",
+                      'BytesAtT((Witness{ kAskSite - 0x24D, "0F 85 47 02 00 00" })) && sizeof(BytesAtT(kWAskJne))'),
     "suffixed_length": ("thinkeraivis.cpp", "memcmp(g_base + kThinkerAirdrop, kThinkerAirdropPrologue, sizeof kThinkerAirdropPrologue)",
                         "memcmp(g_base + kThinkerAirdrop, kThinkerAirdropPrologue, 8u)"),
     # round 6: a dead local keeps the header name "used" beside a private named delta

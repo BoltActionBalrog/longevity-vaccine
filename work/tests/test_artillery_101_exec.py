@@ -913,7 +913,7 @@ def test_duel_asks_only_the_local_human_in_single_player(build, net, firer, ask_
     assert at["ask"] == (2 if asks else 0)
 
 
-@pytest.mark.parametrize("thinker", [False, True])
+@pytest.mark.parametrize("thinker", [False])   # under Thinker 5.6.1 the duel is Thinker's own (fix 3 not installed)
 def test_duel_declined_loses_the_turn(build, thinker):
     g, actor = _duel(build, state=0)
     g.fight_declines = True
@@ -925,7 +925,7 @@ def test_duel_declined_loses_the_turn(build, thinker):
     assert g.counts() == {(1, "kDuelDeclined"): 1}
 
 
-@pytest.mark.parametrize("thinker", [False, True])
+@pytest.mark.parametrize("thinker", [False])   # under Thinker 5.6.1 the duel is Thinker's own (fix 3 not installed)
 def test_duel_block_parity(build, thinker):
     g, actor = _duel(build, diplo="truce", state=0)
     r = g.call("WrapPillageFight" if thinker else "WrapBombardDuel", actor, 2, 0, 0, 0, thinker=thinker)
@@ -953,8 +953,9 @@ def test_thinker_pillage_keeps_the_hidden_tile_block_first(build, at, offset, wr
         assert r == 0 and not _fought(g)
         assert g.counts() == {(1, "kPillage"): 1}
     else:
-        assert r == 1 and _fought(g)[0][2]["flags"] == 2, "the filter off: the repaired duel"
-        assert g.counts() == {(1, "kDuelFought"): 1}
+        (_, _args, at2) = _fought(g)[0]
+        assert r == 1 and at2["flags"] == 0x13 and at2["in_duel"] == 0, "the filter off: Thinker's own call"
+        assert g.counts() == {}
 
 
 @pytest.mark.parametrize("recorded,popp,asked,fought", [
@@ -1150,7 +1151,7 @@ def test_bit6_follows_the_bombard_group_under_the_pinned_thinker(build, thinker_
     the pinned Thinker fix 1 is not installed (thinkeraivis.cpp reports reveal = false) and Thinker 5.6 writes the
     attacker's seen bit on every machine itself. Off the pin the Thinker half never installs (g_bombardOk false)."""
     src = (SRC / "thinkeraivis.cpp").read_text(encoding="utf-8")
-    assert "AiVisSetThinkerGroups(false, ok2, ok3 && ok2, ok4);" in src, "what the Thinker half reports"
+    assert "AiVisSetThinkerGroups(false, false, false, ok4);" in src, "what the Thinker half reports (5.6.1: fixes 1..3 Thinker's own)"
     state = dict(g_revealOk=reveal, g_bombardOk=bombard, g_duelOk=bombard, g_askOk=1, g_local=1, g_thinkerHalf=thinker_half)
     # advertised (or not) in the host's broadcast
     g = Game(build)
@@ -1271,21 +1272,6 @@ def test_scan_native_firer_skips_native_artillery(build):
     _scan(build, [(0, U_ARTY, False)], owner=-1, firer="native")
 
 
-def test_thinker_scan_passes_the_territory_owner(build):
-    """BombardStackCheckT hands a3 (the territory owner), not a4, to the skip."""
-    g = Game(build)
-    _world(g, "war")
-    g.w32(g.tsyms["g_modStackCheck"], F_STACK_CHECK)
-    actor = g.veh(5, 5, 1, U_ARTY)
-    partner = g.veh(7, 5, 5, U_ARTY)          # treaty partner's artillery in its own territory: skipped
-    assert g.call("BombardStackCheckT", partner, 15, 5, 2, -1, actor, thinker=True) == 0
-    assert g.counts() == {(1, "kBombIneligible"): 1}, "Thinker's own answer was nonzero: the skip changed it"
-    enemy = g.veh(9, 5, 2, U_ARTY)            # at war, owner 2 (a4 names the treaty partner): Thinker's answer
-    assert g.call("BombardStackCheckT", enemy, 15, 2, 5, -1, actor, thinker=True) == 7
-    assert g.named("stack_check") == [("stack_check", partner, 15, 5, 2, -1), ("stack_check", enemy, 15, 2, 5, -1)]
-    assert g.counts() == {(1, "kBombIneligible"): 1}, "a stack the scan sees is not counted"
-
-
 # ---- the per-turn counters count only an answer the filter CHANGED (owner 2026-11-27, option A) ------------------------
 # At these sites the filter answers without the original, so the original (a pure read) is asked too and the answer
 # counted only when it differs. These cases pin that for each, both ways, against the engine's (fake) answer.
@@ -1306,7 +1292,7 @@ def test_scan_skip_the_scan_would_pass_anyway_is_not_counted(build, square, fire
     assert g.counts() == {}
 
 
-@pytest.mark.parametrize("thinker", [False, True])
+@pytest.mark.parametrize("thinker", [False])   # under Thinker 5.6.1 the scan is Thinker's own (fix 2 not installed)
 def test_scan_counts_with_either_original(build, thinker):
     g = Game(build)
     _world(g, "war")

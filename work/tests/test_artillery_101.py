@@ -111,7 +111,7 @@ def test_thinker_install_checks_hold_on_the_pin(tpin):
     body = _body(src, "void InstallThinkerArtilleryGroups()")
     consts = {m.group(1): int(m.group(2), 16) for m in re.finditer(r"\b(k\w+)\s*=\s*(0x[0-9A-Fa-f]+)", src)}
     checks = [(f"0x{o:X}", h) for o, h in PS.bytes_at_t(body)]   # BytesAtT(kW...): thinker_pin.h's witnesses
-    assert len(checks) >= 15
+    assert len(checks) >= 8                                   # fix 4's witnesses (fixes 2 and 3: Thinker 5.6.1's own)
     for off, hexs in checks:
         o = int(off, 16) if off.startswith("0x") else consts[off]
         want = bytes.fromhex(hexs)
@@ -121,7 +121,7 @@ def test_thinker_install_checks_hold_on_the_pin(tpin):
                       ("0xD9F55", "89 8D E4 FE FF FF"), ("0xDA4E0", "89 85 08 FF FF FF")):
         assert (off, hexs) in checks, off
     tcalls = re.findall(r"IsCallTo\(g_base \+ (\w+),\s*g_base \+ (\w+)\)", body)
-    assert len(tcalls) >= 4
+    assert len(tcalls) >= 2
     for site, tgt in tcalls:
         assert _call_target(tpin, consts[site]) == consts[tgt], f"{site} does not call {tgt} in the pinned thinker.dll"
     # the Thinker half's frame slots (5.6.1; 5.6 had the same frame, 0x560 lower): the defender's unit id word [ebp-0x148] is written before the ask point
@@ -138,9 +138,9 @@ def test_fix1_is_not_installed_under_thinker_and_thinker_reveals_the_attacker_it
         assert gone not in code, gone
     assert "AiVisCombatReveal" not in _src("aivis.h")
     body = _body(src, "void InstallThinkerArtilleryGroups()")
-    assert "AiVisSetThinkerGroups(false, ok2, ok3 && ok2, ok4);" in body
-    assert "FAILED" not in body[:body.index("if (!chk2 || !chk3 || !chk4)")], "the reveal is never reported as a failure"
-    assert "reveal" not in body[body.index("if (!chk2 || !chk3 || !chk4)"):], "the byte-check line names fixes 2..4 only"
+    assert "AiVisSetThinkerGroups(false, false, false, ok4);" in body
+    assert "FAILED" not in body[:body.index("if (!chk4)")], "the reveal is never reported as a failure"
+    assert "reveal" not in body[body.index("if (!chk4)"):], "the byte-check line names fix 4 only"
     site = 0xDABFC                                    # 5.6.1 mod_battle_fight_2: the CT_CAN_ARTY split (Thinker's code)
     assert tpin[site:site + 7] == bytes.fromhex("83bd2cffffff01"), "cmp dword [ebp-0xD4],1 (combat_type)"
     assert tpin[site + 7:site + 16] == bytes.fromhex("8995a0feffff884627"), "mov [ebp-0x160],edx ; mov [esi+0x27],al"
@@ -322,7 +322,19 @@ def test_duel_run_sets_and_restores_the_engine_state():
 
 def test_wrap_pillage_fight_keeps_the_hidden_test_first():
     body = _body(_src("thinkeraivis.cpp"), "int __cdecl WrapPillageFight(")
-    assert body.index("AiVisTileHidden") < body.index("AiVisDuelActive"), "(a) before (b), unconditional on bit 8"
+    assert body.index("AiVisTileHidden") < body.index("return g_battleFight("), "(a) before Thinker's own call"
+    assert "AiVisDuel" not in body, "the duel is Thinker 5.6.1's own (fix 3 is not installed under Thinker)"
+
+
+def test_fixes_2_and_3_are_not_installed_under_thinker():
+    """Thinker 5.6.1 inlines allow_defend_arty where fix 2 hooked stack_check(.., 15, ..), and moves veh_skip after the
+    counter-artillery scan (its own fix of the hasty duel fix 3 repaired): nothing of either is checked or written."""
+    code = "\n".join(line.split("//")[0] for line in _src("thinkeraivis.cpp").splitlines())
+    for gone in ("StubBombardStackCheckT", "BombardStackCheckT", "WrapDestroySkipT", "StubNerveGateT", "kBombScanCall",
+                 "kModStackCheck", "kDestroySkipCall", "kThinkerVehSkip", "kNerveSite", "kNerveJoin", "chk2", "chk3"):
+        assert gone not in code, gone
+    for gone in ("AiVisBombardScan", "AiVisDuelRecord", "AiVisDuelActive", "AiVisDuelRun"):
+        assert gone not in _src("aivis.h"), gone
 
 
 # ---- the compiled stubs under Unicorn -------------------------------------------------------------------------------
@@ -447,25 +459,6 @@ def test_engine_nerve_gate(dll, in_duel, mp, expect):
     assert emu.run(stub) == targets[expect]
 
 
-@pytest.mark.parametrize("in_duel", [0, 1])
-def test_thinker_nerve_gate_keeps_eax_and_edi(dll, in_duel):
-    base, img = dll
-    stub = base + _find(img, "8bb544ffffff") - 9          # cmp [g_aivisInDuel],0 (7) ; jne (2) ; mov esi,[ebp-0xBC]
-    assert img[stub - base:stub - base + 2] == bytes.fromhex("833d")
-    emu = Emu(base, img)
-    emu.w32(struct.unpack_from("<I", img, stub - base + 2)[0], in_duel)
-    emu.w32(emu.FRAME - 0xBC, 0x11223344)
-    emu.w32(emu.jmp_ptr(stub, 0), emu.SENT + 0x10)        # +0xDBE75
-    emu.w32(emu.jmp_ptr(stub, 1), emu.SENT + 0x20)        # +0xDBEBF (the join)
-    _regs(emu, eax=0xAAAA0000, edi=0xBBBB0000, esi=0)
-    end = emu.run(stub)
-    assert _reg(emu, "eax") == 0xAAAA0000 and _reg(emu, "edi") == 0xBBBB0000
-    if in_duel:
-        assert end == emu.SENT + 0x20
-    else:
-        assert end == emu.SENT + 0x10 and _reg(emu, "esi") == 0x11223344
-
-
 @pytest.mark.parametrize("cancel", [0, 1])
 def test_engine_pre_attack_stub(dll, cancel):
     base, img = dll
@@ -568,7 +561,6 @@ def test_thinker_loop_stubs_forward_both_factions_and_the_loop_register(dll, reg
 
 @pytest.mark.parametrize("pattern,actor_slot", [
     ("ff7508ff742418ff742418", "ebp+8"),
-    ("ff742464ff742418", "esp+0x60"),
 ])
 def test_bombard_stack_check_stubs_forward_the_arguments(dll, pattern, actor_slot):
     base, img = dll
@@ -610,15 +602,13 @@ def test_engine_stub_pointers_and_detour_lengths():
 
 def test_thinker_stub_pointers_and_detour_lengths():
     body = _body(_src("thinkeraivis.cpp"), "void InstallThinkerArtilleryGroups()")
-    for ptr, c in (("g_tNerveResume", "kNerveResume"), ("g_tNerveJoin", "kNerveJoin"),
-                   ("g_tAskResume", "kAskResume"), ("g_tAskCancel", "kAskCancel")):
+    for ptr, c in (("g_tAskResume", "kAskResume"), ("g_tAskCancel", "kAskCancel")):
         assert f"{ptr} = g_base + {c};" in body, ptr
-    for c, n, stub in (("kNerveSite", 6, "StubNerveGateT"), ("kAskSite", 7, "StubPreAttackT")):
+    for c, n, stub in (("kAskSite", 7, "StubPreAttackT"),):
         assert f"siteJmp({c}, {c}Len, &{stub})" in body and PS.value(f"{c}Len") == n, (c, n, stub)
-    assert body.count("siteJmp(") == 2, "two jump sites (nerve gate, ask): nothing of fix 1"
-    assert "AiVisSetThinkerGroups(false, ok2, ok3 && ok2, ok4)" in body, "fix 1 is Thinker's own; the duel needs the scan skip"
-    for c, fn in (("kBombScanCall", "StubBombardStackCheckT"), ("kDestroySkipCall", "WrapDestroySkipT"),
-                  ("kArtySpCall", "WrapArtyFightT"), ("kArtyNetCall", "WrapArtyFightT")):
+    assert body.count("siteJmp(") == 1, "one jump site (the ask): nothing of fixes 1..3"
+    assert "AiVisSetThinkerGroups(false, false, false, ok4)" in body, "fixes 1..3 are Thinker's own"
+    for c, fn in (("kArtySpCall", "WrapArtyFightT"), ("kArtyNetCall", "WrapArtyFightT")):
         assert f"Retarget(g_base + {c}, &{fn})" in body, (c, fn)
 
 
