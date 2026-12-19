@@ -26,9 +26,9 @@ You need *Sid Meier's Alpha Centauri Planetary Pack* from GOG, on Windows 7+.
 3. Run `INSTALL.bat`.
 4. Play with `terranx_PRACX.exe` or the "SMACX Longevity" shortcut. The GOG Galaxy shortcut does NOT work.
 
-**Thinker Mod 5.6** is supported. Install into your Thinker folder and start `thinker.exe` as usual. The installer sets the folder up for you. It keeps your original `terranx.exe` and puts it back when you uninstall.
+**Thinker Mod 5.6.1** is supported. Install into your Thinker folder and start `thinker.exe` as usual. The installer sets the folder up for you. It keeps your original `terranx.exe` and puts it back when you uninstall.
 
-The installer can also install Thinker Mod 5.6 for you, update an older Thinker to it, or put back missing Thinker files. Your previous Thinker is kept in `LongevityMods\backups`, and files you changed are left alone. When you uninstall, it asks whether to remove the Thinker Mod it installed too.
+The installer can also install Thinker Mod 5.6.1 for you, update an older Thinker to it, or put back missing Thinker files. Your previous Thinker is kept in `LongevityMods\backups`, and files you changed are left alone. When you uninstall, it asks whether to remove the Thinker Mod it installed too.
 
 The HD cinematics and HD portraits are optional: tick them in the installer's list. Uninstalling removes them.
 
