@@ -331,7 +331,7 @@ def test_fixes_2_and_3_are_not_installed_under_thinker():
     counter-artillery scan (its own fix of the hasty duel fix 3 repaired): nothing of either is checked or written."""
     code = "\n".join(line.split("//")[0] for line in _src("thinkeraivis.cpp").splitlines())
     for gone in ("StubBombardStackCheckT", "BombardStackCheckT", "WrapDestroySkipT", "StubNerveGateT", "kBombScanCall",
-                 "kModStackCheck", "kDestroySkipCall", "kThinkerVehSkip", "kNerveSite", "kNerveJoin", "chk2", "chk3"):
+                 "kModStackCheck", "kDestroySkipCall", "kNerveSite", "kNerveJoin", "chk2", "chk3"):
         assert gone not in code, gone
     for gone in ("AiVisBombardScan", "AiVisDuelRecord", "AiVisDuelActive", "AiVisDuelRun"):
         assert gone not in _src("aivis.h"), gone

@@ -62,6 +62,7 @@ constexpr uint32_t kSitePillageFight = 0xD4014;
 constexpr uint32_t kPillageWitness = 0xD3FF3;
 const uint8_t kPillageWitnessBytes[4] = { 0x8B, 0x44, 0x24, 0x60 };
 constexpr uint32_t kThinkerDestroy = 0xD3550;
+constexpr uint32_t kThinkerVehSkip = 0xBE5F0;
 constexpr uint32_t kArtySpCall = 0xD4387;
 constexpr uint32_t kArtyNetCall = 0xD4284;
 constexpr uint32_t kAskSite = 0xDA520;

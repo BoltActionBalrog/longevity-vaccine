@@ -542,6 +542,7 @@
     "aivis.kSitePillageFight": "0xD4014",
     "aivis.kPillageWitness": "0xD3FF3",
     "aivis.kThinkerDestroy": "0xD3550",
+    "aivis.kThinkerVehSkip": "0xBE5F0",
     "aivis.kArtySpCall": "0xD4387",
     "aivis.kArtyNetCall": "0xD4284",
     "aivis.kAskSite": "0xDA520",
