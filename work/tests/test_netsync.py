@@ -575,13 +575,13 @@ def test_the_engine_resynch_range(bak_image):
 def test_the_reveal_site_is_the_pinned_bytes(tdll):
     img = tdll["img"]
     site, resume = _tconst("kNetRevealSite"), _tconst("kNetRevealResume")
-    assert (site, resume) == (0xDA6A3, 0xDA6AC)
-    chk = _bytes_at_t(0xDA686)
-    assert img[0xDA686:0xDA686 + len(chk)] == chk
+    assert (site, resume) == (0xDAC03, 0xDAC0C)
+    chk = _bytes_at_t(0xDABE6)
+    assert img[0xDABE6:0xDABE6 + len(chk)] == chk
     assert img[site:resume] == bytes.fromhex("89 95 A0 FE FF FF 88 46 27".replace(" ", ""))
     assert img[resume:resume + 2] == b"\x0F\x84", "the je whose flags the stub keeps"
-    assert img[0xD99D1:0xD99D7] == _bytes_at_t(0xD99D1)
-    assert img[0xDA5DA:0xDA5DA + 17] == _bytes_at_t(0xDA5DA)
+    assert img[0xD9F31:0xD9F37] == _bytes_at_t(0xD9F31)
+    assert img[0xDAB3A:0xDAB3A + 17] == _bytes_at_t(0xDAB3A)
     for t in range(site + 1, resume):
         assert t not in tdll["targets"], f"a branch lands inside the reveal patch (+{t:#x})"
     stub = re.search(r"__declspec\(naked\) void StubNetRevealT\(\)\s*\{\s*__asm\s*\{([^}]*)\}", TAIVIS).group(1)
@@ -589,7 +589,7 @@ def test_the_reveal_site_is_the_pinned_bytes(tdll):
     assert ops[:2] == ["pushfd", "pushad"] and ops[-5:] == ["popad", "popfd", "mov   dword ptr [ebp - 0x160], edx",
                                                            "mov   byte ptr [esi + 0x27], al",
                                                            "jmp   dword ptr [g_tNetRevealResume]"]
-    writes = re.findall(rb"\x89[\x85\x8D\x95\x9D\xAD\xB5\xBD]\x28\xFF\xFF\xFF", img[0xD9990:0xDDE00])
+    writes = re.findall(rb"\x89[\x85\x8D\x95\x9D\xAD\xB5\xBD]\x28\xFF\xFF\xFF", img[0xD9EF0:0xDE360])
     assert len(writes) == 1
 
 

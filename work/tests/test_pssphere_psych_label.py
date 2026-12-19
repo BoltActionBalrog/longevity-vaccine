@@ -11,7 +11,7 @@ Pinned here:
   1. the engine site: the five-row label switch (which labels reach 0x408DBD), the call's cdecl shape, that eax is not
      read after it, and that crt_strcat really is strcat (Unicorn on the shipped exe); our bake and the plain exe agree;
   2. Thinker: the source writes the call (and the two jumps the chain sits behind) in every mode; the pinned release
-     binary (thinker_overlap.pinned_thinker_dll(), 5.6) stores exactly that call, its function makes the base / label tests KeepOwn mirrors, and every pointer it
+     binary (thinker_overlap.pinned_thinker_dll(), 5.6.1) stores exactly that call, its function makes the base / label tests KeepOwn mirrors, and every pointer it
      reads is the engine's;
   3. KeepOwn, native, over every base kind, label, id and label-table state;
   4. the composition, end to end: Thinker's REAL function from the pinned binary run under Unicorn, behind KeepOwn's
@@ -49,12 +49,12 @@ SWITCH, TABLE, ROW_JOIN, AFTER = 0x408C94, 0x408E94, 0x408DAC, 0x408DC5
 L_UNMOD, L_FAC, L_POLICE, L_SP, L_CAPTURED, L_STAPLED = 322, 323, 324, 327, 970, 971
 TEXT = {L_UNMOD: "Unmodified", L_FAC: "Facilities", L_POLICE: "Police", L_SP: "Secret Projects",
         L_CAPTURED: "Captured Base", L_STAPLED: "Stapled Base"}
-# Thinker 5.6 (official release; 5.5 was 0x14E10, appending with strncat): the function now
-# appends with snprintf(buffer + strnlen(buffer, 256), 256 - prev, "%s", ...).
-TH_FN = 0x14910                                  # BaseWin_draw_psych_strcat in the 5.6 release (RVA)
-TH_HAS_FAC, TH_LABEL_GET, TH_STRNLEN = 0x8C70, 0x56A60, 0xF2D70   # RVAs, run as Thinker's own code under Unicorn
-TH_STRCMP, TH_SNPRINTF, TH_PCT_S = 0x713F98A0, 0x713FF990, 0x7141C212   # msvcrt strcmp thunk, mingw snprintf, "%s"
-TH_CONF_RBI, TH_CUR_ID_PTR, TH_BASES_PTR, TH_LABELS_PTR, TH_FMT = 0x7141AA18, 0x7141D2C0, 0x71419930, 0x7141CD64, 0x7141A060
+# Thinker 5.6.1 (official release; 5.6 was the same code at 0x14910, 5.5 0x14E10 appending with strncat): the
+# function appends with snprintf(buffer + strnlen(buffer, 256), 256 - prev, "%s", ...).
+TH_FN = 0x14890                                  # BaseWin_draw_psych_strcat in the 5.6.1 release (RVA)
+TH_HAS_FAC, TH_LABEL_GET, TH_STRNLEN = 0x8C90, 0x569E0, 0xF32B0   # RVAs, run as Thinker's own code under Unicorn
+TH_STRCMP, TH_SNPRINTF, TH_PCT_S = 0x713F9DE0, 0x713FFED0, 0x7141C212   # msvcrt strcmp thunk, mingw snprintf, "%s"
+TH_CONF_RBI, TH_CUR_ID_PTR, TH_BASES_PTR, TH_LABELS_PTR, TH_FMT = 0x7141AA18, 0x7141D2C4, 0x71419930, 0x7141CD68, 0x7141A060
 
 
 def _code(text: str) -> str:
@@ -241,10 +241,10 @@ def test_the_release_function_makes_the_tests_keepown_mirrors(th_dll):
     h = lambda rva: f"0x{base + rva:x}"
     for needle in ["mov dword ptr [esp + 4], 0x100 | mov dword ptr [esp], esi | call " + h(TH_STRNLEN),
                    "mov ebx, eax | mov eax, 0x100 | sub eax, ebx | mov edi, eax",
-                   f"mov eax, dword ptr [0x{TH_CONF_RBI:x}] | test eax, eax | je {h(0x149C0)}",
-                   f"mov eax, dword ptr [0x{TH_CUR_ID_PTR:x}] | mov eax, dword ptr [eax] | test eax, eax | js {h(0x149C0)}",
+                   f"mov eax, dword ptr [0x{TH_CONF_RBI:x}] | test eax, eax | je {h(0x14940)}",
+                   f"mov eax, dword ptr [0x{TH_CUR_ID_PTR:x}] | mov eax, dword ptr [eax] | test eax, eax | js {h(0x14940)}",
                    f"imul ebp, eax, 0x134 | add ebp, dword ptr [0x{TH_BASES_PTR:x}]",
-                   f"cmp byte ptr [ebp + 8], 0 | jne {h(0x149F0)}",
+                   f"cmp byte ptr [ebp + 8], 0 | jne {h(0x14970)}",
                    "mov dword ptr [esp + 4], eax | mov dword ptr [esp], 0x17 | call " + h(TH_HAS_FAC),
                    "movzx esi, byte ptr [ebp + 7]",
                    "mov dword ptr [esp], 0x3ca | call " + h(TH_LABEL_GET), "mov dword ptr [esp], 0x3cb | call " + h(TH_LABEL_GET),
@@ -343,7 +343,7 @@ def _target_line(b: bytes, at: int, op: int, lo: int, hi: int) -> str:
 def test_branch_target_is_the_rel32_decode_inside_the_range(keep_raw):
     import random
     rng = random.Random(0x408DBD)
-    lo, hi = 0x71300000, 0x714DB000                      # thinker.dll 5.6's image
+    lo, hi = 0x71300000, 0x714DB000                      # thinker.dll 5.6.1's image
     cases = []
     for at, op in [(0x4EB560, 0xE9), (0x4EC3B0, 0xE9), (SITE, 0xE8)]:
         for t in (lo, lo + 1, base_fn := lo + TH_FN, hi - 1, hi, hi + 1, lo - 1, 0x10000000, 0x645470, at, at + 5, 0):

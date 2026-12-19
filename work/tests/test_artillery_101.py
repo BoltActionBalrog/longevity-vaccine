@@ -117,15 +117,15 @@ def test_thinker_install_checks_hold_on_the_pin(tpin):
         want = bytes.fromhex(hexs)
         assert tpin[o:o + len(want)] == want, f"BytesAtT({off}) differs from the pinned thinker.dll"
     # the ask stub's runtime witnesses: one per frame slot it reads (fix 1's checks used to carry [ebp-0xD8])
-    for off, hexs in (("0xD99D1", "89 BD 28 FF FF FF"), ("0xD9B0A", "8B 85 2C FF FF FF"), ("0xD9B60", "66 89 85 B8 FE FF FF"),
-                      ("0xD99F5", "89 8D E4 FE FF FF"), ("0xD9F80", "89 85 08 FF FF FF")):
+    for off, hexs in (("0xD9F31", "89 BD 28 FF FF FF"), ("0xDA06A", "8B 85 2C FF FF FF"), ("0xDA0C0", "66 89 85 B8 FE FF FF"),
+                      ("0xD9F55", "89 8D E4 FE FF FF"), ("0xDA4E0", "89 85 08 FF FF FF")):
         assert (off, hexs) in checks, off
     tcalls = re.findall(r"IsCallTo\(g_base \+ (\w+),\s*g_base \+ (\w+)\)", body)
     assert len(tcalls) >= 4
     for site, tgt in tcalls:
         assert _call_target(tpin, consts[site]) == consts[tgt], f"{site} does not call {tgt} in the pinned thinker.dll"
-    # the Thinker half's frame slots (5.6): the defender's unit id word [ebp-0x148] is written before the ask point
-    assert tpin[0xD9B60:0xD9B67] == bytes.fromhex("668985b8feffff")
+    # the Thinker half's frame slots (5.6.1; 5.6 had the same frame, 0x560 lower): the defender's unit id word [ebp-0x148] is written before the ask point
+    assert tpin[0xDA0C0:0xDA0C7] == bytes.fromhex("668985b8feffff")
 
 
 def test_fix1_is_not_installed_under_thinker_and_thinker_reveals_the_attacker_itself(tpin):
@@ -141,14 +141,14 @@ def test_fix1_is_not_installed_under_thinker_and_thinker_reveals_the_attacker_it
     assert "AiVisSetThinkerGroups(false, ok2, ok3 && ok2, ok4);" in body
     assert "FAILED" not in body[:body.index("if (!chk2 || !chk3 || !chk4)")], "the reveal is never reported as a failure"
     assert "reveal" not in body[body.index("if (!chk2 || !chk3 || !chk4)"):], "the byte-check line names fixes 2..4 only"
-    site = 0xDA69C                                    # 5.6 mod_battle_fight_2: the CT_CAN_ARTY split (Thinker's code)
+    site = 0xDABFC                                    # 5.6.1 mod_battle_fight_2: the CT_CAN_ARTY split (Thinker's code)
     assert tpin[site:site + 7] == bytes.fromhex("83bd2cffffff01"), "cmp dword [ebp-0xD4],1 (combat_type)"
     assert tpin[site + 7:site + 16] == bytes.fromhex("8995a0feffff884627"), "mov [ebp-0x160],edx ; mov [esi+0x27],al"
     assert tpin[site + 16:site + 18] == bytes.fromhex("0f84"), "then the je to the artillery branch"
     # the one thing of ours at that site (owner 2026-11-27, section 10's diagnostics): netsync.cpp's observation stub
     # over the two stores, which it replays unchanged -- Thinker's reveal still runs (test_netsync.py, _exec.py)
-    assert re.findall(r"constexpr uint32_t (k\w*Reveal\w*) = 0x([0-9A-F]+)", code) == [("kNetRevealSite", "DA6A3"),
-                                                                                    ("kNetRevealResume", "DA6AC")]
+    assert re.findall(r"constexpr uint32_t (k\w*Reveal\w*) = 0x([0-9A-F]+)", code) == [("kNetRevealSite", "DAC03"),
+                                                                                    ("kNetRevealResume", "DAC0C")]
     assert ("void __cdecl OnNetRevealT(int atk, int def, int before, int after) { NetSyncCombatReveal(atk, def, before, "
             "after); }") in src
     thinker_src = ROOT / "refs" / "thinker" / "src" / "veh_combat.cpp"
@@ -160,21 +160,20 @@ def test_fix1_is_not_installed_under_thinker_and_thinker_reveals_the_attacker_it
 
 def test_thinker_offsets_match_the_spec():
     src = _src("thinkeraivis.cpp")
-    # the official 5.6 (5.5: A1396/8DC30, A0AF0/8E490/A0AC0, A97CF/A97D5/A981A, A17E7/A16E4, A7980/A7987/A77E2)
-    want = {"kBombScanCall": 0xD39CE, "kModStackCheck": 0xBD910,
-            "kDestroySkipCall": 0xD30F8, "kThinkerVehSkip": 0xBE170, "kThinkerDestroy": 0xD30D0, "kNerveSite": 0xDBE6F,
-            "kNerveResume": 0xDBE75, "kNerveJoin": 0xDBEBF, "kArtySpCall": 0xD3E47, "kArtyNetCall": 0xD3D44,
-            "kAskSite": 0xD9FC0, "kAskResume": 0xD9FC7, "kAskCancel": 0xD9E22}
+    # the official 5.6.1 (5.6: kThinkerDestroy D30D0, kArtySpCall/NetCall D3E47/D3D44, kAskSite/Resume/Cancel
+    # D9FC0/D9FC7/D9E22; 5.5: A1396/8DC30, A0AF0/8E490/A0AC0, A97CF/A97D5/A981A, A17E7/A16E4, A7980/A7987/A77E2)
+    want = {"kThinkerDestroy": 0xD3550, "kArtySpCall": 0xD4387, "kArtyNetCall": 0xD4284,
+            "kAskSite": 0xDA520, "kAskResume": 0xDA527, "kAskCancel": 0xDA382}
     for name, v in want.items():
         m = re.search(rf"\b{name}\s*=\s*(0x[0-9A-Fa-f]+)", src)
         assert m and int(m.group(1), 16) == v, name
 
 
-# mod_battle_fight_2 in the official 5.6: [+0xD9990, +0xDFA00) (the next function is mod_battle_fight); the ask stub
-# reads these frame slots at +0xD9FC0. A slot is (offset from ebp, width).
-BF2_LO, BF2_HI, ASK = 0xD9990, 0xDFA00, 0xD9FC0
+# mod_battle_fight_2 in the official 5.6.1: [+0xD9EF0, +0xDFF60) (the next function is mod_battle_fight; 5.6: the same
+# code at [+0xD9990, +0xDFA00)); the ask stub reads these frame slots at +0xDA520. A slot is (offset from ebp, width).
+BF2_LO, BF2_HI, ASK = 0xD9EF0, 0xDFF60, 0xDA520
 ASK_SLOTS = {-0x148: 2, -0xD0: 1, -0x11C: 4, -0xF8: 4, -0xD8: 4}
-ASK_WRITERS = {-0x148: [0xD9B60], -0xD0: [0xD9B77], -0x11C: [0xD99F5], -0xF8: [0xD9A8B, 0xD9F80], -0xD8: [0xD99D1]}
+ASK_WRITERS = {-0x148: [0xDA0C0], -0xD0: [0xDA0D7], -0x11C: [0xD9F55], -0xF8: [0xD9FEB, 0xDA4E0], -0xD8: [0xD9F31]}
 
 
 @pytest.fixture(scope="module")
@@ -212,7 +211,7 @@ def _reach(start, edges):
 
 
 def test_thinker_ask_stub_slots_have_one_writer_on_every_path_to_the_ask_site(bf2):
-    """The slots StubPreAttackT reads: on every path from the entry to +0xD9FC0 the ONLY writes are the ones the stub
+    """The slots StubPreAttackT reads: on every path from the entry to +0xDA520 the ONLY writes are the ones the stub
     is written against (5.6 reuses some of these slots later in the function, after the ask point -- those writes are
     off every such path). No slot's address is taken (lea) anywhere in the function, so nothing writes it indirectly."""
     from capstone import CS_AC_WRITE, x86 as X
@@ -236,18 +235,18 @@ def test_thinker_ask_stub_slots_have_one_writer_on_every_path_to_the_ask_site(bf
     # the witnesses chk4 checks at run time are these very writers
     body = _body(_src("thinkeraivis.cpp"), "void InstallThinkerArtilleryGroups()")
     checked = {o for o, _h in PS.bytes_at_t(body)}
-    for addr in (0xD99D1, 0xD9B60, 0xD99F5, 0xD9F80):
+    for addr in (0xD9F31, 0xDA0C0, 0xD9F55, 0xDA4E0):
         assert addr in checked, hex(addr)
 
 
 def test_thinker_ask_site_is_entered_only_from_its_jne(bf2, tpin):
-    """+0xD9FC0 (7 bytes replaced by the jump to StubPreAttackT) is reached only through the jne at +0xD9D73: no other
+    """+0xDA520 (7 bytes replaced by the jump to StubPreAttackT) is reached only through the jne at +0xDA2D3: no other
     branch in thinker.dll lands on or inside it, and the bytes before it are alignment padding off every path."""
     capstone = pytest.importorskip("capstone")
     ins, idx, succ = bf2
     reached = _reach(0, succ)
     preds = sorted(ins[i].address for i in reached if idx[ASK] in succ[i])
-    assert preds == [0xD9D73] and ins[idx[0xD9D73]].mnemonic == "jne"
+    assert preds == [0xDA2D3] and ins[idx[0xDA2D3]].mnemonic == "jne"
     assert all(a not in idx for a in range(ASK + 1, ASK + 7)) and ASK + 7 in idx, "the 7 bytes are whole instructions"
     pe = pytest.importorskip("pefile").PE(str(T.pinned_thinker_dll()), fast_load=True)
     text = next(sec for sec in pe.sections if sec.Name.rstrip(b"\0") == b".text")
@@ -256,7 +255,7 @@ def test_thinker_ask_site_is_entered_only_from_its_jne(bf2, tpin):
     lo = text.VirtualAddress
     into = [x.address for x in md.disasm(tpin[lo:lo + text.Misc_VirtualSize], lo)
             if x.mnemonic.startswith(("j", "call")) and x.op_str.startswith("0x") and ASK <= int(x.op_str, 16) < ASK + 7]
-    assert into == [0xD9D73]
+    assert into == [0xDA2D3]
 
 
 # ---- the rules the audits settled -------------------------------------------------------------------------------------
@@ -502,8 +501,8 @@ def test_thinker_pre_attack_stub(dll, cancel):
     for off, v in ((-0x148, 0x0042), (-0xD4, 3), (-0x11C, 2), (-0xF8, 2), (-0xD8, 9)):
         emu.w32(emu.FRAME + off, v)
     emu.uc.mem_write(emu.FRAME - 0xD0, bytes([0x07]))
-    emu.w32(emu.jmp_ptr(stub, 0), emu.SENT + 0x10)        # +0xD9FC7
-    emu.w32(emu.jmp_ptr(stub, 1), emu.SENT + 0x20)        # +0xD9E22
+    emu.w32(emu.jmp_ptr(stub, 0), emu.SENT + 0x10)        # +0xDA527
+    emu.w32(emu.jmp_ptr(stub, 1), emu.SENT + 0x20)        # +0xDA382
     _regs(emu, ecx=0x1111, edx=0x2222, ebx=0x3333, esi=0x4444, edi=0x5555)
     esp0 = _reg(emu, "esp")
     end = emu.run(stub)

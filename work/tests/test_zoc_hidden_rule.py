@@ -122,7 +122,7 @@ def test_zoc_move_still_calls_zoc_sea_and_no_patch_touches_the_entries(image, pa
     assert not hits, f"a patch of ours sits on a zoc_* prologue: {hits}"
 
 
-# ---- the pinned Thinker (5.6) --------------------------------------------------------------------------------------------------
+# ---- the pinned Thinker (5.6.1) ------------------------------------------------------------------------------------------------
 
 @pytest.fixture(scope="module")
 def thinker(need_local) -> dict:
@@ -158,9 +158,10 @@ def test_thinker_zoc_pins(thinker):
     assert order_veh < gate < order_veh + 0x3000
     assert _call_target(img, gate) == move
     assert any(_call_target(img, gate + i) == move for i in range(5, 0x40)), "the second zoc_move call of the gate"
-    # mod_enemy_veh's skip test calls zoc_any (veh_turn.cpp:109); 5.6's mod_enemy_veh is +0xE12A0 (thinker_symbols.py's
-    # join of patch_setup's immediates with patch.cpp names it; its head `57 31 FF 56 53 83 EC 10` is 5.5's)
-    enemy_veh = 0xE12A0
+    # mod_enemy_veh's skip test calls zoc_any (veh_turn.cpp:109); 5.6.1's mod_enemy_veh is +0xE17E0 (5.6: +0xE12A0;
+    # thinker_symbols.py's join of patch_setup's immediates with patch.cpp names it; its head `57 31 FF 56 53 83 EC 10`
+    # is 5.5's)
+    enemy_veh = 0xE17E0
     assert img[enemy_veh:enemy_veh + 8] == bytes.fromhex("5731ff565383ec10"), "mod_enemy_veh's head"
     assert any(_call_target(img, enemy_veh + i) == any_ for i in range(0x200)), "mod_enemy_veh -> zoc_any"
 

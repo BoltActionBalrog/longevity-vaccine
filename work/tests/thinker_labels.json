@@ -3,6 +3,7 @@
   "cases": [
     {"label": "Thinker Mod v5.5", "kind": "version", "version": "5.5", "run": "Thinker Mod 5.5", "vs": "5.5", "run_vs": "a different build of Thinker Mod 5.5", "same": true},
     {"label": "Thinker Mod v5.6", "kind": "version", "version": "5.6", "run": "Thinker Mod 5.6", "vs": "5.5", "run_vs": "Thinker Mod 5.6", "same": false},
+    {"label": "Thinker Mod v5.6.1", "kind": "version", "version": "5.6.1", "run": "Thinker Mod 5.6.1", "vs": "5.6", "run_vs": "Thinker Mod 5.6.1", "same": false},
     {"label": "Thinker Mod v5.4", "kind": "version", "version": "5.4", "run": "Thinker Mod 5.4", "vs": "5.5", "run_vs": "Thinker Mod 5.4", "same": false},
     {"label": "Thinker Mod v5.5.0", "kind": "version", "version": "5.5.0", "run": "Thinker Mod 5.5.0", "vs": "5.5", "run_vs": "a different build of Thinker Mod 5.5.0", "same": true},
     {"label": "Thinker Mod v5.5.1", "kind": "version", "version": "5.5.1", "run": "Thinker Mod 5.5.1", "vs": "5.5", "run_vs": "Thinker Mod 5.5.1", "same": false},
