@@ -333,8 +333,6 @@ def test_the_bombard_scan_counts_only_a_change():
     assert scan.count("next(") == 1 and scan.count("return") == 1, scan
     assert "return BombardScan(stack, type, a3, a4, a5, actor, reinterpret_cast<FStackCk>(At(kVA_StackCheck)));" in \
         _body(AIVIS, "int __cdecl BombardStackCheck(")
-    assert "return AiVisBombardScan(stack, type, a3, a4, a5, actor, reinterpret_cast<void*>(g_modStackCheck));" in \
-        _body(TAIVIS, "int __cdecl BombardStackCheckT(")
 
 
 def test_nothing_reads_the_counters_but_the_poll():

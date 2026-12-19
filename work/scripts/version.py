@@ -41,13 +41,13 @@ MIN_UPGRADABLE_FROM = "0.1.0"
 #: other build makes the game show the "built for Thinker Mod X" warning at start (uimod thinkerversion.cpp)
 #: and the installer print the same warning. Mirrored in version.h (UIMOD_THINKER_SUPPORTED_*);
 #: test_version_sync pins the two. Bump all three together when a new Thinker is measured.
-THINKER_SUPPORTED_VERSION = "5.6"
-THINKER_SUPPORTED_STAMP = 0x6B05ED2E
+THINKER_SUPPORTED_VERSION = "5.6.1"
+THINKER_SUPPORTED_STAMP = 0x6B1077AC
 THINKER_SUPPORTED_IMAGE_SIZE = 0x1DB000
 #: Where a player gets that build: its tag on Thinker's GitHub releases. THINKER_DEV_PAGE is empty for a GitHub
 #: release; when the pin is one of the author's development builds it holds that ONE build's own page and is used
 #: instead (user 2026-11-14). Mirrored in version.h (UIMOD_THINKER_SUPPORTED_TAG / UIMOD_THINKER_DEV_PAGE).
-THINKER_SUPPORTED_TAG = "v5.6"
+THINKER_SUPPORTED_TAG = "v5.6.1"
 THINKER_DEV_PAGE = ""
 
 #: The optional content packs, each versioned INDEPENDENTLY of the product. Bumping a pack here

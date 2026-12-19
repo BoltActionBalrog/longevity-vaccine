@@ -101,8 +101,20 @@ RULINGS = {
         "leaderfree": "owner 2026-11-24: leaderfree's Thinker half removed; Thinker 5.6 carries its own fix of the "
                       "freed-leader message",
     }},
+    "v5.6.1": {"md5": "a002cc7cdd35d3dd6faa76c87ba840de", "groups": {
+        "aivis.fix1": "owner 2026-11-24: combat reveal (fix 1) is not installed under Thinker (maximum compatibility); "
+                      "Thinker's own attacker reveal runs",
+        "leaderfree": "owner 2026-11-24: leaderfree's Thinker half removed; Thinker carries its own fix of the "
+                      "freed-leader message",
+        "aivis.fix2": "2026-12-19 (proposed, for the owner to confirm): Thinker 5.6.1's action_destroy inlines its own "
+                      "allow_defend_arty (every unit at war, counted artillery) in place of stack_check(.., 15, ..); "
+                      "no call is left to hook. WrapPillageFight still refuses the shot at a hidden stack",
+        "aivis.fix3": "2026-12-19 (proposed, for the owner to confirm): Thinker 5.6.1 fixes the hasty duel itself "
+                      "(veh_skip moved after the counter-artillery scan; the duel path never spends the firer's moves) "
+                      "and no longer zeroes VehAttackFlags at entry",
+    }},
 }
-LATEST_PIN = "v5.6"
+LATEST_PIN = "v5.6.1"
 
 #: A binary-side property of each function Thinker installs, independent of the install pair: a string its body
 #: references (from the release source), or a call-graph fact.
@@ -2163,14 +2175,14 @@ def _(c):
 
 
 # ---- fix 3: the duel --------------------------------------------------------------------------------------------
-@recipe("aivis.kThinkerDestroy", "aivis.fix3")
+@recipe("aivis.kThinkerDestroy", "aivis")   # fix 3 and netsync (the bombard order's detour) both use it
 def _(c):
     c.anchor("= fn.action_destroy")
     c.derived("fn.action_destroy")
     return c.need("fn.action_destroy")
 
 
-@recipe("aivis.kThinkerVehSkip", "aivis.fix3")
+@recipe("aivis.kThinkerVehSkip", "aivis")   # the pillage refusal (WrapPillageFight) spends the moves with it
 def _(c):
     c.anchor("= fn.veh_skip")
     c.derived("fn.veh_skip")
