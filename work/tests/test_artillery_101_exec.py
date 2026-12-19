@@ -963,6 +963,7 @@ def test_thinker_pillage_keeps_the_hidden_tile_block_first(build, at, offset, wr
     if filter_on:
         assert r == 0 and not _fought(g)
         assert g.counts() == {(1, "kPillage"): 1}
+        assert g.named("veh_skip") == [("veh_skip", actor)], "5.6.1: the refused firer's moves are spent (Thinker's veh_skip)"
     else:
         assert r == 1 and _fought(g)[0][2]["flags"] == 2, "the filter off: the repaired duel"
         assert g.counts() == {(1, "kDuelFought"): 1}

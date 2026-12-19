@@ -145,7 +145,7 @@ Internal keys (`fn.`, `cell.`, `label.`, `data.`, `frame.`, `at.`, `w.`) are anc
 | `w.bombDefendOwner` | aivis.fix2 | `null` | the release source's action_destroy calls no allow_defend_arty | absent on this build: action_destroy calls stack_check(.., 15, ..) (before 5.6.1): fix 2 hooks aivis.kBombScanCall | None |
 | `aivis.StubBombDefendT` | aivis.fix2 | `null` | the release source's action_destroy calls no allow_defend_arty | absent on this build: action_destroy calls stack_check(.., 15, ..) (before 5.6.1): fix 2 hooks aivis.kBombScanCall | None |
 | `aivis.kThinkerDestroy` | aivis.fix3 | `"0xD30D0"` | = fn.action_destroy | derived from fn.action_destroy (inherits its checks) | +0xD30D0: 55  (push ebp) |
-| `aivis.kThinkerVehSkip` | aivis.fix3 | `"0xBE170"` | = fn.veh_skip | derived from fn.veh_skip (inherits its checks) | +0xBE170: 57  (push edi) |
+| `aivis.kThinkerVehSkip` | aivis | `"0xBE170"` | = fn.veh_skip | derived from fn.veh_skip (inherits its checks) | +0xBE170: 57  (push edi) |
 | `aivis.kDestroySkipCall` | aivis.fix3 | `"0xD30F8"` | action_destroy's veh_skip call followed by `*VehAttackFlags = 0` | its argument is action_destroy's own veh_id | +0xD30F8: E8 73 B0 FE FF  (call 0xbe170) |
 | `w.destroySkipArgs` | aivis.fix3 | `{"rva": "0xD30F1", "bytes": "8B 44 24 60 89 04 24"}` | the veh_id load and its store, right before the call | two instructions, then the call | +0xD30F1: 8B 44 24 60 89 04 24 |
 | `w.destroyZeroFlags` | aivis.fix3 | `{"rva": "0xD3102", "bytes": "C7 00 00 00 00 00"}` | the `mov dword [eax], 0` after the call | derived from aivis.kDestroySkipCall (inherits its checks) | +0xD3102: C7 00 00 00 00 00 |

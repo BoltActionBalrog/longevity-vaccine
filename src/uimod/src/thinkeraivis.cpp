@@ -185,6 +185,8 @@ BYTE*        g_base = nullptr;
 BYTE*        g_vehs = nullptr;
 FFight       g_battleFight = nullptr;
 FDiplo       g_atWar = nullptr;
+using FVehSkipT = void(__cdecl*)(int veh);
+FVehSkipT    g_thinkerVehSkip = nullptr;   // Thinker's own veh_skip: 5.6.1 spends the firer's moves after the scan
 FDiplo       g_hasPact = nullptr;
 FNonAlly     g_nonAlly = nullptr;
 FStackSearch g_stackSearch = nullptr;
@@ -254,6 +256,9 @@ int __cdecl WrapPillageFight(int veh, int offset, int a3, int a4, int a5)
             if (tx < 0) tx += w; else if (tx >= w) tx -= w;
         }
         if (AiVisFactionFiltered(f) && AiVisTileHidden(tx, ty, f)) {          // (a) unconditional on the duel
+            // 5.6.1 returns right after this call, before its own veh_skip: spend the firer's moves here, as every
+            // earlier action_destroy had at entry (else an AI could order the same bombardment again)
+            if (g_thinkerVehSkip) g_thinkerVehSkip(veh);
             AiVisStat(f, aivisstats::kPillage);
             return 0;
         }
@@ -271,9 +276,7 @@ int __cdecl WrapPillageFight(int veh, int offset, int a3, int a4, int a5)
 
 // ---- 1.0.1 groups: the Thinker halves --------------------------------------------------------------------------
 using FStackFixT = int(__cdecl*)(int veh);
-using FVehSkipT = void(__cdecl*)(int veh);
 FStackFixT g_thinkerStackFix = nullptr;
-FVehSkipT g_thinkerVehSkip = nullptr;
 void* g_tNerveResume = nullptr;
 void* g_tNerveJoin = nullptr;
 void* g_tAskResume = nullptr;
@@ -724,6 +727,7 @@ void InstallThinkerAiVis()
     g_nonAlly     = reinterpret_cast<FNonAlly>(g_base + kNonAllyInTile);
     g_stackSearch = reinterpret_cast<FStackSearch>(g_base + kStackSearch);
     g_allowCombat = reinterpret_cast<FAllowCombat>(g_base + kAllowCombat);
+    g_thinkerVehSkip = reinterpret_cast<FVehSkipT>(g_base + kThinkerVehSkip);
 
     // the bump first: without it a filtered unit walking into a hidden stack would attack it blind
     static_assert(kOrderVehLen == sizeof kOrderVehPrologue, "order_veh's detour copies exactly the bytes it checks");
@@ -822,7 +826,6 @@ void InstallThinkerArtilleryGroups()
         ok2 = Retarget(g_base + kBombDefendCall, &StubBombDefendT);
     }
     if (chk3) {
-        g_thinkerVehSkip = reinterpret_cast<FVehSkipT>(g_base + kThinkerVehSkip);
         g_tNerveResume = g_base + kNerveResume;
         g_tNerveJoin = g_base + kNerveJoin;
         // the one write: the nerve gate (the duel itself only runs when AiVisSetThinkerGroups reports this group on)

@@ -2302,7 +2302,7 @@ def _(c):
     return c.need("fn.action_destroy")
 
 
-@recipe("aivis.kThinkerVehSkip", "aivis.fix3")
+@recipe("aivis.kThinkerVehSkip", "aivis")   # fix 3's BLOCK and the pillage refusal (WrapPillageFight)
 def _(c):
     c.anchor("= fn.veh_skip")
     c.derived("fn.veh_skip")
