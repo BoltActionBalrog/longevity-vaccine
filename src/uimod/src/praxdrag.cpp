@@ -19,8 +19,8 @@
 //
 // EDGE-SCROLL PUMP (Wine/Proton only, issue longevity-vaccine #15): PRACXCheckScroll's edge-scroll loop ends with
 //   0x055C6  call PRACXGetCursorPos (+0x06490) ; test eax, eax ; jne loop     `while (fScrolled && GetCursorPos(&p))`
-// and never pumps messages. Wine only refreshes the cursor position when the thread pumps, so the cursor stays at
-// the edge forever and the game freezes. The call's rel32 is redirected to PumpGetCursorPos, which peeks the queue
+// and never pumps messages. Wine updates the cursor from driver events, which the thread only processes when it
+// touches its message queue, so the cursor stays at the edge forever and the game freezes. The call's rel32 is redirected to PumpGetCursorPos, which peeks the queue
 // (PM_NOREMOVE: nothing is taken off it) and then calls PRACX's function. On Windows the call is left alone.
 
 #include "praxdrag.h"
