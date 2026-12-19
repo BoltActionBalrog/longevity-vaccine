@@ -492,9 +492,10 @@ def test_nothing_in_the_module_reaches_into_thinker_dll():
 
 # ---------------------------------------------------------------------------------------------- 6. the jailer's message
 MSG_GATE, MSG_PUSH, MSG_CALL, NETMSG = 0x5A3CE3, 0x5A3D36, 0x5A3D40, 0x50B9E0
-# Thinker 5.6's own message in its probe() (read by the tests below; nothing of ours is written there)
-TH_CALL, TH_PUSHES, TH_LABEL, TH_IMAGE = 0xAE90F, 0xAE904, 0x133420, 0x13367B
-TH_LABEL2, TH_PROBE, TH_PROBE_END = 0x13342A, 0xA83D0, 0xAF660   # "WILLYFREE2"; probe() and the next function
+# Thinker 5.6.1's own message in its probe() (read by the tests below; nothing of ours is written there)
+# (5.6: TH_CALL 0xAE90F, TH_PUSHES 0xAE904, probe() 0xA83D0..0xAF660; the strings did not move)
+TH_CALL, TH_PUSHES, TH_LABEL, TH_IMAGE = 0xAEA67, 0xAEA5C, 0x133420, 0x13367B
+TH_LABEL2, TH_PROBE, TH_PROBE_END = 0x13342A, 0xA87D0, 0xAFAE0   # "WILLYFREE2"; probe() and the next function
 
 
 def _body(name: str) -> str:
@@ -547,8 +548,8 @@ def test_5_6_shows_the_jailer_its_own_text(th_dll, thinker_src, need_local):
     # the binary: ebx = [ebp-0x54D0] (veh_fc_id); label = cOwner == ebx ? WILLYFREE : WILLYFREE2; image as before
     assert img[TH_LABEL2:TH_LABEL2 + 11] == b"WILLYFREE2\0" and img.count(struct.pack("<I", base + TH_LABEL2)) == 1
     assert img.count(struct.pack("<I", base + TH_LABEL)) == 1
-    assert img[0xAE8B8:0xAE8BE] == b"\x8B\x9D\x30\xAB\xFF\xFF"                            # mov ebx, [ebp-0x54D0]
-    assert img[0xAE8F2:0xAE904] == (b"\xB8" + struct.pack("<I", base + TH_LABEL2) + b"\x39\x99\xD4\x3B\x02\x00\x75\x05"
+    assert img[0xAEA10:0xAEA16] == b"\x8B\x9D\x30\xAB\xFF\xFF"                            # mov ebx, [ebp-0x54D0]
+    assert img[0xAEA4A:0xAEA5C] == (b"\xB8" + struct.pack("<I", base + TH_LABEL2) + b"\x39\x99\xD4\x3B\x02\x00\x75\x05"
                                     + b"\xB8" + struct.pack("<I", base + TH_LABEL))
     assert img[TH_PUSHES:TH_PUSHES + 8] == b"\xC7\x44\x24\x04" + struct.pack("<I", base + TH_IMAGE)
 
@@ -678,18 +679,20 @@ def test_thinker_port_has_no_early_delete(thinker_src):
 
 
 def test_the_shipped_thinker_free_deletes_nothing_before_the_join(th_dll):
-    """The DLL itself: the only probe-team deletions in probe() are the known six, and the free's whole straight run,
+    """The DLL itself: the only probe-team deletions in probe() are the known seven (5.6: six), and the free's whole straight run,
     from the landing call to the join with the common code, reaches none of them."""
     capstone = pytest.importorskip("capstone")
     _, img, base = th_dll
     md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_32)
     ins = list(md.disasm(img[TH_PROBE:TH_PROBE_END], base + TH_PROBE))
     by_addr = {x.address - base: n for n, x in enumerate(ins)}
-    # Thinker 5.6 (5.5: veh_kill 0x8AD80, kill 0x8E240, join 0x7B9CA, after-landing 0x7C08A)
-    VEH_KILL_TH, KILL_TH, JOIN, AFTER_LANDING, SETUP_PLAYER_TH = 0xBAF40, 0xBDF20, 0xA9D1A, 0xAA194, 0x2BB80
+    # Thinker 5.6.1 (5.6: veh_kill 0xBAF40, kill 0xBDF20, join 0xA9D1A, after-landing 0xAA194, mod_setup_player 0x2BB80;
+    # 5.5: veh_kill 0x8AD80, kill 0x8E240, join 0x7B9CA, after-landing 0x7C08A)
+    VEH_KILL_TH, KILL_TH, JOIN, AFTER_LANDING, SETUP_PLAYER_TH = 0xBB3C0, 0xBE3A0, 0xAA2FB, 0xAAB33, 0x2BB00
     def calls_to(target):
         return sorted(x.address - base for x in ins if x.mnemonic == "call" and x.op_str == hex(base + target))
-    assert calls_to(VEH_KILL_TH) == [0xA9DC6, 0xABD00, 0xAE575] and calls_to(KILL_TH) == [0xA8A3C, 0xAAC69, 0xADE95]
+    # 5.6.1's compiler duplicated one veh_kill block (no new call in probe.cpp): four sites where 5.6 had three
+    assert calls_to(VEH_KILL_TH) == [0xAA3A7, 0xAC115, 0xAD5E5, 0xAF0AF] and calls_to(KILL_TH) == [0xA8BC0, 0xAB11D, 0xAF2D5]
     assert calls_to(SETUP_PLAYER_TH) == [AFTER_LANDING - 5]                              # right after the mod_setup_player call
     assert AFTER_LANDING in by_addr and img[AFTER_LANDING - 5] == 0xE8
     seen, todo, deletions = set(), [AFTER_LANDING], []

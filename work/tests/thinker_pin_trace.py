@@ -62,12 +62,12 @@ ENGINE_TARGETS = ("aivis.kThinkerAirdrop", "aivis.kOrderVeh", "aivis.kModEnemyMo
                   "aivis.kThinkerFactionUpkeep", "aivis.kThinkerEnemyTurn")
 ENGINE_HOSTS = (0x4CC360, 0x5947C0, 0x579362, 0x4CAA50, 0x527290, 0x5295C0)
 #: what the AI trace names: the half's stubs and wrappers (rel32 targets) and its globals (printed after the install)
-FUNCS = ("WrapNonAllyInTile", "WrapStackSearch", "WrapAllowCombat", "WrapPillageFight", "StubBombardStackCheckT",
-         "WrapDestroySkipT", "StubNerveGateT", "WrapArtyFightT", "StubPreAttackT", "StubHasPactIdxEbx", "StubAtWarEbx",
+FUNCS = ("WrapNonAllyInTile", "WrapStackSearch", "WrapAllowCombat", "WrapPillageFight", "StubBombDefendT",
+         "StubNerveGateT", "WrapArtyFightT", "StubPreAttackT", "StubHasPactIdxEbx", "StubAtWarEbx",
          "StubAtWarEsi", "HookThinkerOrderVeh", "HookThinkerZocAny", "HookThinkerZocVeh", "HookThinkerZocSea",
-         "StubNetRevealT", "OnNetRevealT", "AskHastyT", "BombardStackCheckT", "AtWarUnit", "HasPactUnitIdx")
+         "StubNetRevealT", "OnNetRevealT", "AskHastyT", "BombDefendT", "AtWarUnit", "HasPactUnitIdx")
 GLOBALS = ("g_base", "g_battleFight", "g_atWar", "g_hasPact", "g_nonAlly", "g_stackSearch", "g_allowCombat",
-           "g_orderVehTramp", "g_zocAnyTramp", "g_zocVehTramp", "g_zocSeaTramp", "g_modStackCheck", "g_thinkerVehSkip",
+           "g_orderVehTramp", "g_zocAnyTramp", "g_zocVehTramp", "g_zocSeaTramp", "g_thinkerStackFix", "g_thinkerVehSkip",
            "g_tNerveResume", "g_tNerveJoin", "g_tAskResume", "g_tAskCancel", "g_tNetRevealResume")
 DYNAMIC_BASE = 0x0040
 

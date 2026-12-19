@@ -1,5 +1,10 @@
 # Longevity Vaccine — Changelog
 
+## Unreleased
+
+### Thinker Mod
+- Longevity Vaccine now supports Thinker Mod 5.6.1, and updating installs it.
+
 ## 1.0.3
 
 ### Thinker Mod

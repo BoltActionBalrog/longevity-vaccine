@@ -114,10 +114,10 @@ int AiVisBump(int, int) { return 0; }
 void* AiVisEnemyMoveWrapper() { return (void*)0x0BAD0050; }
 void* AiVisAirdropWrapper() { return (void*)0x0BAD0060; }
 void AiVisAirdropSetNext(void* n) { char b[32]; printf("AIRDROPNEXT %s\n", where((uintptr_t)n, b)); }
-int AiVisBombardScan(int, int, int, int, int, int, void*) { return 0; }
+int AiVisBombardDefend(int, int, int, void*) { return 0; }
 void AiVisDuelRecord(int) {}
 bool AiVisDuelActive() { return false; }
-int AiVisDuelRun(int, int, int, int, int, void*) { return 0; }
+int AiVisDuelRun(int, int, int, int, int, void*, void*) { return 0; }
 int AiVisAskHasty(int, int, int, int, int, int) { return 0; }
 static int g_mark;
 int* AiVisAskHastyMark() { return &g_mark; }

@@ -47,6 +47,7 @@ F_ZOC = 0x5FFF20             # ... and the zoc_* hooks' trampolines (the origina
 F_ORDER_TRAMP, F_T_NONALLY, F_T_ATWAR, F_T_HASPACT, F_AIRDROP_NEXT = 0x5FFF30, 0x5FFF40, 0x5FFF50, 0x5FFF60, 0x5FFF70
 F_VEH_WHO, F_ANYTHING_AT, F_SPOT_STACK, F_BASE_AT, F_DROP_RANGE = 0x500250, 0x5798E0, 0x5B58E0, 0x4E3A50, 0x500320
 F_LOG = 0x5FFF80             # where netsync.cpp's log pointer is aimed (the recorder)
+F_STACK_FIX_T = 0x5FFF90     # where these tests point Thinker 5.6.1's stack_fix (a fake: the stack is its own id)
 
 # the per-turn counters (aivisstats_core.h): Stats = turn, openState, lastState, humans, then int c[8][kKinds]
 _CORE = (SRC / "aivisstats_core.h").read_text(encoding="utf-8")
@@ -416,6 +417,10 @@ class Game:
         if addr == F_STACK_CHECK:
             self.calls.append(("stack_check",) + self._args(uc, 5))
             return self._ret(uc, self.stack_ret)
+        if addr == F_STACK_FIX_T:
+            (v,) = self._args(uc, 1)
+            self.calls.append(("stack_fix", v))
+            return self._ret(uc, v)
         if addr == F_T_SEARCH:
             self.calls.append(("stack_search",) + self._args(uc, 5))
             return self._ret(uc, self.search_ret)
@@ -732,7 +737,8 @@ def test_scan_hidden_stack_passed_by_its_last_unit(build):
 # ---- fix 3: the repaired duel (WrapDestroySkip + WrapBombardDuel) ---------------------------------------------------
 
 def _duel(build, *, diplo="war", net=None, target=((2, U_ARTY),), firer_unit=U_ARTY, firer_faction=1, base=False,
-          offset=2, at=(5, 5), humans=(1,), local=1, flat=False, state=NERVE, moves=1, mutate=None, groups=None):
+          offset=2, at=(5, 5), humans=(1,), local=1, flat=False, state=NERVE, moves=1, mutate=None, groups=None,
+          thinker=False):
     g = Game(build)
     _world(g, diplo, net)
     g.dll(**(groups or {}))
@@ -743,9 +749,12 @@ def _duel(build, *, diplo="war", net=None, target=((2, U_ARTY),), firer_unit=U_A
     actor = g.veh(x, y, firer_faction, firer_unit, moves=moves, state=state)
     g.w32(ATTACK_FLAGS, 0x13)            # the stale value vanilla leaves
     g.w32(CUR_VEH, 0x77)
-    g.call("WrapDestroySkip", actor)     # the entry veh_skip: records the firer, then spends its moves
-    assert g.named("veh_skip") == [("veh_skip", actor)]
-    g.vset(actor, V_MOVES, "<B", g.speed)          # veh_skip spent every move
+    if thinker:                          # Thinker 5.6.1: no entry veh_skip; WrapPillageFight records the firer itself
+        g.w32(g.tsyms["g_thinkerVehSkip"], F_VEH_SKIP)
+    else:
+        g.call("WrapDestroySkip", actor)     # the entry veh_skip: records the firer, then spends its moves
+        assert g.named("veh_skip") == [("veh_skip", actor)]
+        g.vset(actor, V_MOVES, "<B", g.speed)          # veh_skip spent every move
     if mutate:
         mutate(g, actor)                 # the firer changes between the record and the fight
     x, y = g.vehs[actor]
@@ -915,7 +924,7 @@ def test_duel_asks_only_the_local_human_in_single_player(build, net, firer, ask_
 
 @pytest.mark.parametrize("thinker", [False, True])
 def test_duel_declined_loses_the_turn(build, thinker):
-    g, actor = _duel(build, state=0)
+    g, actor = _duel(build, state=0, thinker=thinker)
     g.fight_declines = True
     r = g.call("WrapPillageFight" if thinker else "WrapBombardDuel", actor, 2, 0, 0, 0, thinker=thinker)
     assert r == 1
@@ -927,15 +936,17 @@ def test_duel_declined_loses_the_turn(build, thinker):
 
 @pytest.mark.parametrize("thinker", [False, True])
 def test_duel_block_parity(build, thinker):
-    g, actor = _duel(build, diplo="truce", state=0)
+    g, actor = _duel(build, diplo="truce", state=0, thinker=thinker)
     r = g.call("WrapPillageFight" if thinker else "WrapBombardDuel", actor, 2, 0, 0, 0, thinker=thinker)
     assert r == 0 and not _fought(g)
     assert bool(g.vfield(actor, V_STATE) & HAS_MOVED) is thinker
+    # Thinker 5.6.1: nothing spent the firer's moves before the BLOCK, so the BLOCK does (Thinker's veh_skip)
+    assert g.named("veh_skip") == ([("veh_skip", actor)] if thinker else [])
     assert g.counts() == {(1, "kDuelBlocked"): 1}
 
 
 def test_thinker_duel_is_thinkers_own_call_when_inactive(build):
-    g, actor = _duel(build, net=NETS["client_follows_100_host"])
+    g, actor = _duel(build, net=NETS["client_follows_100_host"], thinker=True)
     r = g.call("WrapPillageFight", actor, 2, 0, 0, 0, thinker=True)
     (_, _args, at) = _fought(g)[0]
     assert r == 1 and at["flags"] == 0x13 and at["in_duel"] == 0
@@ -945,13 +956,14 @@ def test_thinker_duel_is_thinkers_own_call_when_inactive(build):
 @pytest.mark.parametrize("filter_on", [True, False])
 def test_thinker_pillage_keeps_the_hidden_tile_block_first(build, at, offset, wraps_to, filter_on):
     """WrapPillageFight (a): an AI firer never shoots at a tile whose stack it has not seen -- before the duel."""
-    g, actor = _duel(build, at=at, offset=offset, humans=(3,), target=((2, U_CLOAK_ARTY),))
+    g, actor = _duel(build, at=at, offset=offset, humans=(3,), target=((2, U_CLOAK_ARTY),), thinker=True)
     g.dll(g_local=int(filter_on))
     r = g.call("WrapPillageFight", actor, offset, 0, 0, 0, thinker=True)
     assert ("veh_at",) + wraps_to in g.calls
     if filter_on:
         assert r == 0 and not _fought(g)
         assert g.counts() == {(1, "kPillage"): 1}
+        assert g.named("veh_skip") == [("veh_skip", actor)], "5.6.1: the refused firer's moves are spent (Thinker's veh_skip)"
     else:
         assert r == 1 and _fought(g)[0][2]["flags"] == 2, "the filter off: the repaired duel"
         assert g.counts() == {(1, "kDuelFought"): 1}
@@ -1272,18 +1284,18 @@ def test_scan_native_firer_skips_native_artillery(build):
 
 
 def test_thinker_scan_passes_the_territory_owner(build):
-    """BombardStackCheckT hands a3 (the territory owner), not a4, to the skip."""
+    """BombDefendT (5.6.1: on the scan's stack_fix) hands the territory owner to the skip; a stack passed by answers -1
+    (Thinker's own "no stack here"), a stack the scan sees answers stack_fix's own id."""
     g = Game(build)
     _world(g, "war")
-    g.w32(g.tsyms["g_modStackCheck"], F_STACK_CHECK)
+    g.w32(g.tsyms["g_thinkerStackFix"], F_STACK_FIX_T)
+    g.w32(g.tsyms["g_atWar"], F_T_ATWAR)
     actor = g.veh(5, 5, 1, U_ARTY)
     partner = g.veh(7, 5, 5, U_ARTY)          # treaty partner's artillery in its own territory: skipped
-    assert g.call("BombardStackCheckT", partner, 15, 5, 2, -1, actor, thinker=True) == 0
-    assert g.counts() == {(1, "kBombIneligible"): 1}, "Thinker's own answer was nonzero: the skip changed it"
-    enemy = g.veh(9, 5, 2, U_ARTY)            # at war, owner 2 (a4 names the treaty partner): Thinker's answer
-    assert g.call("BombardStackCheckT", enemy, 15, 2, 5, -1, actor, thinker=True) == 7
-    assert g.named("stack_check") == [("stack_check", partner, 15, 5, 2, -1), ("stack_check", enemy, 15, 2, 5, -1)]
-    assert g.counts() == {(1, "kBombIneligible"): 1}, "a stack the scan sees is not counted"
+    assert g.call("BombDefendT", partner, actor, 5, thinker=True) == 0xFFFFFFFF
+    enemy = g.veh(9, 5, 2, U_ARTY)            # at war, owner 2: Thinker's own answer
+    assert g.call("BombDefendT", enemy, actor, 2, thinker=True) == enemy
+    assert g.named("stack_fix") == [("stack_fix", partner), ("stack_fix", enemy)]
 
 
 # ---- the per-turn counters count only an answer the filter CHANGED (owner 2026-11-27, option A) ------------------------
@@ -1311,14 +1323,17 @@ def test_scan_counts_with_either_original(build, thinker):
     g = Game(build)
     _world(g, "war")
     g.humans(3)
-    if thinker:
-        g.w32(g.tsyms["g_modStackCheck"], F_STACK_CHECK)
-    fn = "BombardStackCheckT" if thinker else "BombardStackCheck"
     actor = g.veh(5, 5, 1, U_ARTY)
     hidden = g.veh(7, 5, 2, U_CLOAK_ARTY)
-    assert g.call(fn, hidden, 15, -1, -1, -1, actor, thinker=thinker) == 0
+    if thinker:                               # 5.6.1: the answer is the inlined allow_defend_arty's (at_war, can_arty)
+        g.w32(g.tsyms["g_thinkerStackFix"], F_STACK_FIX_T)
+        g.w32(g.tsyms["g_atWar"], F_T_ATWAR)
+        assert g.call("BombDefendT", hidden, actor, -1, thinker=True) == 0xFFFFFFFF
+        assert g.counts() == {(1, "kBombAiHidden"): 1}, "Thinker's loop would have taken the shot: counted"
+        return
+    assert g.call("BombardStackCheck", hidden, 15, -1, -1, -1, actor) == 0
     g.stack_ret = 0
-    assert g.call(fn, hidden, 15, -1, -1, -1, actor, thinker=thinker) == 0
+    assert g.call("BombardStackCheck", hidden, 15, -1, -1, -1, actor) == 0
     assert g.counts() == {(1, "kBombAiHidden"): 1}, "one changed answer of two"
 
 

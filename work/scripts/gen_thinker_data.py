@@ -31,14 +31,13 @@ REFS = ROOT / "refs"          # gitignored; in a worktree pass --refs pointing a
 OUT = _HERE / "thinker_data.py"
 
 # The pinned release. The zip's size and sha256 are GitHub's published asset digest, verified on
-# 2026-11-24 by downloading Thinker_v5.6.zip (with the owner's permission; kept as
-# refs/thinker-release/thinker-5.6.0.zip): its 28 files equal refs/thinker-release/v5.6 byte for byte, at the
-# zip's root (re-checked 2026-11-24).
-PIN_VERSION = "5.6.0"
-PIN_TAG = "v5.6"
-PIN_ASSET = "Thinker_v5.6.zip"
-PIN_ZIP_SIZE = 864683
-PIN_ZIP_SHA256 = "a53cd663e7547ee91c76588348baeb951dd7a7534b58e60b1d711af057e660a3"
+# 2026-12-19 by downloading Thinker_v5.6.1.zip (sha256 equal to GitHub's published asset digest): its 28 files
+# equal refs/thinker-release/v5.6.1 byte for byte, at the zip's root.
+PIN_VERSION = "5.6.1"
+PIN_TAG = "v5.6.1"
+PIN_ASSET = "Thinker_v5.6.1.zip"
+PIN_ZIP_SIZE = 866061
+PIN_ZIP_SHA256 = "c48b57f2072892007488044e15f244e18523b3f142c5cc9af653c35b1e373978"
 
 
 def _git(*args) -> bytes:

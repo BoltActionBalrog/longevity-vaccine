@@ -346,8 +346,11 @@ def test_pillage_bombardment_site(table, dll):
     site, fight, witness = _const(src, "kSitePillageFight"), _const(src, "kModBattleFight"), _const(src, "kPillageWitness")
     assert _call_target(dll["img"], site) == fight, "the pillage loop's combat call must call mod_battle_fight"
     assert dll["img"][witness:witness + 4] == b"\x8b\x44\x24\x60", "the veh-id load that feeds that call"
-    # the loop's stack check right before it: stack_check(stack, 15, owner, -1, -1)
-    assert b"\xc7\x44\x24\x04\x0f\x00\x00\x00" in dll["img"][site - 0x40:site], "type 15 stack check precedes the combat call"
+    # the loop's eligibility test right before it: 5.6.1 inlines allow_defend_arty (veh_action.cpp; 5.6 called
+    # stack_check(stack, 15, owner, -1, -1) here), which asks at_war for every unit of the stack
+    at_war = _const(src, "kAtWar")
+    assert any(_call_target(dll["img"], a) == at_war for a in range(site - 0x200, site)), \
+        "the inlined allow_defend_arty's at_war call precedes the combat call"
 
 
 def test_airdrop_pact_site(table, dll):

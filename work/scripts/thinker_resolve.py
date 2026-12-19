@@ -101,8 +101,14 @@ RULINGS = {
         "leaderfree": "owner 2026-11-24: leaderfree's Thinker half removed; Thinker 5.6 carries its own fix of the "
                       "freed-leader message",
     }},
+    "v5.6.1": {"md5": "a002cc7cdd35d3dd6faa76c87ba840de", "groups": {
+        "aivis.fix1": "owner 2026-11-24: combat reveal (fix 1) is not installed under Thinker (maximum compatibility); "
+                      "Thinker's own attacker reveal runs",
+        "leaderfree": "owner 2026-11-24: leaderfree's Thinker half removed; Thinker carries its own fix of the "
+                      "freed-leader message",
+    }},
 }
-LATEST_PIN = "v5.6"
+LATEST_PIN = "v5.6.1"
 
 #: A binary-side property of each function Thinker installs, independent of the install pair: a string its body
 #: references (from the release source), or a call-graph fact.
@@ -2080,8 +2086,22 @@ def _(c):
 
 
 # ---- fix 2: the bombard scan ------------------------------------------------------------------------------------
+def _destroy_inlines_defend(c) -> bool:
+    """5.6.1 replaced action_destroy's stack_check(stack, 15, owner, -1, -1) with allow_defend_arty (veh_action.cpp),
+    which GCC inlines: fix 2 then hooks the stack_fix call that feeds that loop instead of the stack_check call."""
+    return c.source_calls_in("action_destroy", "allow_defend_arty") > 0
+
+
+def _scan_call_absent(c) -> None:
+    if _destroy_inlines_defend(c):
+        c.anchor("the release source's action_destroy calls allow_defend_arty")
+        raise Absent("action_destroy calls allow_defend_arty (5.6.1 on): no stack_check(.., 15, ..) scan call; "
+                     "fix 2 hooks aivis.kBombDefendCall")
+
+
 @recipe("aivis.kBombScanCall", "aivis.fix2")
 def _(c):
+    _scan_call_absent(c)
     ad = c.need("fn.action_destroy")
     out = []
     for x in c.body(ad):
@@ -2101,6 +2121,7 @@ def _(c):
 
 @recipe("aivis.kModStackCheck", "aivis.fix2")
 def _(c):
+    _scan_call_absent(c)
     s = c.need("aivis.kBombScanCall")
     fn = c.im.call_target(s)
     c.anchor("the callee of the bombard scan call (veh.cpp stack_check)")
@@ -2111,6 +2132,7 @@ def _(c):
 
 @recipe("w.bombScanArgs", "aivis.fix2")
 def _(c):
+    _scan_call_absent(c)
     s = c.need("aivis.kBombScanCall")
     first = c.arg_def(s, 2)            # mov [esp+8], edi -- whose edi load opens the run
     d = c.reg_def(first.addr, first.ops.split(", ")[1])
@@ -2123,9 +2145,20 @@ def _(c):
 
 @recipe("aivis.StubBombardStackCheckT", "aivis.fix2")
 def _(c):
+    _scan_call_absent(c)
     ad = c.need("fn.action_destroy")
     off = _frame_arg0(c, ad)
     c.anchor("action_destroy's veh_id parameter seen from inside the stub (+4 for the return address)")
+    _destroy_esp_constant(c, ad, off)
+    sc = c.need("aivis.kBombScanCall")
+    n_args = len([k for k in range(8) if _arg_or_none(c, sc, k)])
+    c.check(n_args == 5, "the scan call passes exactly five arguments (the stub forwards five)", str(n_args))
+    return [f"esp+0x{off + 4:X}"] + ["esp+0x18"] * 5
+
+
+def _destroy_esp_constant(c, ad: int, off: int) -> None:
+    """The firer slot a stub reads from action_destroy's frame ([esp+off], its veh_id): the pillage witness loads it,
+    esp is constant across the body and nothing writes it."""
     w = c.need("aivis.kPillageWitness")
     c.check(c.text(w).endswith(f"[esp + 0x{off:x}]"), "the pillage witness loads the same slot")
     body = c.body(ad)
@@ -2156,10 +2189,109 @@ def _(c):
     c.check(not bad, f"esp is constant across action_destroy's body (pushes / pops only in the epilogue, every other "
             f"esp change re-balances a callee-clean call) and nothing writes [esp+0x{off:X}]",
             str([f"{_hx(b)} {c.text(b)}" for b in bad[:4]]))
-    sc = c.need("aivis.kBombScanCall")
-    n_args = len([k for k in range(8) if _arg_or_none(c, sc, k)])
-    c.check(n_args == 5, "the scan call passes exactly five arguments (the stub forwards five)", str(n_args))
-    return [f"esp+0x{off + 4:X}"] + ["esp+0x18"] * 5
+
+
+def _defend_absent(c) -> None:
+    if not _destroy_inlines_defend(c):
+        c.anchor("the release source's action_destroy calls no allow_defend_arty")
+        raise Absent("action_destroy calls stack_check(.., 15, ..) (before 5.6.1): fix 2 hooks aivis.kBombScanCall")
+
+
+@recipe("aivis.kBombDefendCall", "aivis.fix2")
+def _(c):
+    _defend_absent(c)
+    ad, at_war = c.need("fn.action_destroy"), c.need("aivis.kAtWar")
+    wars = c.calls_in(ad, at_war)
+    w = c.one(wars, "at_war calls in action_destroy (allow_defend_arty's, inlined)")
+    out = []
+    for x in c.body(ad):
+        if x.addr < w and c.im.img[x.addr] == 0xE8:
+            n1, n2 = c.nxt(x.addr, 1), c.nxt(x.addr, 2)
+            if n1.mnem == "test" and n1.ops == "eax, eax" and n2.mnem == "js":
+                out.append(x.addr)
+    c.check(bool(out), "a `call ; test eax, eax ; js` before the loop's at_war call")
+    s = out[-1]
+    c.anchor("the last `call ; test eax, eax ; js` before action_destroy's one at_war call: "
+             "stack_fix(veh_at(px, py)), whose negative answer passes the tile by")
+    c.check(c.source_calls_in("action_destroy", "stack_fix") >= 1 and
+            c.source_calls_in("allow_defend_arty", "at_war") == 1,
+            "the release source: action_destroy calls stack_fix, allow_defend_arty calls at_war once")
+    skip = int(c.nxt(s, 2).ops, 16)
+    a = w
+    while c.insn(a).mnem != "je" and a < w + 0x20:
+        a = c.nxt(a, 1).addr
+    no_war = int(c.insn(a).ops, 16)
+    tail = [c.nxt(no_war, k) for k in range(4)]
+    jmp = next((y for y in tail if y.mnem == "jmp"), None)
+    c.check(jmp is not None and int(jmp.ops, 16) == skip,
+            "a second route: the loop's not-at-war exit jumps to the same next-tile target as a negative stack_fix",
+            f"{_hx(skip)} / {jmp.ops if jmp else None}")
+    c.check(c.text(c.arg_def(s, 0).addr) == "mov dword ptr [esp], eax", "its one argument is stored at [esp] from eax")
+    return s
+
+
+@recipe("aivis.kThinkerStackFix", "aivis.fix2")
+def _(c):
+    _defend_absent(c)
+    s = c.need("aivis.kBombDefendCall")
+    fn = c.im.call_target(s)
+    c.anchor("the callee of the scan's stack_fix call")
+    c.check(len(c.im.callers(fn)) >= 10 and VA_VEHS in c.eng_cells(fn), "a widely used helper (>= 10 callers) that "
+            "reads Vehs (veh.cpp stack_fix)")
+    return fn
+
+
+@recipe("w.bombDefendArg", "aivis.fix2")
+def _(c):
+    _defend_absent(c)
+    s = c.need("aivis.kBombDefendCall")
+    d = c.arg_def(s, 0)
+    c.anchor("the store of the call's one argument, right before it")
+    c.check(c.nxt(d.addr, 1).addr == s, "the store, then the call")
+    c.derived("aivis.kBombDefendCall")
+    return {"rva": d.addr, "bytes": c.span(d.addr, 1)}
+
+
+@recipe("w.bombDefendOwner", "aivis.fix2")
+def _(c):
+    _defend_absent(c)
+    ad, s = c.need("fn.action_destroy"), c.need("aivis.kBombDefendCall")
+    loads = [x for x in c.im.walk(s, 32) if x.mnem == "mov" and
+             re.fullmatch(r"esi, dword ptr \[esp \+ 0x[0-9a-f]+\]", x.ops)]
+    c.check(bool(loads), "the loop's `mov esi, [esp+slot]` (the owner it compares each unit's faction with)")
+    ld = loads[0]
+    slot = _ops_disp(ld.ops, "esp")
+    after = [x for x in c.im.walk(ld.addr, 12) if x.mnem == "cmp" and x.ops.startswith("esi, ")]
+    c.check(bool(after), "the loop compares esi with a unit's faction (`owner < 0 || Vehs[i].faction_id == owner`)")
+    stores = [x.addr for x in c.body(ad) if x.addr < s and "[esp + 0x%x]" % slot in x.ops.split(", ")[0]
+              and x.mnem not in ("cmp", "test", "push")]
+    c.check(bool(stores), f"a store to [esp+0x{slot:X}] before the scan's stack_fix call")
+    st = c.insn(max(stores))                                 # the frame slot is reused earlier in the function
+    c.check(st.ops == f"dword ptr [esp + 0x{slot:x}], eax", "the nearest store before the scan is `mov [slot], eax`",
+            c.text(st.addr))
+    fight = c.need("aivis.kSitePillageFight")
+    into = [(src, dst) for dst, srcs in c.im.jumps.items() if st.addr < dst <= s for src in srcs
+            if not st.addr <= src <= fight]
+    c.check(not into, "no branch from outside the scan (store .. combat call) lands between the store and the call: "
+            "the store reaches the scan on every path", str([(_hx(a), _hx(b)) for a, b in into[:4]]))
+    prev = c.im.back(st.addr, 1)[0]
+    c.check(prev.mnem == "call" and c.source_calls_in("action_destroy", "whose_territory") >= 1,
+            "a second route: its one writer stores a call's result (owner = whose_territory(..))", c.text(prev.addr))
+    c.anchor("the owner slot's one store (the slot the loop reads into esi)")
+    return {"rva": st.addr, "bytes": c.span(st.addr, 1)}
+
+
+@recipe("aivis.StubBombDefendT", "aivis.fix2")
+def _(c):
+    _defend_absent(c)
+    ad = c.need("fn.action_destroy")
+    off = _frame_arg0(c, ad)
+    owner = _ops_disp(c.text(c.need("w.bombDefendOwner")["rva"]), "esp")
+    _destroy_esp_constant(c, ad, off)
+    c.anchor("the owner slot and action_destroy's veh_id seen from inside the stub (the call's return address, then "
+             "one push each), then the call's own argument")
+    c.derived("w.bombDefendOwner")
+    return [f"esp+0x{owner + 4:X}", f"esp+0x{off + 8:X}", "esp+0xC"]
 
 
 # ---- fix 3: the duel --------------------------------------------------------------------------------------------
@@ -2170,15 +2302,24 @@ def _(c):
     return c.need("fn.action_destroy")
 
 
-@recipe("aivis.kThinkerVehSkip", "aivis.fix3")
+@recipe("aivis.kThinkerVehSkip", "aivis")   # fix 3's BLOCK and the pillage refusal (WrapPillageFight)
 def _(c):
     c.anchor("= fn.veh_skip")
     c.derived("fn.veh_skip")
     return c.need("fn.veh_skip")
 
 
+def _destroy_skip_absent(c) -> None:
+    if not re.search(r"\*VehAttackFlags\s*=\s*0\s*;", c.source_fn_bodies().get("action_destroy", "")):
+        c.anchor("the release source's action_destroy has no `*VehAttackFlags = 0`")
+        raise Absent("action_destroy no longer calls veh_skip then zeroes VehAttackFlags at entry (5.6.1 on: veh_skip "
+                     "runs after the counter-artillery scan, the duel path never reaches it); the duel is recorded "
+                     "in WrapPillageFight")
+
+
 @recipe("aivis.kDestroySkipCall", "aivis.fix3")
 def _(c):
+    _destroy_skip_absent(c)
     ad, vs, vaf = c.need("fn.action_destroy"), c.need("fn.veh_skip"), c.need("cell.VehAttackFlags")
     out = []
     for s in c.calls_in(ad, vs):
@@ -2195,6 +2336,7 @@ def _(c):
 
 @recipe("w.destroySkipArgs", "aivis.fix3")
 def _(c):
+    _destroy_skip_absent(c)
     s = c.need("aivis.kDestroySkipCall")
     d = c.arg_value_def(s, 0)
     c.anchor("the veh_id load and its store, right before the call")
@@ -2204,6 +2346,7 @@ def _(c):
 
 @recipe("w.destroyZeroFlags", "aivis.fix3")
 def _(c):
+    _destroy_skip_absent(c)
     s = c.need("aivis.kDestroySkipCall")
     a = c.nxt(s, 2).addr
     c.anchor("the `mov dword [eax], 0` after the call")
@@ -3429,7 +3572,7 @@ def _internal(key: str) -> bool:
 
 
 #: the witnesses uimod checks with BytesAtT (folded into one list, like the C++)
-BYTES_AT_T = {"aivis.fix2": ["w.bombScanArgs", "aivis.kPillageWitness"],
+BYTES_AT_T = {"aivis.fix2": ["w.bombScanArgs", "w.bombDefendArg", "w.bombDefendOwner", "aivis.kPillageWitness"],
               "aivis.fix3": ["w.destroySkipArgs", "w.destroyZeroFlags", "w.nerveSite", "w.nerveJoin", "w.nerveJoinNext"],
               "aivis.fix4": ["w.askSite", "w.askJne", "w.askCancel", "w.bf2AtkIdStore", "w.bf2CombatTypeLoad",
                              "w.bf2DefUnitWord", "w.bf2MapWinOwnerStore", "w.bf2AtkFactionStore"],

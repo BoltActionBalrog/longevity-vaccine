@@ -6,7 +6,7 @@
 // Measured 2026-10-29 (work\scripts\hook_thinker_aivis.js on the "Cloaking Setup" save): Thinker's artillery attacked
 // never-seen cloaked stacks blind (mod_battle_fight from combat_move's artillery loop) and its go-tos converged on
 // unseen stacks (the threat map move_upkeep builds from EVERY at-war unit). Decision 5 (user, 2026-10-29): option 2,
-// version-pinned detours inside thinker.dll (measured on 5.5, re-measured on the official 5.6 2026-11-24); the
+// version-pinned detours inside thinker.dll (measured on 5.5, re-measured on the official 5.6 2026-11-24 and on 5.6.1 2026-12-19); the
 // upstream fix is backlogged under THINKER FORK.
 //
 // Where Thinker's planner learns about foreign units (refs\thinker\src\move.cpp, path.cpp; the sites in thinker_pin.h):
@@ -42,7 +42,7 @@
 // Gate: the same as the engine half -- the checkbox / host setting, AI factions only (natives and humans never; a human
 // whose units Thinker moves for them under manage_player_units is a documented design point).
 //
-// PINNED to the official thinker.dll 5.6 (TimeDateStamp + SizeOfImage from version.h), and every site is
+// PINNED to the official thinker.dll 5.6.1 (TimeDateStamp + SizeOfImage from version.h), and every site is
 // byte-checked besides (the rel32 to the expected callee, the unit-faction read that proves the stub's register, the
 // pointer's value, the entry's prologue). Any mismatch disables this whole half with one log line and leaves Thinker's
 // AI exactly as it was. Offsets are image-relative: thinker.dll relocates. Every offset, byte check, detour length and
@@ -134,12 +134,16 @@ struct StubSite { uint32_t site; const char* reg; void* stub; uint32_t witness; 
 // fix 1 (combat reveal): under Thinker fix 1 is not installed (owner 2026-11-24: maximum compatibility). Thinker's own
 // attacker reveal runs (5.6 veh_combat.cpp:1711, `veh_atk->visibility |= (1 << faction_id_def)`, every machine); the
 // stack-wide mark under the cloak rule is not ported. Nothing of fix 1 touches thinker.dll, so no build is detected.
-// fix 2 (bombard scan): Thinker's action_destroy (kThinkerDestroy) asks stack_check(stack, 15, owner, -1, -1) at
-// kBombScanCall; the firer is [esp+0x60] in that frame (no ebp frame; push x4 + sub esp,0x4C as in 5.5), [esp+0x64]
-// inside the stub.
-// fix 3 (duel): its veh_skip at entry (kDestroySkipCall -> Thinker's own veh_skip kThinkerVehSkip, just before Thinker
-// zeroes VehAttackFlags), the combat call (kSitePillageFight, WrapPillageFight below) and the nerve-gas gate in
-// mod_battle_fight_2 (kNerveSite .. kNerveResume, kNerveJoin).
+// fix 2 (bombard scan): 5.6.1's action_destroy inlines allow_defend_arty (every unit of the stack at war with the
+// firer, counted artillery) where 5.6 called stack_check(stack, 15, owner, -1, -1). The stack it tests comes from
+// stack_fix(veh_at(px, py)) at kBombDefendCall, whose negative answer Thinker's own `js` takes to the next tile: that
+// call is retargeted, and a stack the firer must pass by answers -1. The firer is [esp+0x60] in that frame (no ebp
+// frame; push x4 + sub esp,0x4C), the territory owner the loop compares with [esp+0x2C] (written once, from
+// whose_territory, at kWBombDefendOwner).
+// fix 3 (duel): 5.6.1 moved veh_skip after the scan (the duel path never reaches it), so the firer's moves are its
+// own when the combat call (kSitePillageFight, WrapPillageFight below) runs: the duel is recorded there. A BLOCK spends
+// the firer's moves with Thinker's own veh_skip (kThinkerVehSkip), as 5.6's entry veh_skip had. The nerve-gas gate in
+// mod_battle_fight_2 (kNerveSite .. kNerveResume, kNerveJoin) is unchanged.
 // fix 4 (#HASTY): Thinker's action_arty calls mod_battle_fight at kArtySpCall (single player, flags 3) and kArtyNetCall
 // (network check pass, flags 1); the ask point (kAskSite) is the first instruction of mod_battle_fight_2's non-odds
 // path, before its treaty question; the cancel (kAskCancel) returns 1 through the odds return's bare epilogue (the
@@ -181,6 +185,8 @@ BYTE*        g_base = nullptr;
 BYTE*        g_vehs = nullptr;
 FFight       g_battleFight = nullptr;
 FDiplo       g_atWar = nullptr;
+using FVehSkipT = void(__cdecl*)(int veh);
+FVehSkipT    g_thinkerVehSkip = nullptr;   // Thinker's own veh_skip: 5.6.1 spends the firer's moves after the scan
 FDiplo       g_hasPact = nullptr;
 FNonAlly     g_nonAlly = nullptr;
 FStackSearch g_stackSearch = nullptr;
@@ -250,53 +256,51 @@ int __cdecl WrapPillageFight(int veh, int offset, int a3, int a4, int a5)
             if (tx < 0) tx += w; else if (tx >= w) tx -= w;
         }
         if (AiVisFactionFiltered(f) && AiVisTileHidden(tx, ty, f)) {          // (a) unconditional on the duel
+            // 5.6.1 returns right after this call, before its own veh_skip: spend the firer's moves here, as every
+            // earlier action_destroy had at entry (else an AI could order the same bombardment again)
+            if (g_thinkerVehSkip) g_thinkerVehSkip(veh);
             AiVisStat(f, aivisstats::kPillage);
             return 0;
         }
     }
     // (b) the repaired counter-battery duel (fix 3's Thinker half): DuelSafe else BLOCK, flags 2 around the call,
-    // the firer's moves restored, restored to Thinker's 0 afterwards -- see aivis.cpp DuelRun
-    if (AiVisDuelActive()) return AiVisDuelRun(veh, offset, a3, a4, a5, reinterpret_cast<void*>(g_battleFight));
+    // VehAttackFlags restored afterwards -- see aivis.cpp DuelRun. 5.6.1 has not spent the firer's moves yet: the
+    // record is taken here, and a BLOCK spends them with Thinker's veh_skip.
+    if (AiVisDuelActive()) {
+        AiVisDuelRecord(veh);
+        return AiVisDuelRun(veh, offset, a3, a4, a5, reinterpret_cast<void*>(g_battleFight),
+                            reinterpret_cast<void*>(g_thinkerVehSkip));
+    }
     return g_battleFight(veh, offset, a3, a4, a5);   // (c)
 }
 
 // ---- 1.0.1 groups: the Thinker halves --------------------------------------------------------------------------
-using FStackCk5 = int(__cdecl*)(int stack, int type, int a3, int a4, int a5);
-using FVehSkipT = void(__cdecl*)(int veh);
-FStackCk5 g_modStackCheck = nullptr;
-FVehSkipT g_thinkerVehSkip = nullptr;
+using FStackFixT = int(__cdecl*)(int veh);
+FStackFixT g_thinkerStackFix = nullptr;
 void* g_tNerveResume = nullptr;
 void* g_tNerveJoin = nullptr;
 void* g_tAskResume = nullptr;
 void* g_tAskCancel = nullptr;
 
-// fix 2
-int __cdecl BombardStackCheckT(int stack, int type, int a3, int a4, int a5, int actor)
+// fix 2: the scan's stack_fix(veh_at(px, py)); a stack the firer must pass by answers -1 (Thinker's own "no stack
+// here", which its `js` takes to the next tile). Thinker's at_war is handed on for the counters' own answer.
+int __cdecl BombDefendT(int veh, int actor, int owner)
 {
-    // a3 = the territory owner (stack_check type 15's filter); Thinker's mod_stack_check is a pure read (veh.cpp)
-    return AiVisBombardScan(stack, type, a3, a4, a5, actor, reinterpret_cast<void*>(g_modStackCheck));
+    const int stack = g_thinkerStackFix(veh);
+    if (stack < 0) return stack;
+    return AiVisBombardDefend(stack, actor, owner, reinterpret_cast<void*>(g_atWar)) ? -1 : stack;
 }
 
-void __declspec(naked) StubBombardStackCheckT()
+void __declspec(naked) StubBombDefendT()
 {
     __asm {
-        push dword ptr [esp + 0x64]
-        push dword ptr [esp + 0x18]
-        push dword ptr [esp + 0x18]
-        push dword ptr [esp + 0x18]
-        push dword ptr [esp + 0x18]
-        push dword ptr [esp + 0x18]
-        call BombardStackCheckT
-        add  esp, 0x18
+        push dword ptr [esp + 0x30]
+        push dword ptr [esp + 0x68]
+        push dword ptr [esp + 0xC]
+        call BombDefendT
+        add  esp, 12
         ret
     }
-}
-
-// fix 3: the firer's moves before Thinker's veh_skip spends them
-void __cdecl WrapDestroySkipT(int veh)
-{
-    AiVisDuelRecord(veh);
-    g_thinkerVehSkip(veh);
 }
 
 // fix 3: the nerve gate. Live on the replay path: eax (the attacker's state word); EFLAGS dead. (5.5 also kept a
@@ -723,6 +727,7 @@ void InstallThinkerAiVis()
     g_nonAlly     = reinterpret_cast<FNonAlly>(g_base + kNonAllyInTile);
     g_stackSearch = reinterpret_cast<FStackSearch>(g_base + kStackSearch);
     g_allowCombat = reinterpret_cast<FAllowCombat>(g_base + kAllowCombat);
+    g_thinkerVehSkip = reinterpret_cast<FVehSkipT>(g_base + kThinkerVehSkip);
 
     // the bump first: without it a filtered unit walking into a hidden stack would attack it blind
     static_assert(kOrderVehLen == sizeof kOrderVehPrologue, "order_veh's detour copies exactly the bytes it checks");
@@ -782,18 +787,17 @@ void InstallThinkerAiVis()
     AiVisThinkerHalfInstalled();                                // aivis.cpp Enabled(): under Thinker the filter needs this half
 }
 
-// The 1.0.1 groups' Thinker halves (pinned to 5.6 by the checks above; each group all-or-nothing; every check of every
+// The 1.0.1 groups' Thinker halves (pinned to 5.6.1 by the checks above; each group all-or-nothing; every check of every
 // group runs before any of them writes). Under Thinker fix 1 is not installed (owner 2026-11-24): Thinker's own attacker
 // reveal runs, so fixes 2..4 are the only groups here and nothing of fix 1 is checked or written in thinker.dll.
 void InstallThinkerArtilleryGroups()
 {
-    const bool chk2 = IsCallTo(g_base + kBombScanCall, g_base + kModStackCheck) &&
-                      BytesAtT(kWBombScanArgs) &&       // the scan's argument stores: stack_check(stack, 15, owner, -1, -1)
+    const bool chk2 = IsCallTo(g_base + kBombDefendCall, g_base + kThinkerStackFix) &&
+                      BytesAtT(kWBombDefendArg) &&      // the call's one argument: mov [esp], eax (veh_at's answer)
+                      BytesAtT(kWBombDefendOwner) &&    // the territory owner, [esp+0x2C]
                       BytesAtT(kWPillageWitness);       // the firer, [esp+0x60]
     const bool pill = IsCallTo(g_base + kSitePillageFight, reinterpret_cast<const BYTE*>(&WrapPillageFight));   // ours since the install above
-    const bool chk3 = pill && IsCallTo(g_base + kDestroySkipCall, g_base + kThinkerVehSkip) &&
-                      BytesAtT(kWDestroySkipArgs) && BytesAtT(kWDestroyZeroFlags) &&
-                      TransfersTo(At(kVA_EngineDestroy), 0xE9, g_base + kThinkerDestroy) &&
+    const bool chk3 = pill && TransfersTo(At(kVA_EngineDestroy), 0xE9, g_base + kThinkerDestroy) &&
                       BytesAtT(kWNerveSite) && BytesAtT(kWNerveJoin) &&
                       BytesAtT(kWNerveJoinNext);   // the join goes on: mov edx,[eax] ; mov eax,[ebp-0xBC]
     const bool chk4 = IsCallTo(g_base + kArtySpCall, g_base + kModBattleFight) &&
@@ -818,16 +822,14 @@ void InstallThinkerArtilleryGroups()
 
     bool ok2 = false, ok3 = false, ok4 = false;
     if (chk2) {
-        g_modStackCheck = reinterpret_cast<FStackCk5>(g_base + kModStackCheck);
-        ok2 = Retarget(g_base + kBombScanCall, &StubBombardStackCheckT);
+        g_thinkerStackFix = reinterpret_cast<FStackFixT>(g_base + kThinkerStackFix);
+        ok2 = Retarget(g_base + kBombDefendCall, &StubBombDefendT);
     }
     if (chk3) {
-        g_thinkerVehSkip = reinterpret_cast<FVehSkipT>(g_base + kThinkerVehSkip);
         g_tNerveResume = g_base + kNerveResume;
         g_tNerveJoin = g_base + kNerveJoin;
-        // the record first (harmless alone), the nerve gate last: a failed write leaves nothing half-active (the duel
-        // itself only runs when AiVisSetThinkerGroups reports this group on)
-        ok3 = Retarget(g_base + kDestroySkipCall, &WrapDestroySkipT) && siteJmp(kNerveSite, kNerveSiteLen, &StubNerveGateT);
+        // the one write: the nerve gate (the duel itself only runs when AiVisSetThinkerGroups reports this group on)
+        ok3 = siteJmp(kNerveSite, kNerveSiteLen, &StubNerveGateT);
     }
     if (chk4) {
         g_tAskResume = g_base + kAskResume;

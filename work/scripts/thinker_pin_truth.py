@@ -38,15 +38,18 @@ SRC = "src/uimod/src"
 FIXTURE = ROOT / "work" / "tests" / "thinker_pin_truth.json"
 
 #: the git ref whose sources pin each official build (5.6: until that branch is merged, then master's history)
-REFS = {"v5.5": "9f1029ff7da657416eaa336d767b25308668e688", "v5.6": "35ff54aa545cfec297a2c8792380747924f4e713"}   # 5.6: feat/thinker-5.6-pin's tip, merged as a63f4af
+REFS = {"v5.5": "9f1029ff7da657416eaa336d767b25308668e688", "v5.6": "35ff54aa545cfec297a2c8792380747924f4e713",
+        "v5.6.1": "2036856fa0e37d76536766e317c95b67e906f007"}   # 5.6: feat/thinker-5.6-pin's tip, merged as a63f4af
 #: the official builds (MD5 of thinker.dll from the author's release zip) and the PE identity uimod.dll pins
-BUILDS = {"v5.5": {"md5": "5af21362f345b94e1c9a5f6af7d605c6"}, "v5.6": {"md5": "b9f70fa77f2a501e6405b07fb79f8e76"}}
+BUILDS = {"v5.5": {"md5": "5af21362f345b94e1c9a5f6af7d605c6"}, "v5.6": {"md5": "b9f70fa77f2a501e6405b07fb79f8e76"},
+          "v5.6.1": {"md5": "a002cc7cdd35d3dd6faa76c87ba840de"}}
 
 AIVIS_CONSTS = [
     "kAtWar", "kNonAllyInTile", "kStackSearch", "kAllowCombat", "kOrderVeh", "kModEnemyMove", "kEnemyMovePtr",
     "kModBattleFight", "kSitePillageFight", "kPillageWitness", "kHasPact", "kThinkerAirdrop", "kSiteAirdropPact",
     "kAirdropPactWitness", "kModZocAny", "kModZocVeh", "kModZocSea", "kModZocMove", "kSiteZocMoveGate",
     "kRevealSite", "kRevealResume", "kBombScanCall", "kModStackCheck", "kDestroySkipCall", "kThinkerVehSkip",
+    "kBombDefendCall", "kThinkerStackFix",
     "kThinkerDestroy", "kNerveSite", "kNerveResume", "kNerveJoin", "kArtySpCall", "kArtyNetCall", "kAskSite",
     "kAskResume", "kAskCancel", "kThinkerAirdropDetourLen",
     # the network game's sync diagnostics (netsync; 5.6 and later)
@@ -56,7 +59,8 @@ AIVIS_ARRAYS = ["kSitesNonAlly", "kSitesStackSearch", "kSitesAllowCombat", "kNet
 AIVIS_BYTES = ["kOrderVehPrologue", "kZocAnyHead", "kZocVehHead", "kZocSeaHead", "kPillageWitnessBytes",
                "kAirdropPactWitnessBytes", "kThinkerAirdropPrologue",
                "kFactionUpkeepHead", "kEnemyTurnHead", "kBattleFight2Head", "kDestroyHead"]
-AIVIS_STUBS = ["StubCombatRevealT", "StubBombardStackCheckT", "StubNerveGateT", "StubPreAttackT", "StubNetRevealT"]
+AIVIS_STUBS = ["StubCombatRevealT", "StubBombardStackCheckT", "StubBombDefendT", "StubNerveGateT", "StubPreAttackT",
+               "StubNetRevealT"]
 TEXT_CONSTS = ["kPtrWriteL3", "kPtrWriteRightL5", "kLabelPopSize", "kLabelPopSizeRef"]
 LF_CONSTS = ["kThCall", "kThPushes", "kThPointer", "kThLabel", "kThImage", "kThSetSlot", "kThReadSlot"]
 LF_BYTES = ["kExpectThSetSlot", "kExpectThReadSlot"]
