@@ -16,6 +16,12 @@
 // middle = 0x207/0x208 and VK_MBUTTON (4) everywhere (a quick middle click then synthesises 0x207/0x208, which
 // the game WinProc hands to DefWindowProc); none = the two compares test 0x3FFF, so PRACX never sets
 // m_fRightButtonDown and every right message takes its pass-through branch (coordinates already rewritten).
+//
+// EDGE-SCROLL PUMP (Wine/Proton only, issue longevity-vaccine #15): PRACXCheckScroll's edge-scroll loop ends with
+//   0x055C6  call PRACXGetCursorPos (+0x06490) ; test eax, eax ; jne loop     `while (fScrolled && GetCursorPos(&p))`
+// and never pumps messages. Wine updates the cursor from driver events, which the thread only processes when it
+// touches its message queue, so the cursor stays at the edge forever and the game freezes. The call's rel32 is redirected to PumpGetCursorPos, which peeks the queue
+// (PM_NOREMOVE: nothing is taken off it) and then calls PRACX's function. On Windows the call is left alone.
 
 #include "praxdrag.h"
 #include "uimodlog.h"
@@ -36,12 +42,15 @@ constexpr uintptr_t kPx_PushUp   = 0x08DAC;
 constexpr uintptr_t kPx_Vk1      = 0x05161;
 constexpr uintptr_t kPx_Vk2      = 0x05595;
 constexpr uintptr_t kPx_GetAsyncKeyStateIat = 0x341E8;   // the IAT slot both `call [abs32]`s read
+constexpr uintptr_t kPx_LoopCursorCall = 0x055C6;        // call PRACXGetCursorPos (rel32, not relocated)
+constexpr uintptr_t kPx_GetCursorPos   = 0x06490;        // BOOL WINAPI PRACXGetCursorPos(POINT*)
 
 const BYTE kCleanCmpDown[9]  = { 0x81, 0x7D, 0x0C, 0x04, 0x02, 0x00, 0x00, 0x75, 0x1F };
 const BYTE kCleanCmpUp[9]    = { 0x81, 0x7D, 0x0C, 0x05, 0x02, 0x00, 0x00, 0x75, 0x72 };
 const BYTE kCleanPushDown[5] = { 0x68, 0x04, 0x02, 0x00, 0x00 };
 const BYTE kCleanPushUp[5]   = { 0x68, 0x05, 0x02, 0x00, 0x00 };
 const BYTE kCleanVk[4]       = { 0x6A, 0x02, 0xFF, 0x15 };      // push 2; call [abs32 -> checked live]
+const BYTE kCleanLoopCall[7] = { 0xE8, 0xC5, 0x0E, 0x00, 0x00, 0x85, 0xC0 };   // call +0x06490; test eax, eax
 
 constexpr uint32_t kMsgNever = 0x3FFF;        // no such message: the compare can never match
 
@@ -68,6 +77,32 @@ bool Write(uintptr_t off, const void* bytes, size_t n)
     return true;
 }
 
+using FGetCursorPos = BOOL(WINAPI*)(POINT*);
+FGetCursorPos g_getCursorPos = nullptr;
+
+BOOL WINAPI PumpGetCursorPos(POINT* p)
+{
+    MSG m;
+    PeekMessageA(&m, nullptr, 0, 0, PM_NOREMOVE);   // lets Wine process the pending pointer motion
+    return g_getCursorPos(p);
+}
+
+void InstallEdgeScrollPump()
+{
+    HMODULE ntdll = GetModuleHandleA("ntdll.dll");
+    if (!ntdll || !GetProcAddress(ntdll, "wine_get_version")) return;   // Windows refreshes the cursor by itself
+    if (memcmp(g_px + kPx_LoopCursorCall, kCleanLoopCall, sizeof kCleanLoopCall) != 0) {
+        UimodLog("[uimod] praxdrag: prax.dll edge-scroll byte check FAILED -> edge scroll may freeze on Wine\n");
+        return;
+    }
+    g_getCursorPos = reinterpret_cast<FGetCursorPos>(g_px + kPx_GetCursorPos);
+    const int32_t rel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&PumpGetCursorPos) -
+                                             reinterpret_cast<uintptr_t>(g_px + kPx_LoopCursorCall + 5));
+    UimodLog(Write(kPx_LoopCursorCall + 1, &rel, 4)
+                 ? "[uimod] praxdrag: Wine -> PRACX's edge-scroll loop pumps messages (no freeze at the screen edge)\n"
+                 : "[uimod] praxdrag: VirtualProtect failed -> edge scroll may freeze on Wine\n");
+}
+
 } // namespace
 
 void InstallPraxDrag(bool pracx)
@@ -77,6 +112,7 @@ void InstallPraxDrag(bool pracx)
         UimodLog("[uimod] praxdrag: no PRACX -> map drag button not configurable\n");
         return;
     }
+    InstallEdgeScrollPump();
     const bool ok = memcmp(g_px + kPx_CmpDown, kCleanCmpDown, sizeof kCleanCmpDown) == 0 &&
                     memcmp(g_px + kPx_CmpUp, kCleanCmpUp, sizeof kCleanCmpUp) == 0 &&
                     memcmp(g_px + kPx_PushDown, kCleanPushDown, sizeof kCleanPushDown) == 0 &&

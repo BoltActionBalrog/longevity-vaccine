@@ -3,8 +3,8 @@
 modernctl: two 5-byte detours inside MapWin_click (the right-click menu gate 0x46E529 and the left/right
 split 0x46E36D), five Console-vtable slot wrappers, the Shift-branch neutralisation at 0x46EF9B, and a port
 of go_timer's view-mode unit rule.  praxdrag: six immediates in prax.dll that key PRACX's drag scroll on the
-right button.  The addresses and bytes in the sources must be the ones the pristine binaries carry, and the
-prax sites must stay clear of patches_prax.yaml's own.
+right button, and the edge-scroll loop's GetCursorPos call it redirects on Wine.  The addresses and bytes
+in the sources must be the ones the pristine binaries carry, and the prax sites must stay clear of patches_prax.yaml's own.
 """
 from __future__ import annotations
 
@@ -49,6 +49,7 @@ PRAX_SITES = {   # module-relative offset -> clean bytes
     0x08DAC: "68 05 02 00 00",
     0x05161: "6A 02 FF 15 E8 41 03 10",
     0x05595: "6A 02 FF 15 E8 41 03 10",
+    0x055C6: "E8 C5 0E 00 00 85 C0",   # the edge-scroll loop's call PRACXGetCursorPos (Wine pump, issue #15)
 }
 PRAX_BASE = 0x10000000
 

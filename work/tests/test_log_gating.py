@@ -324,6 +324,8 @@ KEPT = {
         "[uimod] praxdrag: bound to PRACX's drag-scroll sites\\n": 1,
         '[uimod] praxdrag: no PRACX -> map drag button not configurab': 1,
         '[uimod] praxdrag: prax.dll byte check FAILED -> map drag but': 1,
+        '[uimod] praxdrag: prax.dll edge-scroll byte check FAILED -> ': 1,
+        "[uimod] praxdrag: Wine -> PRACX's edge-scroll loop pumps mes": 1,
     },
     # install / stand-downs; the layout faults (<msg>, in a `fault || DebugLog` block); the helper (<s>)
     "prefs.cpp": {
