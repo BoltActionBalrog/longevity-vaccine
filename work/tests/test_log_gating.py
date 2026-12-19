@@ -384,7 +384,7 @@ KEPT = {
     "thinkeraivis.cpp": {
         '<s>': 1,
         '[uimod] thinker: %s does not hold the expected ': 1,
-        '[uimod] thinker: 1.0.1 byte checks: bombard scan %s, duel %s': 1,
+        '[uimod] thinker: 1.0.1 byte checks: hasty ask FAILED (the gr': 1,
         '[uimod] thinker: AI perception filter ported into thinker.dl': 1,
         '[uimod] thinker: action_airdrop detour failed -> airdrop div': 1,
         '[uimod] thinker: not the supported Thinker Mod build -> the ': 1,

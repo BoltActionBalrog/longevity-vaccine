@@ -29,7 +29,7 @@ import thinker_pin_truth as PT
 import thinker_resolve as R
 
 ROOT = Path(__file__).resolve().parents[2]
-BUILDS = {"v5.5": "_v55", "v5.6": "_v56"}
+BUILDS = {"v5.5": "_v55", "v5.6": "_v56", "v5.6.1": "_v561"}
 OUT = ROOT / "work" / "thinker-repin"
 
 
@@ -136,7 +136,8 @@ def test_generated_files_are_current(runs, b):
     for p in (js, md, OUT / "thinker_sites_v5.5.json"):
         _need(p, "the reviewed re-pin table")
     assert json.loads(js.read_text(encoding="utf-8")) == json.loads(json.dumps(R.table_doc(runs[b])))
-    prev = json.loads((OUT / "thinker_sites_v5.5.json").read_text(encoding="utf-8")) if b == "v5.6" else None
+    before = {"v5.6": "v5.5", "v5.6.1": "v5.6"}.get(b)
+    prev = json.loads((OUT / f"thinker_sites_{before}.json").read_text(encoding="utf-8")) if before else None
     assert md.read_text(encoding="utf-8") == R.report_md(runs[b], prev)
 
 
