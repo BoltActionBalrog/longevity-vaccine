@@ -181,8 +181,9 @@ def test_the_compiled_values_equal_the_hand_found_pin_byte_for_byte():
 
 def test_the_ground_truth_is_the_hand_copied_pin():
     """The fixture's 5.6 entry was parsed from a commit whose sources still held the offsets as literals (not from
-    this header), so the equality above compares two independent copies."""
-    ref = PT.load_fixture()["builds"][PIN]["ref"]
+    this header), so the equality above compares two independent copies. A later pin's entry (5.6.1 on) parses
+    through the header: it records what was reviewed against the disassembly (work/thinker-repin/README.md step 6)."""
+    ref = PT.load_fixture()["builds"]["v5.6"]["ref"]
     r = subprocess.run(["git", "-C", str(ROOT), "show", f"{ref}:src/uimod/src/thinkeraivis.cpp"], capture_output=True,
                        text=True, encoding="utf-8")
     if r.returncode != 0:
