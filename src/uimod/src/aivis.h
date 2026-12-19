@@ -63,13 +63,14 @@ void* AiVisAirdropWrapper();                // the airdrop-diversion wrapper (cd
 void  AiVisAirdropSetNext(void* next);      // the function the wrapper continues to (Thinker's trampoline); arms the group
 // ---- 1.0.1 groups (work\briefs\cloak-filter-1.0.1-spec.md); the Thinker halves in thinkeraivis.cpp call these ----
 extern int g_aivisInDuel;                   // nonzero while a repaired bombard duel runs (the naked nerve gates read it)
-int   AiVisBombardScan(int stack, int type, int a3, int a4, int a5, int actor, void* next);   // fix 2 + the non-war
-                                                     // skip: the scan's stack_check through `next` (cdecl, pure); a
-                                                     // stack the scan must not see answers 0 (a3 = the type-15
-                                                     // territory owner, -1 = any)
-void  AiVisDuelRecord(int veh);                      // fix 3: the firer's moves before the bombard's veh_skip
+int   AiVisBombardDefend(int stack, int actor, int owner, void* atWar);   // fix 2 + the non-war skip under Thinker
+                                                     // 5.6.1: 1 = the scan passes this stack by (owner = the
+                                                     // territory owner, -1 = any; atWar = Thinker's at_war)
+void  AiVisDuelRecord(int veh);                      // fix 3: the firer and its moves before the duel
 bool  AiVisDuelActive();                             // fix 3: the duel repair is on (bit 8, installed)
-int   AiVisDuelRun(int veh, int offset, int a3, int a4, int a5, void* next);   // fix 3, Thinker parity (BLOCK marks moved)
+int   AiVisDuelRun(int veh, int offset, int a3, int a4, int a5, void* next, void* blockSkip);   // fix 3, Thinker
+                                                     // parity: a BLOCK marks the firer moved and spends its moves
+                                                     // with blockSkip (Thinker's veh_skip)
 int   AiVisAskHasty(int atk, int f, int local, int ctype, int movesLeft, int defUnit);   // fix 4: 1 = cancel
 int*  AiVisAskHastyMark();                           // fix 4: the one-shot mark (1 = Long Range Fire, 2 = redirect)
 void  AiVisSetThinkerGroups(bool reveal, bool bombard, bool duel, bool ask);   // the Thinker halves that installed

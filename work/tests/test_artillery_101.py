@@ -111,7 +111,7 @@ def test_thinker_install_checks_hold_on_the_pin(tpin):
     body = _body(src, "void InstallThinkerArtilleryGroups()")
     consts = {m.group(1): int(m.group(2), 16) for m in re.finditer(r"\b(k\w+)\s*=\s*(0x[0-9A-Fa-f]+)", src)}
     checks = [(f"0x{o:X}", h) for o, h in PS.bytes_at_t(body)]   # BytesAtT(kW...): thinker_pin.h's witnesses
-    assert len(checks) >= 15
+    assert len(checks) >= 14                                  # 5.6.1: fix 3 no longer checks an entry veh_skip
     for off, hexs in checks:
         o = int(off, 16) if off.startswith("0x") else consts[off]
         want = bytes.fromhex(hexs)
@@ -121,7 +121,7 @@ def test_thinker_install_checks_hold_on_the_pin(tpin):
                       ("0xD9F55", "89 8D E4 FE FF FF"), ("0xDA4E0", "89 85 08 FF FF FF")):
         assert (off, hexs) in checks, off
     tcalls = re.findall(r"IsCallTo\(g_base \+ (\w+),\s*g_base \+ (\w+)\)", body)
-    assert len(tcalls) >= 4
+    assert len(tcalls) >= 3
     for site, tgt in tcalls:
         assert _call_target(tpin, consts[site]) == consts[tgt], f"{site} does not call {tgt} in the pinned thinker.dll"
     # the Thinker half's frame slots (5.6.1; 5.6 had the same frame, 0x560 lower): the defender's unit id word [ebp-0x148] is written before the ask point
@@ -163,7 +163,11 @@ def test_thinker_offsets_match_the_spec():
     # the official 5.6.1 (5.6: kThinkerDestroy D30D0, kArtySpCall/NetCall D3E47/D3D44, kAskSite/Resume/Cancel
     # D9FC0/D9FC7/D9E22; 5.5: A1396/8DC30, A0AF0/8E490/A0AC0, A97CF/A97D5/A981A, A17E7/A16E4, A7980/A7987/A77E2)
     want = {"kThinkerDestroy": 0xD3550, "kArtySpCall": 0xD4387, "kArtyNetCall": 0xD4284,
-            "kAskSite": 0xDA520, "kAskResume": 0xDA527, "kAskCancel": 0xDA382}
+            "kAskSite": 0xDA520, "kAskResume": 0xDA527, "kAskCancel": 0xDA382,
+            # fix 2 on the inlined allow_defend_arty's stack_fix call; fix 3's nerve gate (5.6: DBE6F/DBE75/DBEBF) and
+            # Thinker's veh_skip (5.6: BE170), which a BLOCK now calls itself
+            "kBombDefendCall": 0xD3E52, "kThinkerStackFix": 0xBBD30, "kThinkerVehSkip": 0xBE5F0,
+            "kNerveSite": 0xDC3CF, "kNerveResume": 0xDC3D5, "kNerveJoin": 0xDC41F}
     for name, v in want.items():
         m = re.search(rf"\b{name}\s*=\s*(0x[0-9A-Fa-f]+)", src)
         assert m and int(m.group(1), 16) == v, name
@@ -455,8 +459,8 @@ def test_thinker_nerve_gate_keeps_eax_and_edi(dll, in_duel):
     emu = Emu(base, img)
     emu.w32(struct.unpack_from("<I", img, stub - base + 2)[0], in_duel)
     emu.w32(emu.FRAME - 0xBC, 0x11223344)
-    emu.w32(emu.jmp_ptr(stub, 0), emu.SENT + 0x10)        # +0xDBE75
-    emu.w32(emu.jmp_ptr(stub, 1), emu.SENT + 0x20)        # +0xDBEBF (the join)
+    emu.w32(emu.jmp_ptr(stub, 0), emu.SENT + 0x10)        # +0xDC3D5
+    emu.w32(emu.jmp_ptr(stub, 1), emu.SENT + 0x20)        # +0xDC41F (the join)
     _regs(emu, eax=0xAAAA0000, edi=0xBBBB0000, esi=0)
     end = emu.run(stub)
     assert _reg(emu, "eax") == 0xAAAA0000 and _reg(emu, "edi") == 0xBBBB0000
@@ -568,7 +572,6 @@ def test_thinker_loop_stubs_forward_both_factions_and_the_loop_register(dll, reg
 
 @pytest.mark.parametrize("pattern,actor_slot", [
     ("ff7508ff742418ff742418", "ebp+8"),
-    ("ff742464ff742418", "esp+0x60"),
 ])
 def test_bombard_stack_check_stubs_forward_the_arguments(dll, pattern, actor_slot):
     base, img = dll
@@ -591,6 +594,27 @@ def test_bombard_stack_check_stubs_forward_the_arguments(dll, pattern, actor_slo
     assert end == ret_addr and _reg(emu, "eax") == 0x55
     assert emu.callee_args == (0x31, 15, 3, 0xFFFFFFFF, 0xFFFFFFFF, 0x99), "(stack, type, a3, a4, a5, actor)"
     assert _reg(emu, "esp") == esp + 4, "the stub returns like stack_check (cdecl: the caller cleans)"
+
+
+def test_bomb_defend_stub_forwards_the_call_the_firer_and_the_owner(dll):
+    """StubBombDefendT, on Thinker 5.6.1's `mov [esp], eax ; call stack_fix` inside action_destroy (no ebp frame):
+    BombDefendT(the call's argument, the caller's [esp+0x60] (veh_id), [esp+0x2C] (the territory owner))."""
+    base, img = dll
+    stub = base + _find(img, "ff742430ff742468ff74240c")
+    emu = Emu(base, img)
+    emu.callee = emu.call_target(stub)
+    emu.ret = 0x55
+    esp = emu.STACK - 0x100
+    ret_addr = emu.SENT + 0x40
+    emu.w32(esp, ret_addr)
+    emu.w32(esp + 4, 0x31)                                # the caller's [esp]: veh_at's answer
+    emu.w32(esp + 4 + 0x2C, 3)                            # the caller's [esp+0x2C]: the owner
+    emu.w32(esp + 4 + 0x60, 0x99)                         # the caller's [esp+0x60]: the firer
+    _regs(emu, esp=esp)
+    end = emu.run(stub)
+    assert end == ret_addr and _reg(emu, "eax") == 0x55
+    assert emu.callee_args[:3] == (0x31, 0x99, 3), "(veh, actor, owner)"
+    assert _reg(emu, "esp") == esp + 4, "the stub returns like stack_fix (cdecl: the caller cleans)"
 
 
 # ---- the install code binds every stub to the right engine / Thinker addresses ------------------------------------
@@ -617,7 +641,7 @@ def test_thinker_stub_pointers_and_detour_lengths():
         assert f"siteJmp({c}, {c}Len, &{stub})" in body and PS.value(f"{c}Len") == n, (c, n, stub)
     assert body.count("siteJmp(") == 2, "two jump sites (nerve gate, ask): nothing of fix 1"
     assert "AiVisSetThinkerGroups(false, ok2, ok3 && ok2, ok4)" in body, "fix 1 is Thinker's own; the duel needs the scan skip"
-    for c, fn in (("kBombScanCall", "StubBombardStackCheckT"), ("kDestroySkipCall", "WrapDestroySkipT"),
+    for c, fn in (("kBombDefendCall", "StubBombDefendT"),
                   ("kArtySpCall", "WrapArtyFightT"), ("kArtyNetCall", "WrapArtyFightT")):
         assert f"Retarget(g_base + {c}, &{fn})" in body, (c, fn)
 

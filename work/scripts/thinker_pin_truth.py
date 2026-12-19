@@ -47,6 +47,7 @@ AIVIS_CONSTS = [
     "kModBattleFight", "kSitePillageFight", "kPillageWitness", "kHasPact", "kThinkerAirdrop", "kSiteAirdropPact",
     "kAirdropPactWitness", "kModZocAny", "kModZocVeh", "kModZocSea", "kModZocMove", "kSiteZocMoveGate",
     "kRevealSite", "kRevealResume", "kBombScanCall", "kModStackCheck", "kDestroySkipCall", "kThinkerVehSkip",
+    "kBombDefendCall", "kThinkerStackFix",
     "kThinkerDestroy", "kNerveSite", "kNerveResume", "kNerveJoin", "kArtySpCall", "kArtyNetCall", "kAskSite",
     "kAskResume", "kAskCancel", "kThinkerAirdropDetourLen",
     # the network game's sync diagnostics (netsync; 5.6 and later)
@@ -56,7 +57,8 @@ AIVIS_ARRAYS = ["kSitesNonAlly", "kSitesStackSearch", "kSitesAllowCombat", "kNet
 AIVIS_BYTES = ["kOrderVehPrologue", "kZocAnyHead", "kZocVehHead", "kZocSeaHead", "kPillageWitnessBytes",
                "kAirdropPactWitnessBytes", "kThinkerAirdropPrologue",
                "kFactionUpkeepHead", "kEnemyTurnHead", "kBattleFight2Head", "kDestroyHead"]
-AIVIS_STUBS = ["StubCombatRevealT", "StubBombardStackCheckT", "StubNerveGateT", "StubPreAttackT", "StubNetRevealT"]
+AIVIS_STUBS = ["StubCombatRevealT", "StubBombardStackCheckT", "StubBombDefendT", "StubNerveGateT", "StubPreAttackT",
+               "StubNetRevealT"]
 TEXT_CONSTS = ["kPtrWriteL3", "kPtrWriteRightL5", "kLabelPopSize", "kLabelPopSizeRef"]
 LF_CONSTS = ["kThCall", "kThPushes", "kThPointer", "kThLabel", "kThImage", "kThSetSlot", "kThReadSlot"]
 LF_BYTES = ["kExpectThSetSlot", "kExpectThReadSlot"]

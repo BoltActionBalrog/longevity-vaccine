@@ -1769,6 +1769,42 @@ int BombardScan(int stack, int type, int a3, int a4, int a5, int actor, FStackCk
     return skip < 0 ? game : 0;
 }
 
+// Under Thinker 5.6.1 the scan is its own loop (veh_action.cpp allow_defend_arty, inlined into action_destroy after
+// stack_fix): the skip runs on stack_fix's answer instead (thinkeraivis.cpp BombDefendT). `game` is that loop's
+// answer, recomputed here only for the counters and the sync line, exactly as BombardScan uses stack_check's: a pure
+// read (the stack walk, Thinker's at_war, the engine's can_arty, which Thinker write_jumps to its port).
+using FDiplo2 = int(__cdecl*)(int f1, int f2);
+int AllowDefendArty(int stack, int actor, int owner, FDiplo2 atWar)
+{
+    const int n = Rd<int>(kVA_VehCount);
+    const int f = VehFaction(actor);
+    int top = stack, guard = 0;
+    for (int p = *reinterpret_cast<int16_t*>(Veh(top) + kVehPrev); p >= 0 && p < n && guard++ < 4096;
+         p = *reinterpret_cast<int16_t*>(Veh(p) + kVehPrev))
+        top = p;
+    bool has = false;
+    guard = 0;
+    for (int i = top; i >= 0 && i < n && guard++ < 4096; i = *reinterpret_cast<int16_t*>(Veh(i) + kVehNext)) {
+        const int g = VehFaction(i);
+        if (!ByteB(atWar(f, g))) return 0;                                 // every unit of the stack at war
+        const int unit = *reinterpret_cast<const int16_t*>(Veh(i) + kVehUnit);
+        if ((owner < 0 || g == owner) && unit >= 0 && ByteB(reinterpret_cast<FCanArty>(At(kVA_CanArty))(unit, 1)))
+            has = true;
+    }
+    return has ? 1 : 0;
+}
+
+int BombardDefend(int stack, int actor, int owner, FDiplo2 atWar)
+{
+    const int n = Rd<int>(kVA_VehCount);
+    if (actor < 0 || actor >= n || stack < 0 || stack >= n) return 0;
+    const int skip = BombardSkip(stack, actor, owner);
+    const int game = AllowDefendArty(stack, actor, owner, atWar);
+    if (skip >= 0 && game != 0) Stat(VehFaction(actor), skip);
+    NetSyncBombard(actor, stack, skip, game);         // a network game's decision line (netsync.cpp; observation only)
+    return skip >= 0 ? 1 : 0;
+}
+
 int __cdecl BombardStackCheck(int stack, int type, int a3, int a4, int a5, int actor)
 {
     return BombardScan(stack, type, a3, a4, a5, actor, reinterpret_cast<FStackCk>(At(kVA_StackCheck)));
@@ -1861,7 +1897,7 @@ bool DuelSafe(int veh, int tx, int ty)
 // Thinker's veh_wake would otherwise hand a skipped human unit its moves back).
 
 void DuelNotice(int f);   // below, with the duel's script file
-int DuelRun(int veh, int offset, int a3, int a4, int a5, FFight5 next, bool thinker)
+int DuelRun(int veh, int offset, int a3, int a4, int a5, FFight5 next, bool thinker, FVeh1 blockSkip = nullptr)
 {
     const int n = Rd<int>(kVA_VehCount);
     if (veh < 0 || veh >= n || offset <= 0 || offset >= 25) {            // repair active: a fair duel or BLOCK, never vanilla's
@@ -1872,6 +1908,7 @@ int DuelRun(int veh, int offset, int a3, int a4, int a5, FFight5 next, bool thin
     const int tx = WrapMapX(*reinterpret_cast<const int16_t*>(v + kVehX) + kTableOffsetX[offset]);
     const int ty = *reinterpret_cast<const int16_t*>(v + kVehY) + kTableOffsetY[offset];
     if (!DuelSafe(veh, tx, ty) || !DuelRecordMatches(veh)) {                // BLOCK: no shot, no terrain damage
+        if (thinker && blockSkip) blockSkip(veh);                          // 5.6.1: nothing has spent its moves yet
         if (thinker) *reinterpret_cast<uint32_t*>(v + kVehState) |= kStateHasMoved;
         g_duel.veh = -1;
         Stat(v[kVehFaction], aivisstats::kDuelBlocked);
@@ -2767,15 +2804,15 @@ void  AiVisAirdropSetNext(void* next)
 }
 
 // ---- 1.0.1 groups, for the Thinker halves (thinkeraivis.cpp) -------------------------------------------------------
-int   AiVisBombardScan(int stack, int type, int a3, int a4, int a5, int actor, void* next)
+int   AiVisBombardDefend(int stack, int actor, int owner, void* atWar)
 {
-    return BombardScan(stack, type, a3, a4, a5, actor, reinterpret_cast<FStackCk>(next));
+    return BombardDefend(stack, actor, owner, reinterpret_cast<FDiplo2>(atWar));
 }
 void  AiVisDuelRecord(int veh) { DuelRecord(veh); }
 bool  AiVisDuelActive() { return DuelActive(); }
-int   AiVisDuelRun(int veh, int offset, int a3, int a4, int a5, void* next)
+int   AiVisDuelRun(int veh, int offset, int a3, int a4, int a5, void* next, void* blockSkip)
 {
-    return DuelRun(veh, offset, a3, a4, a5, reinterpret_cast<FFight5>(next), true);
+    return DuelRun(veh, offset, a3, a4, a5, reinterpret_cast<FFight5>(next), true, reinterpret_cast<FVeh1>(blockSkip));
 }
 int   AiVisAskHasty(int atk, int f, int local, int ctype, int movesLeft, int defUnit)
 {

@@ -333,8 +333,15 @@ def test_the_bombard_scan_counts_only_a_change():
     assert scan.count("next(") == 1 and scan.count("return") == 1, scan
     assert "return BombardScan(stack, type, a3, a4, a5, actor, reinterpret_cast<FStackCk>(At(kVA_StackCheck)));" in \
         _body(AIVIS, "int __cdecl BombardStackCheck(")
-    assert "return AiVisBombardScan(stack, type, a3, a4, a5, actor, reinterpret_cast<void*>(g_modStackCheck));" in \
-        _body(TAIVIS, "int __cdecl BombardStackCheckT(")
+    # Thinker 5.6.1: the same skip, on the inlined allow_defend_arty's stack_fix; its answer recomputed for the count
+    defend = _body(AIVIS, "int BombardDefend(int stack, int actor, int owner, FDiplo2 atWar)")
+    want = ["const int skip = BombardSkip(stack, actor, owner);",
+            "const int game = AllowDefendArty(stack, actor, owner, atWar);",
+            "if (skip >= 0 && game != 0) Stat(VehFaction(actor), skip);", "NetSyncBombard(actor, stack, skip, game);",
+            "return skip >= 0 ? 1 : 0;"]
+    assert [defend.index(w) for w in want] == sorted(defend.index(w) for w in want), defend
+    assert "return AiVisBombardDefend(stack, actor, owner, reinterpret_cast<void*>(g_atWar)) ? -1 : stack;" in \
+        _body(TAIVIS, "int __cdecl BombDefendT(")
 
 
 def test_nothing_reads_the_counters_but_the_poll():
