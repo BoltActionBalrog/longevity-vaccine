@@ -18,8 +18,14 @@
 //
 // Three E8 retargets, byte-checked, no cave and no patcher artifact referenced: the code is
 // identical in the PRACX-patched and the unpatched exe, so this installs on both.
+//
+// THINKER 5.6.2 carries the same fix at the same three sites (patch.cpp: NewTechWin_add_fixup at both finish calls,
+// NewTechWin_tech_info at the fill). Ours then stands down -- one fix, not two (owner ruling "same bug: yield"; final
+// only after the owner's visual check) -- and the log says whose fix is in force instead of a failure.
 
 #include "techwin.h"
+#include "thinkercompat.h"    // ThinkerRange
+#include "thinkerversion.h"   // ThinkerOnPin
 
 #include <windows.h>
 #include <cstdint>
@@ -93,6 +99,17 @@ bool IsCallTo(uintptr_t site, uintptr_t target)
     return reinterpret_cast<uintptr_t>(p) + 5 + rel == reinterpret_cast<uintptr_t>(At(target));
 }
 
+bool IsCallIntoThinker(uintptr_t site)
+{
+    uintptr_t lo = 0, hi = 0;
+    const BYTE* p = At(site);
+    if (p[0] != 0xE8 || !ThinkerRange(&lo, &hi)) return false;
+    int32_t rel;
+    memcpy(&rel, p + 1, 4);
+    const uintptr_t target = reinterpret_cast<uintptr_t>(p) + 5 + rel;
+    return target >= lo && target < hi;
+}
+
 void Retarget(uintptr_t site, void* fn)
 {
     BYTE* p = At(site);
@@ -111,7 +128,16 @@ void InstallTechWinTopAnchor()
     bool ok = IsCallTo(kFillSite, kHelpTechInfo);
     for (uint32_t s : kFinishSites) ok = ok && IsCallTo(s, kTextScrollFinish);
     if (!ok) {
-        UimodLog("[uimod] techwin: unexpected bytes at the breakthrough-window sites -> top-anchor disabled\n");
+        bool thinkers = IsCallIntoThinker(kFillSite);
+        for (uint32_t s : kFinishSites) thinkers = thinkers && IsCallIntoThinker(s);
+        if (thinkers && ThinkerOnPin())
+            UimodLog("[uimod] techwin: Thinker's fix in force (its own calls at the 3 breakthrough-window sites open the text "
+                     "boxes at the top) -> ours is not installed\n");
+        else if (thinkers)
+            UimodLog("[uimod] techwin: the 3 breakthrough-window sites call into a Thinker Mod build this version was not "
+                     "measured against -> top-anchor not installed (whether that build opens the boxes at the top is not known)\n");
+        else
+            UimodLog("[uimod] techwin: unexpected bytes at the breakthrough-window sites -> top-anchor disabled\n");
         return;
     }
     for (uint32_t s : kFinishSites) Retarget(s, FinishAtTop);

@@ -21,12 +21,15 @@ void NetSyncFlushNow();
 // ---- for aivis.cpp ----
 // A line of the network diagnostics written elsewhere (the host's "settings mask sent" line): through the same log.
 void NetSyncLog(const char* line);
-// One bombard-scan decision (aivis.cpp BombardScan): `skip` = -1 or the aivisstats::Kind the stack is passed by
+// One bombard-scan decision (aivis.cpp BombardScan; without Thinker only): `skip` = -1 or the aivisstats::Kind the stack is passed by
 // for; `game` = the original stack_check's answer.
 void NetSyncBombard(int actor, int stack, int skip, int game);
+// The same under Thinker (aivis.cpp BombardPass, at its scan's stack_fix call): the firer, the stack and the reason it
+// is passed by (`skip`), or -1 = left to Thinker's own rule. No game answer: Thinker's rule is not re-asked.
+void NetSyncBombardThinker(int actor, int stack, int skip);
 
-// ---- for thinkeraivis.cpp (the pinned Thinker 5.6) ----
-// Thinker's reveal of an attacker to its defender (5.6 veh_combat.cpp:1711): the attacker's visibility byte
+// ---- for thinkeraivis.cpp (the pinned Thinker) ----
+// Thinker's reveal of an attacker to its defender (veh_combat.cpp, mod_battle_fight_2): the attacker's visibility byte
 // before the write and the byte written. The line is finished when mod_battle_fight_2 returns (the battle wrapper).
 void NetSyncCombatReveal(int atk, int defFaction, int before, int written);
 // Entry-detour wrappers (cdecl, the detoured function's own arguments) and the slots their continuations go in --

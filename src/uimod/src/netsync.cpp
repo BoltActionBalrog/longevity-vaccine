@@ -19,7 +19,7 @@
 //                   (and, first, this machine's checksum against each other human's: "engine checksum vs", and the
 //                   turn's event totals)
 // The per-faction points follow no barrier (a machine can process network messages inside an upkeep), so they place a
-// difference; the FULL points, after a barrier, decide it (compare_net_logs.py). Under the pinned Thinker 5.6 the turn
+// difference; the FULL points, after a barrier, decide it (compare_net_logs.py). Under the pinned Thinker the turn
 // loop is Thinker's own (control_game -> net_control_turn -> net_upkeep ports; the engine's net_upkeep body never runs),
 // so the per-faction points are entry detours on Thinker's faction_upkeep and mod_enemy_turn (thinkeraivis.cpp);
 // without Thinker they are net_upkeep's two call sites. do_checksums and NetDaemon_synch are the engine's under both
@@ -30,7 +30,8 @@
 //                    checksum differed; the engine's 0x529827..0x529B43, or Thinker's port, by the caller's address).
 //                    Every other synch (synch_veh, synch_base, ... -- 66 call sites) is routine and not written.
 //   bombard order    Thinker's action_destroy entry: the firer and the tile it aims at (Thinker only)
-//   bombard          each stack the bombard scan considers, and why it is picked or passed by (aivis.cpp BombardScan)
+//   bombard          each stack the bombard scan considers, and why it is picked or passed by (aivis.cpp BombardScan;
+//                    never under Thinker, whose own counter-battery scan decides and is not hooked)
 //   combat reveal    Thinker's reveal of a hidden-kind attacker to its defender (veh_combat.cpp:1711): the bit before,
 //                    the bit written, and the bit when the battle returns (Thinker only)
 // Once per session, at the first checksum difference, every unit as it stood at that turn's checksum.
@@ -595,6 +596,25 @@ void NetSyncBombard(int actor, int stack, int skip, int game)
                 static_cast<int16_t>(netsync::U16(s + netsync::kVX)), static_cast<int16_t>(netsync::U16(s + netsync::kVY)),
                 netsync::BombardOutcome(skip, game, aivisstats::kBombAiHidden, aivisstats::kBombHumanHidden,
                                         aivisstats::kBombIneligible));
+    Event(Events().scans, "bombard", body);
+}
+
+void NetSyncBombardThinker(int actor, int stack, int skip)
+{
+    if (!Net()) return;
+    int n = 0;
+    const BYTE* v = Vehs(&n);
+    if (!v || actor < 0 || actor >= n || stack < 0 || stack >= n) return;
+    const BYTE* a = v + actor * netsync::kVehSize;
+    const BYTE* s = v + stack * netsync::kVehSize;
+    const int f = a[netsync::kVFaction];
+    char body[400];
+    _snprintf_s(body, sizeof body, _TRUNCATE, "firer %d (faction %d, %s) at %d,%d; stack %d (faction %d) at %d,%d: %s",
+                actor, f, Kind(f), static_cast<int16_t>(netsync::U16(a + netsync::kVX)),
+                static_cast<int16_t>(netsync::U16(a + netsync::kVY)), stack, s[netsync::kVFaction],
+                static_cast<int16_t>(netsync::U16(s + netsync::kVX)), static_cast<int16_t>(netsync::U16(s + netsync::kVY)),
+                netsync::BombardPassOutcome(skip, aivisstats::kBombPassAiHidden, aivisstats::kBombPassHumanHidden,
+                                            aivisstats::kBombPassUnfit));
     Event(Events().scans, "bombard", body);
 }
 

@@ -89,7 +89,7 @@ class Emu:
     """The PE image in Unicorn; the seven gdi32 imports Font_init / Font_width use are real GDI on a memory DC."""
 
     def __init__(self, path: str, w: int, h: int, g: int):
-        pe = pefile.PE(path)
+        pe = pefile.PE(path, fast_load=True)     # sections only: the full parse is ~1 s an emulator
         img = pe.get_memory_mapped_image()
         ib = pe.OPTIONAL_HEADER.ImageBase
         self.uc = uc = Uc(UC_ARCH_X86, UC_MODE_32)

@@ -127,6 +127,7 @@ DL_IFACE_VTBL0 = 0x0066AF30
 MW           = 0x007AE820
 MW_CANVAS    = 0x007AEC64
 CANVAS_DATA, CANVAS_STRIDE = MW_CANVAS + 0x54, MW_CANVAS + 0x4A8
+CANVAS_H = MW_CANVAS + 0x84      # Buffer +0x84: height, stored NEGATIVE
 SEED_D80, SEED_D90, SEED_DB0 = 0x7AF5A0, 0x7AF5B0, 0x7AF5D0
 IAT_LOADLIB, IAT_GETPROC, IAT_VIRTUALALLOC = 0x00669120, 0x00669124, 0x00669134
 STR_K32, STR_VP = 0x00A1C6C0, 0x00A1C6D0    # existing g_ed_str_k32 / g_ed_str_vp cells
@@ -1448,13 +1449,14 @@ def asm_cr_snap_dl() -> str:
     cmp     dword ptr [esp+4], 0
     je      cr_pass
     pushad
-    mov     eax, dword ptr [{SEED_D80 + 8:#x}]
-    dec     eax
+    mov     eax, dword ptr [{SEED_DB0:#x}]
+    nop
     mov     dword ptr [{CRL:#x}], eax
     mov     edx, dword ptr [{SEED_D90:#x}]
     mov     dword ptr [{CRR:#x}], edx
-    mov     ecx, dword ptr [{SEED_DB0 + 4:#x}]
-    add     ecx, 2
+    mov     ecx, dword ptr [{CANVAS_H:#x}]
+    neg     ecx
+    nop
     mov     dword ptr [{CRB:#x}], ecx
     mov     ebx, dword ptr [{CRBUF:#x}]
     test    ebx, ebx

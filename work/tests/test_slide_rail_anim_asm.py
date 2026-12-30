@@ -164,9 +164,15 @@ class Rig:
         self._call(self.slide, k, color, (SCREEN_BUF, 9, x, y, 1, 1), CE, esi)
 
     def span(self, plane, stride, row, color):
+        """The columns of `row` holding `color`, ascending."""
         line = bytes(self.mu.mem_read(plane + row * stride, stride))
-        cols = [i for i, p in enumerate(line) if p == color]
-        return cols
+        n = line.count(color)
+        if not n:
+            return []
+        first, last = line.find(color), line.rfind(color)
+        if last - first + 1 == n:                       # one unbroken run: no per-byte scan
+            return list(range(first, last + 1))
+        return [first + i for i, p in enumerate(line[first:last + 1]) if p == color]
 
     def clear(self, plane, stride, top, n, c0, c1):
         for r in range(max(0, top), top + n):

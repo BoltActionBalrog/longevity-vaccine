@@ -2,7 +2,7 @@ r"""The network game's sync diagnostics EXECUTED (src\uimod\src\netsync.cpp; the
 the built uimod.dll's hooks run under Unicorn on test_artillery_101_exec.py's fake game (its Game: fake engine memory
 and functions; netsync.cpp's log pointer aimed at a recorder), each against what the game around it expects of it:
 
-  * StubNetRevealT (Thinker 5.6's reveal store, +0xDA6A3): every register and EFLAGS as they were, the two displaced
+  * StubNetRevealT (Thinker's reveal store, kNetRevealSite): every register and EFLAGS as they were, the two displaced
     stores made; for a hidden-kind attacker in a network game a line, finished when WrapBattleFight2 returns (the bit
     then: kept, cleared, or the attacker gone or moved down), and none otherwise;
   * WrapDoChecksums (do_checksums' entry): the original called with its argument; the header and the start point at
@@ -96,8 +96,8 @@ class Net(A.Game):
         self.humans(1, 2)
         self.w32(A.CURPLAYER, 1)
         self.nset(g_dcTramp=F_DC, g_synchTramp=F_SYNCH, g_upkeepNext=F_UPKEEP, g_enemyTurnNext=F_ENEMY,
-                  g_battleNext=F_BATTLE, g_destroyNext=F_DESTROY, g_tResynchLo=T_BASE + 0x670A0,
-                  g_tResynchHi=T_BASE + 0x67536)
+                  g_battleNext=F_BATTLE, g_destroyNext=F_DESTROY, g_tResynchLo=T_BASE + 0x67020,
+                  g_tResynchHi=T_BASE + 0x674B6)
         self.uc.mem_write(self.tsyms["g_tNetRevealResume"], struct.pack("<I", F_RESUME))
         self.stop_state = None
         self.battle = None               # what the fake mod_battle_fight_2 does: (atk, def, new_byte, after_fn)
@@ -124,7 +124,7 @@ class Net(A.Game):
         self.w32(BASE_COUNT, max(self.r32(BASE_COUNT), i + 1))
 
     def frame(self, atk, defending, new_byte, eflags=0x0247):
-        """Registers as Thinker has them at +0xDA6A3."""
+        """Registers as Thinker has them at kNetRevealSite."""
         from unicorn import x86_const as R
         ebp = FRAME
         self.uc.mem_write(ebp - 0xD8, struct.pack("<i", atk))
@@ -268,7 +268,7 @@ def bare_reveal(g: Net, atk, defending, new_byte, eflags=0x0247):
     start = g.frame(atk, defending, new_byte, eflags)
     g.uc.emu_start(g.tsyms["StubNetRevealT"], 0, count=200_000)
     assert g.error is None, g.error
-    assert g.stop_state is not None, "the stub did not resume at +0xDA6AC"
+    assert g.stop_state is not None, "the stub did not resume at kNetRevealResume"
     return start
 
 
@@ -472,8 +472,8 @@ def synch(g: Net, type_: int, id_: int, ret: int):
 
 
 @pytest.mark.parametrize("ret,written", [(ENGINE_RESYNCH_RET, True), (0x529B48, True), (0x529B49, False),
-                                         (0x52982B, False), (ROUTINE_RET, False), (T_BASE + 0x670A0, True),
-                                         (T_BASE + 0x67536, True), (T_BASE + 0x67537, False), (T_BASE + 0xB7997, False)])
+                                         (0x52982B, False), (ROUTINE_RET, False), (T_BASE + 0x67020, True),
+                                         (T_BASE + 0x674B6, True), (T_BASE + 0x674B7, False), (T_BASE + 0xB7E17, False)])
 def test_only_the_resynch_switch_is_written(nbuild, ret, written):
     g = Net(nbuild)
     g.w32(A.CURRENT_TURN, 12)

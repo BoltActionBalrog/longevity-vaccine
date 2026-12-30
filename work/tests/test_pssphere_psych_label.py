@@ -49,12 +49,15 @@ SWITCH, TABLE, ROW_JOIN, AFTER = 0x408C94, 0x408E94, 0x408DAC, 0x408DC5
 L_UNMOD, L_FAC, L_POLICE, L_SP, L_CAPTURED, L_STAPLED = 322, 323, 324, 327, 970, 971
 TEXT = {L_UNMOD: "Unmodified", L_FAC: "Facilities", L_POLICE: "Police", L_SP: "Secret Projects",
         L_CAPTURED: "Captured Base", L_STAPLED: "Stapled Base"}
-# Thinker 5.6 (official release; 5.5 was 0x14E10, appending with strncat): the function now
-# appends with snprintf(buffer + strnlen(buffer, 256), 256 - prev, "%s", ...).
-TH_FN = 0x14910                                  # BaseWin_draw_psych_strcat in the 5.6 release (RVA)
-TH_HAS_FAC, TH_LABEL_GET, TH_STRNLEN = 0x8C70, 0x56A60, 0xF2D70   # RVAs, run as Thinker's own code under Unicorn
-TH_STRCMP, TH_SNPRINTF, TH_PCT_S = 0x713F98A0, 0x713FF990, 0x7141C212   # msvcrt strcmp thunk, mingw snprintf, "%s"
-TH_CONF_RBI, TH_CUR_ID_PTR, TH_BASES_PTR, TH_LABELS_PTR, TH_FMT = 0x7141AA18, 0x7141D2C0, 0x71419930, 0x7141CD64, 0x7141A060
+# Thinker 5.6.2 (official release; the function is 5.6's byte for byte -- all 87 instructions, only the addresses differ
+# -- moved from 0x14890 in 5.6.1 and 0x14910 in 5.6; 5.5 was 0x14E10, appending with strncat): it appends with
+# snprintf(buffer + strnlen(buffer, 256), 256 - prev, "%s", ...).
+# (5.6.1: 0x14890; 0x8C90, 0x569E0, 0xF32B0; 0x713F9DE0, 0x713FFED0, 0x7141C212; 0x7141AA18, 0x7141D2C4, 0x71419930,
+#  0x7141CD68, 0x7141A060)
+TH_FN = 0x149A0                                  # BaseWin_draw_psych_strcat in the 5.6.2 release (RVA)
+TH_HAS_FAC, TH_LABEL_GET, TH_STRNLEN = 0x8C50, 0x56C20, 0xFACB0   # RVAs, run as Thinker's own code under Unicorn
+TH_STRCMP, TH_SNPRINTF, TH_PCT_S = 0x714017E0, 0x714078D0, 0x71424212   # msvcrt strcmp thunk, mingw snprintf, "%s"
+TH_CONF_RBI, TH_CUR_ID_PTR, TH_BASES_PTR, TH_LABELS_PTR, TH_FMT = 0x71422AD8, 0x714252F4, 0x714219FC, 0x71424D68, 0x71422120
 
 
 def _code(text: str) -> str:
@@ -172,7 +175,7 @@ def test_the_site_has_one_owner_in_our_tree():
 
 # ---------------------------------------------------------------------------------------------- 2. Thinker
 @pytest.fixture(scope="module")
-def thinker(need_local) -> dict:
+def thinker(need_local, thinker_clone) -> dict:
     src = need_local(T.THINKER_SRC / "patch.cpp", "the Thinker source clone (refs/thinker)").parent
     return T.load_thinker(src)
 
@@ -189,7 +192,7 @@ def test_thinker_writes_the_call_and_both_jumps_in_every_mode(thinker):
         assert others == []
 
 
-def test_thinker_source_prints_what_the_squash_assumes(need_local):
+def test_thinker_source_prints_what_the_squash_assumes(need_local, thinker_clone):
     """The rule KeepOwn mirrors and the countdown it must leave alone, as Thinker 5.6's source states them (5.5 appended
     with strncat and wrote the countdown at the buffer's start; the buffer arrives empty, so the text is the same)."""
     src = need_local(T.THINKER_SRC / "basewin.cpp", "the Thinker source clone (refs/thinker)").read_text(encoding="utf-8")
@@ -241,10 +244,10 @@ def test_the_release_function_makes_the_tests_keepown_mirrors(th_dll):
     h = lambda rva: f"0x{base + rva:x}"
     for needle in ["mov dword ptr [esp + 4], 0x100 | mov dword ptr [esp], esi | call " + h(TH_STRNLEN),
                    "mov ebx, eax | mov eax, 0x100 | sub eax, ebx | mov edi, eax",
-                   f"mov eax, dword ptr [0x{TH_CONF_RBI:x}] | test eax, eax | je {h(0x149C0)}",
-                   f"mov eax, dword ptr [0x{TH_CUR_ID_PTR:x}] | mov eax, dword ptr [eax] | test eax, eax | js {h(0x149C0)}",
+                   f"mov eax, dword ptr [0x{TH_CONF_RBI:x}] | test eax, eax | je {h(TH_FN + 0xB0)}",
+                   f"mov eax, dword ptr [0x{TH_CUR_ID_PTR:x}] | mov eax, dword ptr [eax] | test eax, eax | js {h(TH_FN + 0xB0)}",
                    f"imul ebp, eax, 0x134 | add ebp, dword ptr [0x{TH_BASES_PTR:x}]",
-                   f"cmp byte ptr [ebp + 8], 0 | jne {h(0x149F0)}",
+                   f"cmp byte ptr [ebp + 8], 0 | jne {h(TH_FN + 0xE0)}",
                    "mov dword ptr [esp + 4], eax | mov dword ptr [esp], 0x17 | call " + h(TH_HAS_FAC),
                    "movzx esi, byte ptr [ebp + 7]",
                    "mov dword ptr [esp], 0x3ca | call " + h(TH_LABEL_GET), "mov dword ptr [esp], 0x3cb | call " + h(TH_LABEL_GET),
@@ -343,7 +346,7 @@ def _target_line(b: bytes, at: int, op: int, lo: int, hi: int) -> str:
 def test_branch_target_is_the_rel32_decode_inside_the_range(keep_raw):
     import random
     rng = random.Random(0x408DBD)
-    lo, hi = 0x71300000, 0x714DB000                      # thinker.dll 5.6's image
+    lo, hi = 0x71300000, 0x714DB000                      # the pinned thinker.dll's image
     cases = []
     for at, op in [(0x4EB560, 0xE9), (0x4EC3B0, 0xE9), (SITE, 0xE8)]:
         for t in (lo, lo + 1, base_fn := lo + TH_FN, hi - 1, hi, hi + 1, lo - 1, 0x10000000, 0x645470, at, at + 5, 0):

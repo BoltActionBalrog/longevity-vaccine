@@ -10,6 +10,7 @@ import hashlib
 import http.server
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -94,7 +95,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 def server():
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     srv.ranges = []                         # the Range header of every request, in order
-    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    # poll_interval: shutdown() blocks until the serve loop's next poll (0.5 s by default)
+    t = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
     t.start()
     url = f"http://127.0.0.1:{srv.server_address[1]}"
     _SERVERS[url] = srv
@@ -225,15 +227,33 @@ def test_a_resume_answered_with_the_whole_files_length_restarts_not_sticks(serve
     assert _ranges(server) == ["bytes=1000-", None]
 
 
+class _RecordedSleep:
+    """Stands in for the name `time` inside fetch.py: sleep() records the delay and returns at once, everything
+    else is the real module's. The real time.sleep is untouched, so the server thread and every other module keep
+    it."""
+
+    def __init__(self):
+        self.slept = []
+
+    def sleep(self, seconds):
+        self.slept.append(seconds)
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
 def test_a_server_that_answers_every_request_416_fails_cleanly_and_bounded(server, allow_http,
-                                                                          tmp_path):
+                                                                          tmp_path, monkeypatch):
     dest = tmp_path / "pack.zip"
     dest.with_suffix(".zip.part").write_bytes(BODY[:1000])
     _ranges(server)
+    clock = _RecordedSleep()
+    monkeypatch.setattr(fetch, "time", clock)
     with pytest.raises(fetch.FetchError):
         fetch.download(f"{server}/pack.zip?always416=1", dest, sha256=DIGEST, max_attempts=3)
     seen = _ranges(server)
     assert seen == ["bytes=1000-", None, None, None], seen
+    assert clock.slept == [2, 4], "the back-off between the three attempts: 2 s, then 4 s, none after the last"
     assert not dest.with_suffix(".zip.part").exists(), "the stuck partial must be gone"
 
 

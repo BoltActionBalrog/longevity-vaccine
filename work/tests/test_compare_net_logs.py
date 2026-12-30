@@ -262,6 +262,18 @@ def test_unit_dump_diff(tmp_path):
     assert any(x.startswith("UNIT DUMP: unit 3: host owner=1 ") and "client owner=5 " in x for x in out)
 
 
+def test_unit_dump_ignores_the_activating_machines_state_bit(tmp_path):
+    def dump(state):
+        return ["[uimod] netsync: turn 8 unit dump (one-shot: the first checksum difference this session, against "
+                "faction 2's): 2 units as they stood at this turn's engine checksum"] + [
+            f"[uimod] netsync: turn 8 unit {i}: owner=1 unit=2 at {i},{i} state={state if i == 1 else '00000200'} "
+            f"flags=0000 order=0 wp=0,0 moves=0 damage=0 morale=0 vis=00 home=-1" for i in range(2)]
+    code, out = run(tmp_path, game(True, extra={8: dump("04000200")}), game(False, extra={8: dump("00000200")}))
+    assert any(x.startswith("UNIT DUMP: turn 8: 0 of 2 units differ (1 more only in what each machine keeps") for x in out)
+    code, out = run(tmp_path, game(True, extra={8: dump("08000200")}), game(False, extra={8: dump("00000200")}))
+    assert "UNIT DUMP: turn 8: 1 of 2 units differ" in out
+
+
 def test_the_last_network_game_is_used(tmp_path):
     """An earlier launch AND an earlier game in the same launch: only the last game's lines count."""
     earlier = game(True, turns=(1,), mask="00000001")

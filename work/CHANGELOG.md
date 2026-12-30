@@ -1,5 +1,26 @@
 # Longevity Vaccine — Changelog
 
+## 1.0.4
+
+### Thinker Mod
+- Longevity Vaccine now supports Thinker Mod 5.6.2. Updating Longevity Vaccine will offer to update your Thinker version. If you would like to install Thinker but don't have it yet, run the Longevity Vaccine installer by hand. The Long Range Fire and Artillery Duel fixes keep working under it. Credit to matikij.
+
+### UI fixes
+- The unit row at the bottom of the HUD console can no longer lose its gold frame line after closing certain menus.
+- The HUD console can no longer keep a stray edge of the base screen after a window slides shut at certain resolutions.
+- The HUD console's gold frame lines, panel frames and MENU/COMMLINK buttons now line up and keep an even thickness at every resolution. Parts of them are no longer missing.
+- With a report screen open (F2 - F8), the console no longer shows a doubled frame line at certain resolutions.
+
+### Base-game fixes
+- Fixed cases where clients in a network game could sometimes disagree about which alien sea units spawned, and what was being built in an AI-controlled base with no units garrisoned.
+- Fixed a network game freezing when an artillery unit was set to Automate Unit or Place Unit On Alert next to an empty enemy square.
+- Automated and AI artillery no longer skips its first bombardment after you start the game and load a save; in the base game this could also keep the turn from ending.
+- The base screen's production box no longer shows a stray dot at its top-left corner.
+- The HUD's panel frames no longer turn green after you close one of the F2 to F8 report screens.
+
+### Linux (Wine / Proton)
+- Scrolling the map by moving the pointer to the edge of the screen or window no longer freezes the game under Proton. Credit to matikij.
+
 ## 1.0.3
 
 ### Thinker Mod

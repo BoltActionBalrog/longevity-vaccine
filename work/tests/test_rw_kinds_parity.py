@@ -59,6 +59,7 @@ DETOURS = [
     (0x4AC767, 5, "t_rwk_intel_lbr_r", 0x4AC76C), (0x4A3046, 8, "t_rwk_intel_blocky", 0x4A304E),
     (0x45D4AE, 40, "t_slide_rail_a", 0x45D4D6),
     (0x45DA07, 33, "t_slide_rail_a2", 0x45DA28), (0x45D7FD, 17, "t_slide_rail_s1", 0x45D80E), (0x45D87A, 20, "t_slide_rail_s2", 0x45D88E),
+    (0x45D5D7, 7, "t_slide_cover_s", 0x45D5DE), (0x45DB72, 7, "t_slide_cover_h", 0x45DB79),
 ]
 EBP = SP0 - 0x1000
 
@@ -158,7 +159,8 @@ def test_detour_sites_end_on_instruction_boundaries_of_the_pristine_exe():
 @pytest.mark.parametrize("va,ln,thunk,resume", DETOURS)
 def test_detour_identity_at_16_vs_pristine_bytes(va, ln, thunk, resume):
     """g=16: the cave must leave every register + the stack + the written field exactly as the displaced
-    pristine instructions do (edi after t_rwk_proj_rowy excepted: redefined at 0x49EEA5 before any read)."""
+    pristine instructions do (edi after t_rwk_proj_rowy excepted: redefined at 0x49EEA5 before any read;
+    eax after t_slide_cover_*: the next instruction calls Win_flip_rect_2, which loads eax at 0x5ECFF1 unread)."""
     e = Emu(16)
     esp = SP0 - 8 if thunk.endswith("gov_split1") else SP0
     regs = _seed(e, thunk)
@@ -169,6 +171,8 @@ def test_detour_identity_at_16_vs_pristine_bytes(va, ln, thunk, resume):
     got = _run_cave(e, VA[thunk], resume, regs, esp)
     if thunk.endswith("rowy"):
         want.pop("edi"); got.pop("edi")
+    if "slide_cover" in thunk:
+        want.pop("eax"); got.pop("eax")
     assert got == want
 
 
@@ -807,7 +811,7 @@ def test_detour_covered_rows_are_dropped_and_inside_their_caves():
 
 def test_kinds_sites_pristine_bytes_and_count():
     sites = [x for x in AR.site_list(VA) if x["group"] == "rw_scale_kinds"]
-    assert len(sites) == 11 + 4 + 32 + 5 + 5 + 2 + 5 + 2 + 6 + 4 + 14 + 4 + 1 + 5 + 4 + 13 + 1 + 1 + 6 + 24 + 1   # 2026-10-18 fix 9: +1 strip anchor detour (t_rwk_stripanchor, law rw_strip_anchor); 2026-10-17 console chain: +24 d528 boxes -> t_rw_rowframe (AR.D528_SITES); 2026-10-17: +6 tab-pair v2 detours (ops tab box w, BEST BASES list x/w, governor list cursor, F6 / F4-mode tab row w); 2026-10-11: +1 ListBox_close report text pad (t_lb_textpad); v18: +1 units row advance (t_rwk_units_rowstep); v17: +6 console title insets + 7 ListBox R/B insets (CALL helpers); v2: +6 specialist faces, +4 bases row caves; v3: +14 console frames; v8: +4 blink stamps; v13: +1 blink tile stash; v16: +5 intel PROFILE (portrait, console title inset, 2 ListBox R/B insets, POLITICS block clamp); +4 slide_show / slide_hide outer rail row cells + the 2 settled-draw descales (the observer-faction detour was withdrawn: ReportIf_activate already sets it)
+    assert len(sites) == 11 + 4 + 32 + 5 + 5 + 2 + 5 + 2 + 6 + 4 + 14 + 4 + 1 + 5 + 4 + 13 + 1 + 1 + 6 + 24 + 1 + 2   # 2026-12-23: +2 slide strip covers (t_slide_cover_s / _h, law slide_strip_cover_h); 2026-10-18 fix 9: +1 strip anchor detour (t_rwk_stripanchor, law rw_strip_anchor); 2026-10-17 console chain: +24 d528 boxes -> t_rw_rowframe (AR.D528_SITES); 2026-10-17: +6 tab-pair v2 detours (ops tab box w, BEST BASES list x/w, governor list cursor, F6 / F4-mode tab row w); 2026-10-11: +1 ListBox_close report text pad (t_lb_textpad); v18: +1 units row advance (t_rwk_units_rowstep); v17: +6 console title insets + 7 ListBox R/B insets (CALL helpers); v2: +6 specialist faces, +4 bases row caves; v3: +14 console frames; v8: +4 blink stamps; v13: +1 blink tile stash; v16: +5 intel PROFILE (portrait, console title inset, 2 ListBox R/B insets, POLITICS block clamp); +4 slide_show / slide_hide outer rail row cells + the 2 settled-draw descales (the observer-faction detour was withdrawn: ReportIf_activate already sets it)
     assert all(x["new"].endswith("{rel32:t_rwk_boxhalf}") for x in sites if ".box" in x["id"] and ".boxforce" not in x["id"])   # v2: the 32 K-frames through the half-open wrapper
     faces = [x for x in sites if x["id"].startswith("ReportWin_draw_bases.face_") and x["id"][-1] in "abcdefgh"]   # not the face_y detour
     assert len(faces) == 8 and all(x["new"] == "E8 {rel32:t_rwk_face_blit}" for x in faces)   # v4/v5: full-coverage bilinear

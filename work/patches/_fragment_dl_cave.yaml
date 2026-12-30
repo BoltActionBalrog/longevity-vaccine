@@ -72,7 +72,7 @@
         bytes: "FF 0D {abs32:g_popup_active} FF 25 0C 3E A3 00"
       - id: t_cr_snap_dl
         offset: 0x22e60
-        bytes: "83 3D {abs32:g_popup_scale_num} 10 0F 8E A3 00 00 00 83 7C 24 04 00 0F 84 98 00 00 00 60 A1 A8 F5 7A 00 48 A3 {abs32:g_cr_L} 8B 15 B0 F5 7A 00 89 15 {abs32:g_cr_R} 8B 0D D4 F5 7A 00 83 C1 02 89 0D {abs32:g_cr_B} 8B 1D {abs32:g_cr_buf} 85 DB 75 26 89 D0 2B 05 {abs32:g_cr_L} 0F AF C1 6A 04 68 00 30 00 00 50 6A 00 FF 15 34 91 66 00 85 C0 74 47 A3 {abs32:g_cr_buf} 89 C3 8B 35 B8 EC 7A 00 85 F6 74 36 03 35 {abs32:g_cr_L} 89 DF 8B 15 {abs32:g_cr_R} 2B 15 {abs32:g_cr_L} 8B 2D {abs32:g_cr_B} 56 57 89 D1 F3 A4 5F 5E 03 35 0C F1 7A 00 01 D7 4D 75 ED E8 75 41 FF FF 0F 1F 40 00 61 E9 4B 31 A0 FF"
+        bytes: "83 3D {abs32:g_popup_scale_num} 10 0F 8E A3 00 00 00 83 7C 24 04 00 0F 84 98 00 00 00 60 A1 D0 F5 7A 00 90 A3 {abs32:g_cr_L} 8B 15 B0 F5 7A 00 89 15 {abs32:g_cr_R} 8B 0D E8 EC 7A 00 F7 D9 90 89 0D {abs32:g_cr_B} 8B 1D {abs32:g_cr_buf} 85 DB 75 26 89 D0 2B 05 {abs32:g_cr_L} 0F AF C1 6A 04 68 00 30 00 00 50 6A 00 FF 15 34 91 66 00 85 C0 74 47 A3 {abs32:g_cr_buf} 89 C3 8B 35 B8 EC 7A 00 85 F6 74 36 03 35 {abs32:g_cr_L} 89 DF 8B 15 {abs32:g_cr_R} 2B 15 {abs32:g_cr_L} 8B 2D {abs32:g_cr_B} 56 57 89 D1 F3 A4 5F 5E 03 35 0C F1 7A 00 01 D7 4D 75 ED E8 75 41 FF FF 0F 1F 40 00 61 E9 4B 31 A0 FF"
       - id: t_dl_rf1
         offset: 0x22f20
         bytes: "51 B9 4B 00 00 00 0F AF 0D {abs32:g_popup_scale_num} 8D 0C 4D 0F 00 00 00 C1 F9 05 01 C8 59 89 4D A8 E9 FC 22 A0 FF"

@@ -32,8 +32,8 @@ Scenes: random coastlines and the audit's neighbour layouts around one tile (one
 ocean to the left with land above-left -- where a coast-coverage rule cut dry-land art -- lakes, a lone island).
 Zooms: the engine's index path (-7, -6, 0, 6) and PRACX's num/den (40/16 = 2.5x, 88/16 = 5.5x: the 4K range, through
 the baked zoom-cap thunk).
-Cost: boot + load_terrain ~3 s per worker; a random-map case 1-12 s (five renders), a layout case about 1 s, an
-island 2-10 s (the 5.5x canvas is 3.9K x 2K).
+Cost: boot + load_terrain ~3 s per worker; a random-map case 0.5-4 s (five renders), a layout case 0.2-2.5 s, an
+island 0.5-6 s (the 5.5x canvas is 3.9K x 2K).
 """
 from __future__ import annotations
 
@@ -307,7 +307,7 @@ def test_partial_redraw_keeps_shore_records(engine, seed, num, terrain):
 def test_dense_wide_coast(engine):
     """Zoomed out (index -4) over a wide, overlay-dense coast: well over a hundred shore tiles are recorded in one pass.
     Claims 1-4 hold, and the records stay within budget. (A fixed pool of a dozen records leaves ~30 px of overlay on
-    shore water here: a record goes before the overlay tile below it is drawn.) ~7 s: five renders of 320 tiles."""
+    shore water here: a record goes before the overlay tile below it is drawn.) ~3 s: five renders of 320 tiles."""
     W, H = 40, 16
     land = C.random_land(9, W, H, 0.6)
     lm = {t: (C.LM_GEOTHERMAL if (t[0] // 2 + t[1]) % 2 else C.LM_URANIUM) for t in land}

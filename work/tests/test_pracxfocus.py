@@ -7,7 +7,8 @@ Win32 windows laid out like PRACX's (game window, PRACXSettingsWnd child, button
 drives OnMessage through each case; the Wine close is emulated by clearing focus after the destroy (Windows itself
 hands focus back), so it shows the fix reacts to Wine's end state, not that Wine reaches it. One exe, one run, one
 line per case. Not covered here: pracxfocus.cpp's hook glue (PM_REMOVE gate, g_game_hwnd address, logging) -- the
-in-game check covers that (user-verified 2026-11-13 on Windows).
+in-game check covers that (user-verified 2026-11-13 on Windows). The self-test's cases are skipped under
+LV_NO_WINDOW_TESTS=1 (no_window.py).
 """
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ import pytest
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 import cpp_harness  # noqa: E402
+import no_window  # noqa: E402
 
 CASES = [
     "restore", "focused_noop", "other_child_untouched", "panel_open_noop", "other_active_noop", "no_game_noop",
@@ -32,6 +34,7 @@ CASES = [
 def results() -> dict[str, str]:
     if not cpp_harness.have_toolchain():
         pytest.skip("Visual Studio x86 toolchain not available")
+    no_window.skip_if_on("makes windows off-screen and moves the focus between them")
     exe = cpp_harness.build(ROOT / "tests" / "pracxfocus_selftest.cpp", "pracxfocus_selftest_")
     r = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
     lines = dict(l.split("=", 1) for l in r.stdout.splitlines() if "=" in l)

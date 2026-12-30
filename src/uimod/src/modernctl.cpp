@@ -40,8 +40,10 @@
 #include "modernctl.h"
 #include "mapgate.h"
 #include "praxdrag.h"
+#include "thinkerport.h"
 #include "uimodlog.h"
 
+#include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -210,6 +212,17 @@ const BYTE kStatusHideBytes[10]    = { 0xB9, 0x18, 0x71, 0x93, 0x00, 0xE8, 0x09,
 constexpr uintptr_t kVA_CenterClear = 0x46B2A5, kVA_CenterDest = 0x46B2F2;
 const BYTE kCenterClearBytes[12] = { 0x6A, 0x09, 0xB9, 0x18, 0x71, 0x93, 0x00, 0xE8, 0xA6, 0x9F, 0x16, 0x00 };   // push 9; mov ecx,overlay; call GraphicWin_clear  (@0x46B29E)
 const BYTE kCenterDestBytes[5]   = { 0xE8, 0xF9, 0x98, 0x04, 0x00 };                                               // call draw_my_dest
+// UNDER THINKER 5.6.2 the engine's MapWin_set_center is dead past its entry: Thinker runs its own (mapwin.cpp) and
+// calls it directly, so both calls above never run and neither does a stub in their place. Thinker's function makes
+// the same pair from ONE read of g_dest_line_veh 0x6874C4 (the unit whose route the overlay shows, -1 none; written
+// by draw_my_dest and the status window, read by set_center alone -- the engine's five references and Thinker's
+// one, counted 2026-12-20): `dest = *dword_6874C4; if (dest >= 0 && ...) GraphicWin_fill(overlay, 9); ...;
+// if (dest >= 0) draw_my_dest(dest);`. So while the hover owns the overlay, the hook at the entry of Thinker's
+// function (thinkerport.cpp) holds that global at a negative value of its own for the length of the call -- both
+// calls stand aside, exactly as the two stubs make them -- and the hook at its return puts the value back unless
+// something wrote the global in between (nothing does; a write would be kept).
+constexpr uintptr_t kVA_DestLineVeh = 0x6874C4;
+constexpr int kDestLineHeld = static_cast<int>(0x80000001);   // negative, and never a value the engine writes (-1 or a unit id)
 // go_timer's view-mode unit rule, which PickUnit ports: its veh_find / veh_selectable calls.
 const BYTE kGoTimerFind[5] = { 0xE8, 0x15, 0x1A, 0x0B, 0x00 };   // 0x50F296 call veh_find
 const BYTE kGoTimerSel[5]  = { 0xE8, 0x72, 0x27, 0x0B, 0x00 };   // 0x50F2A9 call veh_selectable
@@ -244,7 +257,10 @@ DWORD g_movePostedAt = 0;         // when; the latch expires after 500 ms (a mov
 int*  g_hoverTries = nullptr;     // ModernCtlPoll's "posts owed after a unit change" counter, zeroed when the wrapper runs
 int  g_hoverOrigin[4] = { 0, 0, 0, 0 };   // map centre + pixel offsets the line was last drawn for
 BYTE* g_vehs = nullptr;           // the live unit array (stock 0x952828, or Thinker's)
-bool g_camOk = false;             // the camera sites checked out and are detoured
+bool g_camOk = false;             // the camera sites checked out and are detoured (KeepView / StubBaseCenter act only then)
+bool g_thinkerCenter = false;     // thinker.dll runs its own MapWin_set_center: the engine's is dead past its entry
+bool g_centerHoverOk = false;     // set_center stands aside for the hover line (the engine's two sites, or Thinker's function)
+int  g_destLineSaved = -1;        // g_dest_line_veh while the hook holds it
 int  g_clickKeepsView = kClickKeepsViewDefault;
 int  g_baseKeepsView = kBaseCloseKeepsViewDefault;
 bool g_inLeftClick = false;       // inside the map's left-click handler (the set_center stub reads it)
@@ -474,6 +490,22 @@ __declspec(naked) void StubOverlayClear()    // thiscall(ecx = the overlay, colo
     }
 }
 
+// The same pair inside THINKER'S MapWin_set_center (see kVA_DestLineVeh): at its entry and at its return.
+int __cdecl OnThinkerSetCenterHover(void* self, int*)
+{
+    if (!g_hoverOwned || self != Console()) return 0;
+    const int shown = Rd<int>(kVA_DestLineVeh);
+    if (shown < 0) return 0;                 // no route shown (both calls are skipped anyway), or held by an outer call
+    g_destLineSaved = shown;
+    Wr<int>(kVA_DestLineVeh, kDestLineHeld);
+    return 1;
+}
+
+void __cdecl OnThinkerSetCenterLeft()
+{
+    if (Rd<int>(kVA_DestLineVeh) == kDestLineHeld) Wr<int>(kVA_DestLineVeh, g_destLineSaved);
+}
+
 // ---- S6: the camera options ---------------------------------------------------------------------------------
 // MapWin_set_center(x, y, flag) called from inside the map's left-click handler with the option on keeps the view
 // (StubSetCenter then passes this map's CURRENT centre, so the engine skips only its redraw; TutWin_reset and the
@@ -481,9 +513,12 @@ __declspec(naked) void StubOverlayClear()    // thiscall(ecx = the overlay, colo
 // every such call targets the clicked tile (the four MapWin_click sites, Console_activate's focus), which is on
 // screen by definition -- including a base half off the edge, which the engine's RenderTileBounds test calls
 // "off screen" (2026-10-07: an edge base still recentred under that test).
+// Only while the camera install stands (g_camOk): a hook or a site that went in before a LATER camera write failed
+// stays where it is (a port hook cannot be taken back, and a written site is not unwritten), and the log then says
+// both options are disabled -- so neither may act. Both the engine's stub and Thinker's port hook ask here.
 int __cdecl KeepView(int, int)
 {
-    return g_clickKeepsView && g_inLeftClick ? 1 : 0;
+    return g_camOk && g_clickKeepsView && g_inLeftClick ? 1 : 0;
 }
 
 __declspec(naked) void StubSetCenter()       // thiscall(this, x, y, flag) RET 0xC; entered by the jmp at 0x46B1F0
@@ -517,12 +552,28 @@ __declspec(naked) void StubSetCenter()       // thiscall(this, x, y, flag) RET 0
 __declspec(naked) void StubBaseCenter()      // in place of both closing `call Console_center` sites (no args)
 {
     __asm {
+        cmp  byte ptr [g_camOk], 0           // (the first base site written, the second refused: not in force)
+        je   orig
         cmp  byte ptr [g_baseKeepsView], 0
         jne  skip
+    orig:
         jmp  dword ptr [g_consoleCenter]
     skip:
         ret
     }
+}
+
+// The same at the entry of THINKER'S MapWin_set_center (thinkerport.cpp), which every caller passes: its own
+// direct calls (MapWin_focus, its click and scroll code) and the engine's through the engine entry's jump. Its
+// function recentres only when the wrapped centre changes, as the engine's does, so the current centre keeps the view.
+int __cdecl OnThinkerSetCenterCamera(void* self, int* args)
+{
+    if (g_inLeftClick && KeepView(args[0], args[1])) {
+        const BYTE* mw = static_cast<const BYTE*>(self);
+        args[0] = RdP<int>(mw + 0x1DD9C);    // this->centre x
+        args[1] = RdP<int>(mw + 0x1DDA0);    // this->centre y
+    }
+    return 0;
 }
 
 // After a release on the map: a capture the map still holds with nothing dragging or armed is a paint press's
@@ -1147,8 +1198,15 @@ bool InstallSites()
     if (!WriteBranch(kVA_StatusDrawDest, 0xE8, reinterpret_cast<void*>(&StubDrawMyDest), 5)) return false;
     if (!WriteBranch(kVA_StatusHide, 0xE8, reinterpret_cast<void*>(&StubOverlayHide), 5)) return false;
     g_gwinClear = At(kVA_GWinClear);
-    if (!WriteBranch(kVA_CenterClear, 0xE8, reinterpret_cast<void*>(&StubOverlayClear), 5)) return false;
-    if (!WriteBranch(kVA_CenterDest, 0xE8, reinterpret_cast<void*>(&StubDrawMyDest), 5)) return false;
+    g_thinkerCenter = ThinkerOwnsEngineFunction(kPortSetCenter);
+    if (g_thinkerCenter) {
+        // the engine's two sites are dead code: the pair stands aside inside Thinker's own function instead
+        g_centerHoverOk = ThinkerPortHook(kPortSetCenter, &OnThinkerSetCenterHover, &OnThinkerSetCenterLeft);
+    } else {
+        if (!WriteBranch(kVA_CenterClear, 0xE8, reinterpret_cast<void*>(&StubOverlayClear), 5)) return false;
+        if (!WriteBranch(kVA_CenterDest, 0xE8, reinterpret_cast<void*>(&StubDrawMyDest), 5)) return false;
+        g_centerHoverOk = true;
+    }
     DWORD old;
     if (!VirtualProtect(vt, 0x60, PAGE_READWRITE, &old)) return false;
     WrP<FGwXY>(vt + kSlotMove, &HoverMouseMove);
@@ -1162,19 +1220,38 @@ bool InstallSites()
 }
 
 // The camera options' two sites (after the vtable wrappers, whose +0x4C bracket the set_center stub reads).
-bool InstallCamera()
+// What stopped the install, for its log line (kCamOk: nothing did).
+enum CameraResult { kCamOk, kCamBytes, kCamPort, kCamWrite };
+
+CameraResult InstallCamera()
 {
-    if (memcmp(At(kVA_SetCenter), kSetCenterBytes, sizeof kSetCenterBytes) != 0 ||
+    if ((!g_thinkerCenter && memcmp(At(kVA_SetCenter), kSetCenterBytes, sizeof kSetCenterBytes) != 0) ||
         memcmp(At(kVA_BaseExitCenter), kBaseExitCenterBytes, sizeof kBaseExitCenterBytes) != 0 ||
         memcmp(At(kVA_BaseButtonCenter), kBaseButtonCenterBytes, sizeof kBaseButtonCenterBytes) != 0 ||
         memcmp(At(kVA_ConsoleCenter), kConsoleCenterBytes, sizeof kConsoleCenterBytes) != 0)
-        return false;
+        return kCamBytes;
     g_setCenterResume = At(kVA_SetCenterResume);
     g_consoleCenter = At(kVA_ConsoleCenter);
-    if (!WriteBranch(kVA_SetCenter, 0xE9, reinterpret_cast<void*>(&StubSetCenter), 5)) return false;
-    if (!WriteBranch(kVA_BaseExitCenter, 0xE8, reinterpret_cast<void*>(&StubBaseCenter), 5)) return false;
-    if (!WriteBranch(kVA_BaseButtonCenter, 0xE8, reinterpret_cast<void*>(&StubBaseCenter), 5)) return false;
-    return true;
+    if (g_thinkerCenter) {
+        // Thinker runs its own MapWin_set_center and calls it directly: the option sits at the entry of ITS function
+        if (!ThinkerPortHook(kPortSetCenter, &OnThinkerSetCenterCamera, nullptr)) return kCamPort;
+    } else if (!WriteBranch(kVA_SetCenter, 0xE9, reinterpret_cast<void*>(&StubSetCenter), 5)) {
+        return kCamWrite;
+    }
+    if (!WriteBranch(kVA_BaseExitCenter, 0xE8, reinterpret_cast<void*>(&StubBaseCenter), 5)) return kCamWrite;
+    if (!WriteBranch(kVA_BaseButtonCenter, 0xE8, reinterpret_cast<void*>(&StubBaseCenter), 5)) return kCamWrite;
+    return kCamOk;
+}
+
+// One formatted line, written with DebugLog off as well (a stand-down or a failure).
+void Logf(const char* fmt, ...)
+{
+    char buf[400];
+    va_list ap;
+    va_start(ap, fmt);
+    _vsnprintf_s(buf, sizeof buf, _TRUNCATE, fmt, ap);
+    va_end(ap);
+    UimodLog(buf);
 }
 
 } // namespace
@@ -1214,8 +1291,31 @@ void InstallModernControls()
     if (!g_pickOk) UimodLog("[uimod] modernctl: pick byte check FAILED (MapWin_click 0x46D758/0x46E11F/0x46E1AF, right_down 0x46EC62) -> a right click does not complete a P/target pick\n");
     g_clickKeepsView = GetPrivateProfileIntA("UIMod", "ClickKeepsView", kClickKeepsViewDefault, ini) != 0 ? 1 : 0;
     g_baseKeepsView = GetPrivateProfileIntA("UIMod", "BaseCloseKeepsView", kBaseCloseKeepsViewDefault, ini) != 0 ? 1 : 0;
-    g_camOk = InstallCamera();
-    if (!g_camOk) {
+    // The hover pair's refusal is read before the camera install asks the port again (the cause is the port's last).
+    const char* const hoverWhy = g_thinkerCenter && !g_centerHoverOk ? ThinkerPortRefusal(kPortSetCenter) : "";
+    const CameraResult cam = InstallCamera();
+    g_camOk = cam == kCamOk;
+    // Both camera options go off together: Preferences shows them as one pair (Click Keeps View needs the
+    // set_center hook; Base Close Keeps View's two sites are not written once anything before them failed).
+    if (cam == kCamPort) {
+        Logf("[uimod] modernctl: Thinker runs its own MapWin_set_center and the camera option is not hooked at its entry "
+             "(%s) -> both camera options disabled (Click Keeps View needs that hook; Base Close Keeps View is its "
+             "pair in Preferences and its two sites 0x41A600 / 0x41D6A3 are left unwritten)\n",
+             ThinkerPortRefusal(kPortSetCenter));
+    } else if (cam == kCamWrite) {
+        UimodLog("[uimod] modernctl: camera install FAILED: Windows refused a write to a camera site -> both camera "
+                 "options disabled\n");
+    } else if (cam == kCamBytes && g_thinkerCenter) {
+        // 0x46B1F0 is Thinker's jump here and is not one of the checks: only the sites that are get dumped
+        char m[256];
+        const BYTE* b = At(kVA_BaseExitCenter); const BYTE* d = At(kVA_BaseButtonCenter); const BYTE* c = At(kVA_ConsoleCenter);
+        wsprintfA(m, "[uimod] modernctl: camera install FAILED (unexpected bytes) -> both camera options disabled; live bytes"
+                     " %06X=%02X %02X %02X %02X %02X %06X=%02X %02X %02X %02X %02X 515400=%02X %02X %02X %02X %02X %02X %02X\n",
+                  static_cast<unsigned>(kVA_BaseExitCenter), b[0], b[1], b[2], b[3], b[4],
+                  static_cast<unsigned>(kVA_BaseButtonCenter), d[0], d[1], d[2], d[3], d[4],
+                  c[0], c[1], c[2], c[3], c[4], c[5], c[6]);
+        UimodLog(m);
+    } else if (cam == kCamBytes) {
         char m[256];
         const BYTE* a = At(kVA_SetCenter); const BYTE* b = At(kVA_BaseExitCenter); const BYTE* c = At(kVA_ConsoleCenter);
         wsprintfA(m, "[uimod] modernctl: camera install FAILED -> camera options disabled; live bytes 46B1F0=%02X %02X %02X %02X %02X"
@@ -1223,6 +1323,15 @@ void InstallModernControls()
                   a[0], a[1], a[2], a[3], a[4], b[0], b[1], b[2], b[3], b[4], c[0], c[1], c[2], c[3], c[4], c[5], c[6]);
         UimodLog(m);
     }
+    if (g_thinkerCenter && !g_centerHoverOk)
+        Logf("[uimod] modernctl: Thinker runs its own MapWin_set_center and the hover line's stand-aside is not hooked "
+             "at its entry (%s) -> the hover line can blink while the map recentres\n", hoverWhy);
+    else if (g_thinkerCenter && g_camOk)
+        UimodDbg("[uimod] modernctl: Thinker runs its own MapWin_set_center -> the hover line's stand-aside and the camera "
+                 "option sit at the entry of Thinker's function; the engine's sites 0x46B2A5 / 0x46B2F2 / 0x46B1F0 are left alone\n");
+    else if (g_thinkerCenter)
+        UimodDbg("[uimod] modernctl: Thinker runs its own MapWin_set_center -> the hover line's stand-aside sits at the "
+                 "entry of Thinker's function; the engine's sites 0x46B2A5 / 0x46B2F2 are left alone\n");
     if (g_rightDrag && !RightClickDragAvailable()) {
         UimodLog("[uimod] modernctl: PRACX drag sites unavailable -> Right-Click Drags to Move forced off\n");
         g_rightDrag = 0;

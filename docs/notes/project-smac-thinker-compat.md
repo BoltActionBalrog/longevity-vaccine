@@ -46,7 +46,7 @@ Never test on the live install ([[feedback-never-test-installer-on-live-game]]).
 Related: [[project-smac-win11-24h2-fix]], [[project-smac-punishment-sphere]], [[project-smac-riot-defection-fix]],
 [[project-smac-ai-cloak-visibility]], [[project-smac-patcher-v02]].
 
-**State 2026-10-28 (compat work started):** scope = PRACX + Thinker ONLY (user). Workspace `D:\SmacxThinker\`
+**State 2026-10-28 (compat work started):** scope = PRACX + Thinker ONLY (user). Workspace `<thinker-workspace>\`
 (outside git): `game\` = live GOG copy minus every Longevity file, clean PRACX base as `terranx.exe` (2d0b1438) +
 clean prax.dll + Thinker 5.5 extracted; `baseline\` = pristine copy; `env.bat` exports SMACX_GAME_DIR /
 SMACX_EXE_NAME. README.md there lists the removals. Thinker v5.5 is still the newest release; upstream master has 9
@@ -67,7 +67,7 @@ emulate in Thinker's order. Report copy: `work\briefs\thinker_overlap_2026-10-28
 **Smoke harness REMOVED 2026-10-30 (user: no value shown for a long time; smoke_launch.py / smoke.bat / smoke-last.json
 deleted, run_frida_thinker.py carries its own process helpers; NO automatic launch after a deploy any more -- the
 no-launch rule has no exception left).** Was 2026-10-28 (user: start-only, never a game driver): `work\scripts\smoke_launch.py` +
-`D:\SmacxThinker\smoke.bat` -- launches, finds the game by parent PID, reads/answers MessageBoxes (OK > Cancel > No),
+`<thinker-workspace>\smoke.bat` -- launches, finds the game by parent PID, reads/answers MessageBoxes (OK > Cancel > No),
 window up 15 s = PASS, closes (main menu ignores WM_CLOSE -> TerminateProcess). Baseline PASS-WITH-DIALOGS: PRACX +
 Thinker 5.5 starts in the workspace; the dialog is Thinker's own first-run VLC prompt. Window class `JackalClass`.
 **Installed-build run 2026-10-28:** install.py into the workspace (exe 5a3e20b0, 127/134 groups) -> smoke FAIL with
@@ -108,7 +108,7 @@ path.cpp:215). Built `work\scripts\hook_thinker_aivis.js` (observer; Thinker fn 
 operands Thinker writes: 0x528289 mod_enemy_turn, 0x579362 mod_enemy_move, 0x506ADE mod_battle_fight_2, 0x5947C0 E9 ->
 Thinker's order_veh; Vehs[] via the 0x5C1A39 operand; HiddenStack v3 ported to JS) + `run_frida_thinker.py` (launcher-
 aware: start thinker.exe, attach once thinker.dll + uimod.dll are loaded -- `frida -f` cannot spawn through a launcher)
-+ `D:\SmacxThinker\trace.bat` + desktop "SMACX Thinker AI Trace". Staged, NOT committed. Options on the table if a gap
++ `<thinker-workspace>\trace.bat` + desktop "SMACX Thinker AI Trace". Staged, NOT committed. Options on the table if a gap
 shows: upstream PR to induktio (MIT), engine-side visibility data Thinker honours, source fork, binary detours (worst).
 thinker.dll 5.5 exports only DllMain/ThinkerModule (no symbols); MinGW .eh_fram present. Awaiting the maintainer's run + log.
 
@@ -125,7 +125,7 @@ crop of their top-left under Thinker (PRACX refs 115624 / 222247 right) = KSB en
 Buffer_copy_3 failure leaving scratch; static sweep: no Thinker write in Buffer/Sprite code or near the thunks;
 bisect render_high_detail=0 added to the workspace thinker.ini (commented), result pending. Thinker's
 window_scale_load_pcx only reaches Credits + demosplash (GraphicWin_load_pcx's 2 callers).
-Trace tooling: hook_thinker_aivis.js + run_frida_thinker.py + D:\SmacxThinker\trace.bat + desktop Thinker\ folder
+Trace tooling: hook_thinker_aivis.js + run_frida_thinker.py + <thinker-workspace>\trace.bat + desktop Thinker\ folder
 shortcut; aivis measurement (decision 5, option 2) NOT yet run by the maintainer.
 
 **2026-10-28:** option C VERIFIED by the maintainer (sphere row, PSYCH, F4 right). Bisect POSITIVE: render_high_detail=0
@@ -238,7 +238,7 @@ lent totals -> false colour/boom; user: unacceptable). FINAL: no lend; thinkerte
 record. Kept from the audit: lazy would-be passes use runReal=false (a real mod_base_energy pass outside the snapshot
 inflates energy_intake_2); ThinkerRange re-resolves a late thinker.dll. LESSON: when a foreign painter derives several
 things from one record, lend nothing -- rewrite the one output you own.
-The Thinker launcher folder's resolution shortcuts -> D:\SmacxThinker\run-at-res.bat <W> <H> -> run-at-resolution.ps1 -GameExe
+The Thinker launcher folder's resolution shortcuts -> <thinker-workspace>\run-at-res.bat <W> <H> -> run-at-resolution.ps1 -GameExe
 thinker.exe -WaitExe terranx.exe (new param: wait on the game the launcher started, not the launcher) -SwitchDesktop
 (new param: ChangeDisplaySettings to WxH BEFORE the launch, restored in finally). WHY: thinker.dll's init_video_config
 reads GetSystemMetrics in DllMain, before PRACX's mode switch, so a 1080p test run under the mode-switch launcher left

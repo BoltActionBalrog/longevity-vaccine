@@ -1,7 +1,7 @@
 "use strict";
 // THINKER KSB DOUBLE-ZOOM PROBE v2 -- OBSERVER ONLY, function-ENTRY hosts only, writes nothing.
 //
-// Symptom (user, 2026-10-28, workspace D:\SmacxThinker at 4K): under Thinker 5.5 the base screen's nerve-staple
+// Symptom (user, 2026-10-28, workspace <thinker-workspace> at 4K): under Thinker 5.5 the base screen's nerve-staple
 // button (btn16 Buffer @0x6C06EC, 48x48 art, enlarged IN PLACE to 120x120 by thunk_staple_coverage) and EVERY
 // scenario-editor palette icon draw a ~6.25x zoomed crop of their top-left corner (2.5 x 2.5). Thinker's
 // render_high_detail=0 cures both. v1 (two runs, 2026-10-29) showed the staple thunk's INPUTS identical in both

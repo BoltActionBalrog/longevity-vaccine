@@ -54,7 +54,7 @@ def test_no_patch_of_ours_touches_the_entry(patches_path):
     assert not hits, f"a patch sits on action_airdrop's prologue: {hits}"
 
 
-def test_thinker_still_jumps_the_entry(need_local):
+def test_thinker_still_jumps_the_entry(need_local, thinker_clone):
     need_local(THINKER_PATCH, "the Thinker source clone (refs/thinker)")
     text = THINKER_PATCH.read_text(encoding="utf-8", errors="replace")
     assert re.search(r"write_jump\(0x4CC360,\s*\(int\)action_airdrop\)", text), "Thinker's write_jump of action_airdrop"

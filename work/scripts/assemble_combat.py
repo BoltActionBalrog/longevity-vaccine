@@ -63,6 +63,7 @@ T_CMB_TRAMP = PCAVE2 + OFF_CMB_TRAMP
 SEED_D80, SEED_D90, SEED_DB0, SEED_DC0 = 0x7AF5A0, 0x7AF5B0, 0x7AF5D0, 0x7AF5E0
 MW_CANVAS = 0x7AEC64
 CANVAS_DATA, CANVAS_STRIDE = MW_CANVAS + 0x54, MW_CANVAS + 0x4A8
+CANVAS_H = MW_CANVAS + 0x84      # Buffer +0x84: height, stored NEGATIVE
 IAT_VIRTUALALLOC = 0x669134
 CRBUF, CRL, CRR, CRB, CRARM = (PCAVE2 + 0x12790 + 4 * i for i in range(5))   # diplo save-under cells
 T_CR_MARK = PCAVE2 + 0x17080                 # assemble_diplo t_cr_mark (FIXED_OFF)
@@ -265,13 +266,14 @@ T("t_cmb_snap", f"""
     cmp dword ptr [esp+4], 0
     je cs_pass
     pushad
-    mov eax, dword ptr [{SEED_D80 + 8:#x}]
-    dec eax
+    mov eax, dword ptr [{SEED_DB0:#x}]
+    nop
     mov dword ptr [{CRL:#x}], eax
     mov edx, dword ptr [{SEED_D90:#x}]
     mov dword ptr [{CRR:#x}], edx
-    mov ecx, dword ptr [{SEED_DB0 + 4:#x}]
-    add ecx, 2
+    mov ecx, dword ptr [{CANVAS_H:#x}]
+    neg ecx
+    nop
     mov dword ptr [{CRB:#x}], ecx
     mov ebx, dword ptr [{CRBUF:#x}]
     test ebx, ebx

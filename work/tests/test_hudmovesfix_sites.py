@@ -1,7 +1,7 @@
 """uimod's HUD moves-readout fix (src/uimod/src/hudmovesfix.cpp) against the pristine exe.
 
 Two order-clearing stores leave the unit panel stale: action_go_to's Path_move < 0 branch @0x4CB550 (the
-traced case: the greedy fallback runs out of neighbours) and Console_veh_turn's 100-refused-steps cancel
+traced case: the greedy fallback runs out of neighbours) and Console_veh_turn's cancel of a go-to after 100 steps in one go
 @0x513E27. The DLL detours both to stubs that also call StatusWin_redraw. The bytes the source expects must
 be the pristine ones, each store must be the order byte of the Veh array, each resume address must be the
 instruction after the store, and the DLL must install the fix.

@@ -10,9 +10,15 @@ from the CALLER's side (three control_turn call sites; the engine top_menu's ret
 
 An entry detour copies the prologue into a trampoline, so these tests pin what that needs, against everything that
 writes the exe: the prologue update.cpp expects is what the game runs (the baked exe, which the Thinker overlay shares
-at these bytes); no patches.yaml site, PRACX hook-table entry or Thinker 5.5 write lands in either span (a Thinker
-write_jump AT the entry is the one state update.cpp chains -- none exists in 5.5); no branch anywhere in .text lands
-inside a span (the trampoline would be skipped into the middle of our jmp); and the prologue holds no relative operand.
+at these bytes); no patches.yaml site, PRACX hook-table entry or Thinker write lands in either span, but for the one
+this file accounts for below; no branch anywhere in .text lands inside a span (the trampoline would be skipped into
+the middle of our jmp); and the prologue holds no relative operand.
+
+Thinker 5.6.2 (2026-12-20): Thinker now runs its OWN Console_human_turn. It writes a jump over the engine's entry and
+its control_turn calls its copy directly, so a hook at the engine entry never sees a turn Thinker starts. Under the
+pinned build update.cpp hooks the entry of Thinker's function instead (thinkerport.cpp), which every caller passes;
+the engine-entry detour stays for the game without Thinker. The two Thinker tests below hold exactly that: the write
+at the entry is the one jump to Thinker's own function, that function is hooked, and nothing else changed.
 """
 from __future__ import annotations
 
@@ -27,6 +33,8 @@ UPDATE_CPP = ROOT / "src" / "uimod" / "src" / "update.cpp"
 sys.path.insert(0, str(ROOT / "work" / "scripts"))
 
 import thinker_overlap as T  # noqa: E402
+
+import thinker_ports as TP  # noqa: E402
 
 IMAGE_BASE = 0x400000
 
@@ -121,19 +129,29 @@ def test_no_pracx_hook_table_entry_touches_either_entry(need_local):
         assert not bad, f"{name}: PRACX writes at {bad}"
 
 
-def test_thinkers_own_game_loop_and_menu_go_through_the_hooked_entries(need_local):
-    """THE PREMISE of the 2026-11-10 fix, read from Thinker's source: its replacements of control_turn and top_menu
-    reach the engine through the very two functions we hook -- its function pointers name the engine addresses,
-    its control_turn calls Console_human_turn, its top_menu starts the "TOPMENU" popup with Popup_start before
-    SetupWin_do_menu_2. A Thinker that stops doing any of this fails here, not as a silently missing prompt."""
+def test_thinkers_own_game_loop_and_menu_go_through_the_hooked_entries(need_local, thinker_clone):
+    """THE PREMISE, read from Thinker's source: its replacements of control_turn and top_menu reach the two functions
+    we hook. Its top_menu starts the "TOPMENU" popup with the ENGINE's Popup_start (its function pointer names the
+    engine address) before SetupWin_do_menu_2. Its control_turn calls Console_human_turn -- since 5.6.2 Thinker's OWN
+    function, called directly, which is the function update.cpp hooks under the pinned build (`port_design`: the
+    engine entry's one write is the jump to it, thinkerport.cpp hooks it, and the hook is executed for every caller
+    in test_thinker_port_exec.py). A Thinker that stops doing any of this fails here, not as a silently missing
+    prompt."""
     src = need_local(T.THINKER_SRC / "patch.cpp", "the Thinker source clone (refs/thinker)").parent
     engine = (src / "engine.cpp").read_text(encoding="utf-8", errors="replace")
     assert re.search(r"FPopup_start\s+Popup_start\s*=\s*\(FPopup_start\)\s*0x406380\s*;", engine)
-    assert re.search(r"FConsole\s+Console_human_turn\s*=\s*\(FConsole\)\s*0x514050\s*;", engine)
     turn = (src / "gameturn.cpp").read_text(encoding="utf-8", errors="replace")
     body = turn[turn.index("void __cdecl control_turn()"):]
     body = body[:body.index("\n}\n")]                             # control_turn itself, not the rest of the file
     assert body.count("Console_human_turn(MapWin)") >= 2          # the turn loop's calls (and the resume one)
+    # ... and that name is Thinker's own function (gamewin.h declares it; engine.h's pointer of the same name is
+    # commented out, so no caller in Thinker reaches the engine's body): the one update.cpp hooks
+    assert re.search(r"^void __thiscall Console_human_turn\(Console\* This\);", (src / "gamewin.h").read_text(
+        encoding="utf-8", errors="replace"), re.M)
+    assert re.search(r"^//extern FConsole Console_human_turn;", (src / "engine.h").read_text(
+        encoding="utf-8", errors="replace"), re.M)
+    assert '#include "gamewin.h"' in (src / "main.h").read_text(encoding="utf-8", errors="replace")
+    assert not TP.port_design(0x514050, "update.cpp", src), TP.port_design(0x514050, "update.cpp", src)
     # and Thinker's control_game, the loop it installs at WinMain, is what calls that control_turn
     game_loop = (src / "game.cpp").read_text(encoding="utf-8", errors="replace")
     assert "control_turn();" in game_loop
@@ -143,9 +161,9 @@ def test_thinkers_own_game_loop_and_menu_go_through_the_hooked_entries(need_loca
     i = top.index("Popup_start(")
     assert '"TOPMENU"' in top[i:i + 200]                          # the label the gate asks for
     assert top.index("SetupWin_do_menu_2(&cur_setup, &cur_popup", i) > i
-    # and nothing in Thinker rebinds either pointer or jumps/calls over the engine entry
+    # and nothing in Thinker rebinds Popup_start or jumps/calls over its engine entry
     patch = (src / "patch.cpp").read_text(encoding="utf-8", errors="replace")
-    assert not re.search(r"write_(jump|call|offset)\(\s*0x(00)?(406380|514050)\b", patch)
+    assert not re.search(r"write_(jump|call|offset)\(\s*0x(00)?406380\b", patch)
 
 
 def test_update_cpp_gates_on_the_label_and_hooks_both_entries():
@@ -159,6 +177,17 @@ def test_update_cpp_gates_on_the_label_and_hooks_both_entries():
     arm = arm[:arm.index("\n}\n")]
     assert "DetourEntry(kVA_PopupStart, kPopupStartPrologue" in arm
     assert "DetourEntry(kVA_ConsoleHumanTurn, kHumanTurnPrologue" in arm
+    # under a Thinker that runs its own Console_human_turn: the entry of THAT function first, and when it is hooked
+    # the engine's entry is left alone (one turn start must not raise the token through two hooks)
+    owns = arm.index("const bool thinkerOwns = ThinkerOwnsEngineFunction(kPortHumanTurn);")
+    port = arm.index("if (thinkerOwns && ThinkerPortHook(kPortHumanTurn, &OnThinkerHumanTurn, nullptr)) {")
+    eng = arm.index("DetourEntry(kVA_ConsoleHumanTurn, kHumanTurnPrologue")
+    assert owns < port < arm.index("return;", port) < eng
+    on = s[s.index("int __cdecl OnThinkerHumanTurn(void*, int*)"):]
+    on = on[:on.index("\n}\n")]
+    assert "InterlockedExchange(&g_turnBegan, 1);" in on and "return 0;" in on
+    # a Thinker whose function is NOT hooked (another build): the line says which turns are not seen, ungated
+    assert arm.index("if (thinkerOwns)", eng) < arm.index('Log("turn-begin hook armed at Console_human_turn\'s ENGINE entry only', eng)
     # armed exactly when something may be shown: a startup notice (queued before or after), or a check that started
     inst = s[s.index("void InstallUpdateCheck()"):]
     inst = inst[:inst.index("\n}\n")]
@@ -180,16 +209,19 @@ def test_update_cpp_gates_on_the_label_and_hooks_both_entries():
     assert stub.index("pushad") < stub.index("[esp + 0x28]") < stub.index("popad") < stub.index("jmp  dword ptr [g_popupStartNext]")
 
 
-def test_thinker_55_writes_nothing_inside_either_entry(need_local):
+def test_thinker_writes_nothing_inside_either_entry_but_its_own_jump(need_local, thinker_clone):
+    """Popup_start: no Thinker write in the span. Console_human_turn: exactly ONE, the write_jump AT the entry that
+    sends the engine's callers to Thinker's own function (5.6.2) -- the state update.cpp answers by hooking that
+    function (the test above holds the design). Anything else in either span, or a second write, fails."""
     src = need_local(T.THINKER_SRC / "patch.cpp", "the Thinker source clone (refs/thinker)").parent
     th = T.load_thinker(src)
-    assert len(th["writes"]) > 8000                          # the whole 5.5 surface (test_thinker_overlap pins counts)
+    assert len(th["writes"]) > 8000                          # the whole surface (test_thinker_overlap pins counts)
+    allowed = {"Console_human_turn": [("write_jump", 0x514050)], "Popup_start": []}
     for name, (va, prologue) in _spans().items():
         lo, hi = va, va + len(prologue)
         # conservative footprint: a write_call may be 6 bytes (FF15 site), a read_check its operand width
-        bad = [(w.kind, hex(w.addr), w.text[:80]) for w in th["writes"]
-               if w.addr < hi and lo < w.addr + max(w.length, w.width, 6)]
-        assert not bad, f"{name}: Thinker 5.5 writes {bad}"
+        got = [(w.kind, w.addr) for w in th["writes"] if w.addr < hi and lo < w.addr + max(w.length, w.width, 6)]
+        assert got == allowed[name], f"{name}: Thinker writes {[(k, hex(a)) for k, a in got]}"
 
 
 def test_no_branch_in_the_exe_lands_inside_either_span(baked_exe):

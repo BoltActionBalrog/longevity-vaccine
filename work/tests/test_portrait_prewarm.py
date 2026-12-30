@@ -356,10 +356,29 @@ def test_no_images_means_no_jobs(tmp_path, exe):
 
 TWO = ("gaians", "hive")
 
+#: `run 40 2` on the two factions, once with one worker and once with three (~10 s each): three tests read these two
+#: runs, and the mark keeps them on one xdist worker so that each run happens once.
+RUN_40_2 = pytest.mark.xdist_group("prewarm_run_40_2")
 
-def test_three_workers_bake_everything_equal_to_the_law(tmp_path, exe):
-    d = game(tmp_path, exe, TWO)
-    out, log = probe(d, "run", 40, 2, d / "pal.bin", workers=3)
+
+@pytest.fixture(scope="module")
+def two_game(tmp_path_factory, exe):
+    return game(tmp_path_factory.mktemp("run_40_2"), exe, TWO)
+
+
+@pytest.fixture(scope="module")
+def run_one_worker(two_game):
+    return probe(two_game, "run", 40, 2, two_game / "pal.bin", workers=1)
+
+
+@pytest.fixture(scope="module")
+def run_three_workers(two_game):
+    return probe(two_game, "run", 40, 2, two_game / "pal.bin", workers=3)
+
+
+@RUN_40_2
+def test_three_workers_bake_everything_equal_to_the_law(run_three_workers):
+    out, log = run_three_workers
     c = kv(out)
     phases = 2 * SL.art_scan_rows(40, 16)
     # three threads really ran (the lead starts the helpers once the queue exists -- before its first pick)
@@ -482,13 +501,13 @@ def test_the_load_hook_measures_all_four_then_shares_then_bakes_from_the_last():
     assert "const long slotRank = tier == kTierUrgent ? e->slot : kSlotRank[e->slot];" in pw
 
 
-def test_workers_keep_one_lanczos_pass_per_enlarge(tmp_path, exe):
+@RUN_40_2
+def test_workers_keep_one_lanczos_pass_per_enlarge(run_one_worker, run_three_workers):
     """The phases of one enlarge share a Lanczos pass (each worker's resample cache): a worker prefers the siblings
     of its own last job and avoids those of a job another worker is running, so three workers run about as many
     passes as one (audit 2026-11-08: +67% without this).  Slack for the interleavings the order cannot prevent."""
-    d = game(tmp_path, exe, TWO)
-    one = kv(probe(d, "run", 40, 2, d / "pal.bin", workers=1)[0])["resamples"]
-    three = kv(probe(d, "run", 40, 2, d / "pal.bin", workers=3)[0])["resamples"]
+    one = kv(run_one_worker[0])["resamples"]
+    three = kv(run_three_workers[0])["resamples"]
     assert one > 0 and three <= one + 8, (one, three)
 
 
@@ -528,11 +547,11 @@ def test_a_process_pinned_to_two_cpus_gets_one_worker(tmp_path, exe):
     assert 1 <= c["cores"] <= 2 and c["workers"] == 1, (out, log)
 
 
-def test_the_run_logs_its_timing_itself(tmp_path, exe):
+@RUN_40_2
+def test_the_run_logs_its_timing_itself(run_one_worker):
     """The done line comes from the last worker out (no portrait draw may come to drain the ring: the main menu), with
     the moment every native bake was ready -- what a save load needs."""
-    d = game(tmp_path, exe, TWO)
-    out, log = probe(d, "run", 40, 2, d / "pal.bin")
+    out, log = run_one_worker
     m = re.search(r"prewarm done in (\d+) ms \(every native bake ready at (\d+) ms; 1 worker\): (\d+) results", log)
     assert m, log
     total, natives, results = map(int, m.groups())

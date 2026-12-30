@@ -6,7 +6,8 @@ has since moved past; where a note and the code disagree, the code and its tests
 right. They are published as written, apart from the removal of remarks about the
 maintainer's own machine and working process. Most paths they cite under `work\briefs`,
 `work\_*`, `refs\` and "the maintainer's work log" are private working files that are
-not part of this repository.
+not part of this repository, and `D:\SmacxUi` is the maintainer's checkout: read a path
+under it relative to yours.
 
 A `[[name]]` link anywhere in this repository (code comments, `docs/skills/`,
 `work/WHY.md`, these notes) is the note `docs/notes/name.md`; an underscore in a link
@@ -18,7 +19,7 @@ own setup stay private.
 Addresses are for the PRACX-patched GOG binary the mod targets. `g` is the runtime
 scale (16 = the native 1024x768 layout); `s(v)` is `floor(v*g/16)`.
 
-## Lessons (98)
+## Lessons (100)
 
 A rule learned the hard way, with the failure that taught it.
 
@@ -87,6 +88,7 @@ A rule learned the hard way, with the failure that taught it.
 - [feedback-proto-cave-offsets-after-bake](feedback-proto-cave-offsets-after-bake.md): A Frida proto that attaches to cave THUNK offsets goes stale on the next bake (thunks move); the stale attach throws at load and silently kills every attach after it -- re-check offsets against patches.yaml before each run
 - [feedback-pyghidra-ghidra-12](feedback-pyghidra-ghidra-12.md): pyghidra + Ghidra 12.1 workflow gotchas for the SMACX RE project — save/transaction conflicts, Jython removal, C++ header parsing limits
 - [feedback-remainder-distribution](feedback-remainder-distribution.md): n×floor(scale·v) ≠ floor(n·scale·v) — any repeated stride or multi-cell span at scale must distribute the fractional remainder via cum(i)=halfDown(i·total,n), not floor each cell
+- [feedback-repin-read-source-diff](feedback-repin-read-source-diff.md): A Thinker re-pin whose resolver run is clean can still be wrong -- read the release's source diff for every hooked function; a site can resolve while the code around it changed meaning
 - [feedback-resize-sync-repaint-scratch](feedback-resize-sync-repaint-scratch.md): GraphicWin_resize(a4=1) repaints synchronously -- a cave cell carried across it must not be scratch for any painter-reachable thunk
 - [feedback-restore-at-owners-hide](feedback-restore-at-owners-hide.md): A save-under restore keyed on the interface-mode stack breaks on every new nesting; restore at the OWNER's own hide, whatever mode is on top
 - [feedback-restore-defaults-not-a-consent](feedback-restore-defaults-not-a-consent.md): Preferences "Restore Defaults" resets tunings only — never a consent the player gave elsewhere (update checks) and never a setting whose row is not built (HD pack without the pack); the maintainer's decision 2026-11-07
@@ -104,6 +106,7 @@ A rule learned the hard way, with the failure that taught it.
 - [feedback-terranx-h-symbol-format](feedback-terranx-h-symbol-format.md): Rule — record every newly-confirmed symbol in work/symbols/terranx.h immediately, in the narrative-less one-line format, and apply it to the Ghidra DB
 - [feedback-testing-files-under-tests](feedback-testing-files-under-tests.md): keep all testing/regression files in one tests folder, not scattered
 - [feedback-thinker-conflicts-user-decides](feedback-thinker-conflicts-user-decides.md): Thinker compat rule (user 2026-10-28): ALL Thinker functionality AND all of ours must be preserved; any conflict of any kind is brought to the maintainer for an explicit decision -- never resolve a player-facing conflict by assumption
+- [feedback-thinker-identical-fix-yield](feedback-thinker-identical-fix-yield.md): When Thinker fixes the same bug Longevity fixes, Longevity yields under Thinker only after a code read AND the owner's own visual test both show identical behaviour
 - [feedback-thinker-no-hosting-intent](feedback-thinker-no-hosting-intent.md): "We will not host Thinker" means never take download traffic/credit from the author's GitHub and links; compiling Thinker's small text (e.g. stock .ini values) into our installer is fine.
 - [feedback-thinker-pr-options-default-on](feedback-thinker-pr-options-default-on.md): Every option our Thinker PRs add defaults to ON (1); our PRs change the game by default
 - [feedback-thunk-call-vs-detour](feedback-thunk-call-vs-detour.md): To scale the SAME instruction at multiple call sites with different resume addresses, use a CALL-return helper (not a detour-JMP) so ONE thunk serves all sites
@@ -121,7 +124,7 @@ A rule learned the hard way, with the failure that taught it.
 - [feedback-yaml-thunk-content-desync](feedback-yaml-thunk-content-desync.md): A cave thunk's CONTENT bytes are a separate patches.yaml entry from its symbol/group/site — committing only the latter makes a clean apply CALL into a zero-filled cave
 - [feedback-yaml-utf8-encoding](feedback-yaml-utf8-encoding.md): Don't edit patches.yaml (or any UTF-8 file) with a Python open()/write() round-trip on Windows — it corrupts non-ASCII and crashes apply
 
-## Screens and features (116)
+## Screens and features (120)
 
 What was done to one screen or feature, what was tried, and what state it was left in.
 
@@ -163,10 +166,12 @@ What was done to one screen or feature, what was tried, and what state it was le
 - [project-smac-gog-update-report](project-smac-gog-update-report.md): GOG shipped a newer SMACX build (13 Nov 2024) than the one our patch targets. Pre-update prep to make re-porting cheap. Checklist items 1-4 DONE (2026-05-29): artifacts archived, provenance pinned, signature relocator built, symbolic catalog generated. Remaining: item 5 (PRACX source) + the actual GOG update, both user-driven later.
 - [project-smac-hall-of-fame](project-smac-hall-of-fame.md): Hall of Fame (F10, FameWin) full-height 4:3 letterbox bake — BAKED 2026-09-14 without a prototype (live 6b2c0945), awaiting user verification at 3 res; levers, art treatment, findings that corrected the brief
 - [project-smac-header-scaling](project-smac-header-scaling.md): SMAC popup title/header scaling plan — grow the box to preserve ratios, not steal gaps; box must expand repeatedly per header element
+- [project-smac-hud-borders](project-smac-hud-borders.md): HUD console borders (1.0.4, CLOSED): gold rules, box frames, MENU/COMMLINK plates, unit-row arrows, text clips and the HQ-report flush -- laws, tables, tests, the owner's accepted trades
 - [project-smac-hud-moves-fix](project-smac-hud-moves-fix.md): HUD unit panel vs map selection desync (hudsync.cpp: info-tile sync at veh_turn entry + PRACX hover gate) and HUD 'Moves' readout stale after the engine gives up a no-route go-to (VANILLA bug, user-confirmed 2026-10-10): Console_veh_turn's 100-failed-steps cancel skips the unit-panel repaint; fixed in uimod hudmovesfix.cpp; plus the engine's no-route go-to mechanics (greedy crawl)
-- [project-smac-hud-scaling](project-smac-hud-scaling.md): In-game bottom HUD (console strip) scaling — architecture map, key globals, investigation state
+- [project-smac-hud-scaling](project-smac-hud-scaling.md): In-game bottom HUD (console strip) scaling (CLOSED) — architecture map, key globals, investigation history
 - [project-smac-interlude-esc-fix](project-smac-interlude-esc-fix.md): Story-interlude Esc flashed the game menu and needed a second press (base-game bug, user-confirmed on the unmodded exe) -- mechanism (WM_KEYDOWN closes the modal InterludeWin, the same keystroke's WM_CHAR reaches the Console) and the uimod.dll fix (interludekey.cpp WH_GETMESSAGE swallow), status
 - [project-smac-loadsave-filedialog](project-smac-loadsave-filedialog.md): Load/Save file-picker scaling workstream — root cause + builder chain + trace
+- [project-smac-lurker-wake-commlink](project-smac-lurker-wake-commlink.md): Lurker not woken next to a unit = the STOCK rule (commlink with natives from any past fight), not an LV bug; no change made
 - [project-smac-map-goto-drag](project-smac-map-goto-drag.md): Map drag-to-move (goto drag) — path line + "Move to" label scaling, Shift+click vanilla bug, hold-time slider; engine state machine and the DLL runtime-rewrite sites
 - [project-smac-map-recentre-maxzoom](project-smac-map-recentre-maxzoom.md): Map mangled at PRACX whole-map zoom when the ENGINE recentres (AI turn); MapWin_draw_map scroll-blit path + post-calc guard fix
 - [project-smac-menu-strip-scaling](project-smac-menu-strip-scaling.md): SetupWin menu-strip scaling patch group: applied state (visually mostly-working at 4K, text remaining), field-coupling map from openitem.flc through 6 consumer sites, lessons for future FLC-driven menu patches
@@ -205,6 +210,7 @@ What was done to one screen or feature, what was tried, and what state it was le
 - [project-smac-prefs-two-page-split](project-smac-prefs-two-page-split.md): Longevity Preferences tab: the owner's two-page split (2026-11-12) — page membership is FIXED whatever packs are installed; page 1 = program/controls/rules + slider frame, page 2 = portraits + HD art rows; never propose a conditional layout
 - [project-smac-prefwin-scaling](project-smac-prefwin-scaling.md): Preferences window (PrefWin) scaling — CLOSED 2e8c14f5 all-res; reusable patterns = vtable-slot gated flag-arm stub, GraphicWin_init entry-gate consumer-boundary scaling, show-time font+redraw fix
 - [project-smac-prodpicker](project-smac-prodpicker.md): Base production picker (ProdPicker) scaling arc — CLOSED 2026-08-06 user-verified all-res at e828237a (passes 1-5c); deferred: scrollbar >20 items, map-parent gwinit variant
+- [project-smac-proton-edge-scroll-rig](project-smac-proton-edge-scroll-rig.md): Proton 9/10/11 test rig (WSL, Xvfb, off-screen). Issue #15 edge scroll: PR #16 merged locally 2026-12-23, follow-up on fix/wine-edge-scroll-2 fixes the windowed run-on, fast exits and the Proton 9 overshoot; tested with and without Thinker
 - [project-smac-punishment-sphere](project-smac-punishment-sphere.md): Punishment Sphere display feature (uimod pssphere.cpp) — would-be drones shown + badge on base row and F4; PENDING in-game verify; design decisions and engine facts
 - [project-smac-quit-type8-optionlist](project-smac-quit-type8-optionlist.md): Quit-modal 4K fix — type-16 Dialog (rowpitch + fillwidth + OK-gap law v2 CLOSED, final build 95b68156, user-confirmed + CHANGELOG'd); type-8 design kept for genuine type-8 popups (q8 overrun spot-check open); #48 box width resolved (M(g) box correct)
 - [project-smac-replaceable-portraits](project-smac-replaceable-portraits.md): Replaceable leader/native-life portraits + portraits-hd pack (licence confirmed 2026-11-06, ships from 1.0.0). Prefs tree under "Enable Custom Portraits" (renamed from "Enable User Portraits" 2026-11-07); the SETTING decides the order (pack first when on, then the player's portraits\, then vanilla). Built, audited 2026-10-03; Phase 5 in-game matrix next
@@ -227,6 +233,7 @@ What was done to one screen or feature, what was tried, and what state it was le
 - [project-smac-thinker-compat](project-smac-thinker-compat.md): Thinker compatibility pass — Thinker never modifies terranx.exe on disk (runtime in-memory patcher), so the "thinker" target has the VANILLA hash and collisions are FATAL (exit_fail), not skipped; release 5.5 staged at refs\thinker-release\v5.5, source clone at tag v5.5; since 1.0.3 the pin is 5.6
 - [project-smac-thinker-startup-check](project-smac-thinker-startup-check.md): Thinker Mod startup dialog (off-pin Thinker build) - settled design, user rulings, build state on feat/thinker-update
 - [project-smac-thinker56-network-desync](project-smac-thinker56-network-desync.md): Thinker 5.6 desyncs network games by itself: its random() and game_random are seeded per machine from the clock; proven 2026-11-28 with a Thinker-only build (no uimod)
+- [project-smac-thinker562-retarget](project-smac-thinker562-retarget.md): Thinker 5.6.2 retarget (2026-12-20; MERGED to master 2026-12-24, master pins 5.6.2; lost-shot fix + census hardening merged too) -- 5.6.2 replaces whole engine functions uimod patches inside (route-finder, faction picker, set_center, Console_veh_turn/human_turn, BaseWin_on_status), so those patches go silent; rulings in the maintainer's work log
 - [project-smac-tooltip-bubble-scaling](project-smac-tooltip-bubble-scaling.md): SMAC mouseover tooltip ("bubble") font + border scaling — DONE build 0b81d7a8 (user-confirmed in-game); global font lever + 2-thunk solid-border inset
 - [project-smac-tutwin-tooltip](project-smac-tutwin-tooltip.md): TutWin directional tooltips — CLOSED 2026-07-11 (86030421); 2026-09-17 drone-tour pointer x (thunk_tutwin_popx, VANILLA bug, awaiting user verify) + btn rounding made GLOBAL same day (1d1db63d): pointer line = GDI CreatePenIndirect (arg8 = PS_ STYLE, 5=PS_NULL invisible — scale only the width); the HUD-desync gate was hazard-#5 fallout, disproven; lever map in git history (the maintainer's work log item deleted)
 - [project-smac-ui-scaling](project-smac-ui-scaling.md): SMAC UI scaling patcher: standalone in-place binary patcher for PRACX-patched GOG terranx.exe that bakes UI scaling into the binary

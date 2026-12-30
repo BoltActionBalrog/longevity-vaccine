@@ -390,6 +390,13 @@ def test_chains_run_on_any_build_and_the_undos_stay_pinned():
     assert "return" not in before, "nothing may leave the pass before the chains (an early pin bail-out)"
     assert install.count("onPin") == 5, ("onPin: its declaration, the log line, the pinned font decision and its log, "
                                          "and the undo gate")
+    # the slide rails (Thinker 5.6.2), after the pass: asked under ANY Thinker, so a build that is not the pin gets
+    # its "not restored" line; the glue itself re-points Thinker's two pointers on the pinned build only
+    # (test_thinker_port_exec.py runs it: off the pin nothing is written)
+    assert undos.index("if (present) InstallSlideRails();") > undos.index("undone, undoFailed);")
+    rails = _fn(COMPAT, "int InstallSlideRails()")
+    assert rails.index("if (!ThinkerOwnsBaseStatusHandler())") < rails.index("if (!ThinkerOnPin())") < rails.index(
+        "for (const Rail& r : kSlideRails)") < rails.index("ThinkerSlidePointers(")
     core = re.sub(r"//.*", "", (SRC / "thinkerchain_core.h").read_text(encoding="utf-8"))
     assert "OnPin" not in core and "Stamp" not in core and "TimeDateStamp" not in core
     assert undos.index("if (onPin) {") < undos.index("UndoThinkerCall(u)")
@@ -431,6 +438,16 @@ def test_the_witness_is_read_only_at_the_base_screen_leave():
     callers = {p.name for p in SRC.glob("*.cpp")
                if re.search(r"ThinkerChainWitness\(\);", re.sub(r"//.*", "", p.read_text(encoding="utf-8", errors="replace")))}
     assert callers == {"rowarrowfix.cpp"}, callers           # nothing on a draw path calls it
-    assert ROWFIX.count("ThinkerChainWitnessUnavailable();") == 2   # both ways the leave hook can fail to install
+    # the three ways the leave hook is not installed: Thinker's own handler holds the slot (5.6.2: its fix is in
+    # force and ours stands down), the engine's handler bytes differ, the slot cannot be written
+    assert ROWFIX.count("ThinkerChainWitnessUnavailable(true);") == 1
+    assert ROWFIX.count("ThinkerChainWitnessUnavailable(false);") == 2
+    inst = _fn(ROWFIX, "void InstallRowArrowFix()")
+    assert inst.index("rowarrowfix: Thinker's fix in force") < inst.index("ThinkerChainWitnessUnavailable(true);") < inst.index(
+        "base screen handler bytes differ") < inst.index("ThinkerChainWitnessUnavailable(false);")
+    # under the pin the witness is accepted as unavailable (owner 2026-12-20): the line says it is the Thinker build
+    said = _fn(COMPAT, "void ThinkerChainWitnessUnavailable(bool thinkersHandler)")
+    assert said.index("if (thinkersHandler)") < said.index("witness unavailable under this Thinker build: it runs its "
+                                                          "own base screen ") < said.index("else")
     witness = _fn(COMPAT, "void ThinkerChainWitness()")
     assert "thinkerchain::Enlarged(g, canvasW)" in witness and "g_chained[i]" in witness

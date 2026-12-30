@@ -510,6 +510,555 @@
      }
     ]
    }
+  },
+  "v5.6.1": {
+   "ref": "4e197882616af1aeba73b7ac4fcf3822d493d782",
+   "md5": "a002cc7cdd35d3dd6faa76c87ba840de",
+   "commit": "4e197882616af1aeba73b7ac4fcf3822d493d782",
+   "table": {
+    "pin.stamp": "0x6B1077AC",
+    "pin.size_of_image": "0x1DB000",
+    "aivis.kEnemyMovePtr": "0x119088",
+    "aivis.kOrderVeh": "0xCC380",
+    "aivis.kModZocMove": "0x9EC90",
+    "aivis.kSiteZocMoveGate": "0xCCD7E",
+    "aivis.kModZocSea": "0x9EB60",
+    "aivis.kModZocVeh": "0x9EAC0",
+    "aivis.kModZocAny": "0x9E9A0",
+    "aivis.kSpotLoc": "0xC0CA0",
+    "aivis.kSiteZocReveal": "0xCCED2",
+    "aivis.kSiteRollReveal": "0xD187C",
+    "aivis.kAtWar": "0x25F80",
+    "aivis.kHasPact": "0x25FC0",
+    "aivis.kStackSearch": "0x826A0",
+    "aivis.kAllowCombat": "0x836A0",
+    "aivis.kNonAllyInTile": "0x83DF0",
+    "aivis.kStubs.ebx.site": "0x8EB19",
+    "aivis.kStubs.ebx.witness": "0x8EB02",
+    "aivis.kStubs.esi.site": "0x94C2A",
+    "aivis.kStubs.esi.witness": "0x9437A",
+    "aivis.kSiteAirdropPact": "0x8396C",
+    "aivis.kAirdropPactWitness": "0x83945",
+    "aivis.kThinkerAirdrop": "0xC94F0",
+    "aivis.kModEnemyMove": "0xE17B0",
+    "aivis.kModBattleFight": "0xDFF60",
+    "aivis.kThinkerDestroy": "0xD3550",
+    "aivis.kArtySpCall": "0xD4387",
+    "aivis.kArtyNetCall": "0xD4284",
+    "aivis.kAskSite": "0xDA520",
+    "aivis.kAskResume": "0xDA527",
+    "aivis.kAskCancel": "0xDA382",
+    "aivis.kThinkerFactionUpkeep": "0x65170",
+    "aivis.kThinkerEnemyTurn": "0xE1970",
+    "aivis.kModBattleFight2": "0xD9EF0",
+    "aivis.kNetSynchPtr": "0x116584",
+    "aivis.kNetRevealSite": "0xDAC03",
+    "aivis.kNetRevealResume": "0xDAC0C",
+    "aivis.len.kModZocAny": "0x6",
+    "aivis.imm.kModZocAny": "0x2",
+    "aivis.len.kModZocVeh": "0x6",
+    "aivis.len.kModZocSea": "0x9",
+    "aivis.imm.kModZocSea": "0x5",
+    "aivis.len.kOrderVeh": "0x6",
+    "aivis.kThinkerAirdropDetourLen": "0x7",
+    "aivis.len.kAskSite": "0x7",
+    "aivis.len.kNetRevealSite": "0x9",
+    "aivis.kOrderVehPrologue": "55 B8 3C 54 00 00",
+    "aivis.kZocAnyHead": "55 BD",
+    "aivis.kZocVehHead": "55 57 56 31 F6 53",
+    "aivis.kZocSeaHead": "55 57 56 53 BB",
+    "aivis.kStubs.ebx.bytes": "0F B6 43 0E",
+    "aivis.kStubs.esi.bytes": "0F B6 46 0E",
+    "aivis.kAirdropPactWitnessBytes": "6B C3 34",
+    "aivis.kThinkerAirdropPrologue": "55 57 56 53 83 EC 5C A1",
+    "aivis.kFactionUpkeepHead": "55 57 56 53 83 EC 2C",
+    "aivis.kEnemyTurnHead": "55 31 ED 57 56 53",
+    "aivis.kBattleFight2Head": "8D 4C 24 04 83 E4 F0",
+    "aivis.kDestroyHead": "55 57 56 53 83 EC 4C",
+    "aivis.kSitesNonAlly": [
+     "0x840E5",
+     "0x84210",
+     "0x843FF",
+     "0x84B0E",
+     "0x850F5",
+     "0x89B59",
+     "0x8CDDD",
+     "0x8E670",
+     "0x8FB78",
+     "0xA10C8"
+    ],
+    "aivis.kSitesStackSearch": [
+     "0x8E48D",
+     "0x94FE8",
+     "0x9506C"
+    ],
+    "aivis.kSitesAllowCombat": [
+     "0x8DEB9"
+    ],
+    "aivis.kNetResynchCalls": [
+     "0x6701A",
+     "0x67075",
+     "0x670F1",
+     "0x67145",
+     "0x671C5",
+     "0x67211",
+     "0x67266",
+     "0x67316",
+     "0x67365",
+     "0x673E1",
+     "0x67435",
+     "0x674B0"
+    ],
+    "aivis.BytesAtT": [
+     {
+      "rva": "0xD9F31",
+      "bytes": "89 BD 28 FF FF FF"
+     },
+     {
+      "rva": "0xD9F55",
+      "bytes": "89 8D E4 FE FF FF"
+     },
+     {
+      "rva": "0xDA06A",
+      "bytes": "8B 85 2C FF FF FF"
+     },
+     {
+      "rva": "0xDA0C0",
+      "bytes": "66 89 85 B8 FE FF FF"
+     },
+     {
+      "rva": "0xDA2D3",
+      "bytes": "0F 85 47 02 00 00"
+     },
+     {
+      "rva": "0xDA382",
+      "bytes": "8D 65 F0 59 5B 5E 5F 5D 8D 61 FC C3"
+     },
+     {
+      "rva": "0xDA4E0",
+      "bytes": "89 85 08 FF FF FF"
+     },
+     {
+      "rva": "0xDA520",
+      "bytes": "0F B6 85 30 FF FF FF 89 85 F8 FE FF FF"
+     },
+     {
+      "rva": "0xDAB3A",
+      "bytes": "8B 85 44 FF FF FF 80 BD AB FE FF FF 00 0F B6 40 27"
+     },
+     {
+      "rva": "0xDABE6",
+      "bytes": "0F B6 8D 30 FF FF FF BA 01 00 00 00 8B B5 44 FF FF FF D3 E2 09 D0 83 BD 2C FF FF FF 01 89 95 A0 FE FF FF 88 46 27 0F 84"
+     }
+    ],
+    "text.kPtrWriteL3": "0x1181E4",
+    "text.kPtrWriteRightL5": "0x1181C8",
+    "text.kLabelPopSize": "0x11A360",
+    "text.kLabelPopSizeRef": "0x146D5",
+    "text.kSites": [
+     {
+      "site": "0x140EC",
+      "ptr": "kPtrWriteL3",
+      "mode": "P",
+      "what": "BaseWin_draw_misc_eco_damage: the engine's x,y, scaled by our chain already"
+     },
+     {
+      "site": "0x1441B",
+      "ptr": "kPtrWriteL3",
+      "mode": "S",
+      "what": "satellite nutrient line (x1 + 5, y2 - 64)"
+     },
+     {
+      "site": "0x1449C",
+      "ptr": "kPtrWriteL3",
+      "mode": "S",
+      "what": "satellite mineral line (x1 + 5, y2 - 50)"
+     },
+     {
+      "site": "0x1451D",
+      "ptr": "kPtrWriteL3",
+      "mode": "S",
+      "what": "satellite energy line (x1 + 5, y2 - 36)"
+     },
+     {
+      "site": "0x6CA9A",
+      "ptr": "kPtrWriteL3",
+      "mode": "L",
+      "what": "window_scale_load_pcx: the version label at (20, H - 32) on the menu-time backgrounds"
+     },
+     {
+      "site": "0x14388",
+      "ptr": "kPtrWriteRightL5",
+      "mode": "S",
+      "what": "stockpile energy line (x2 - 5, y2 - 36)"
+     },
+     {
+      "site": "0x1471E",
+      "ptr": "kPtrWriteRightL5",
+      "mode": "N",
+      "what": "Pop: T/W/D/S (690, 381): renumbered with the would-be totals"
+     },
+     {
+      "site": "0x147C5",
+      "ptr": "kPtrWriteRightL5",
+      "mode": "S",
+      "what": "nerve staple turns (690, 423)"
+     },
+     {
+      "site": "0x14872",
+      "ptr": "kPtrWriteRightL5",
+      "mode": "S",
+      "what": "pop boom (690, 402)"
+     }
+    ],
+    "aivis.StubPreAttackT": [
+     "ebp-0x148",
+     "ebp-0xD4",
+     "ebp-0x11C",
+     "ebp-0xF8",
+     "ebp-0xD8",
+     "ebp-0xD0"
+    ],
+    "aivis.StubNetRevealT": [
+     "ebp-0xD8",
+     "ebp-0x160"
+    ],
+    "aivis.replay.kAskSite": "movzx eax, byte ptr [ebp - 0xD0]",
+    "aivis.replay.kNetRevealSite": "mov dword ptr [ebp - 0x160], edx ; mov byte ptr [esi + 0x27], al"
+   }
+  },
+  "v5.6.2": {
+   "ref": "1ac0433755f2d32de5f86665a392a10287c2fc4a",
+   "md5": "6c3ef39050ab26c22a3d3db8943cdd77",
+   "commit": "1ac0433755f2d32de5f86665a392a10287c2fc4a",
+   "table": {
+    "pin.stamp": "0x6B27F51E",
+    "pin.size_of_image": "0x1E4000",
+    "aivis.kEnemyMovePtr": "0x121150",
+    "aivis.kOrderVeh": "0xD3D80",
+    "aivis.kModZocMove": "0xA48B0",
+    "aivis.kSiteZocMoveGate": "0xD477E",
+    "aivis.kModZocSea": "0xA41A0",
+    "aivis.kModZocVeh": "0xA3BB0",
+    "aivis.kModZocAny": "0xA3B10",
+    "aivis.kSpotLoc": "0xC8680",
+    "aivis.kSiteZocReveal": "0xD48D2",
+    "aivis.kSiteRollReveal": "0xD927C",
+    "aivis.kThinkerPathFind": "0xA13D0",
+    "aivis.kThinkerPathMove": "0xA42D0",
+    "aivis.kPathFindOcc1Site": "0xA19F6",
+    "aivis.kPathFindOcc1Resume": "0xA1A00",
+    "aivis.kPathFindOcc1Empty": "0xA26A0",
+    "aivis.kPathFindOcc2Site": "0xA2168",
+    "aivis.kPathFindOcc2Resume": "0xA2172",
+    "aivis.kPathFindOcc2Empty": "0xA2760",
+    "aivis.kPathMoveOccSite": "0xA4544",
+    "aivis.kPathMoveOccResume": "0xA454B",
+    "aivis.kPathMoveOccEmpty": "0xA457D",
+    "aivis.kThinkerZocPath": "0xA1270",
+    "aivis.kAtWar": "0x261C0",
+    "aivis.kHasPact": "0x26200",
+    "aivis.kStackSearch": "0x84E60",
+    "aivis.kAllowCombat": "0x85E60",
+    "aivis.kNonAllyInTile": "0x865B0",
+    "aivis.kStubs.ebx.site": "0x912D9",
+    "aivis.kStubs.ebx.witness": "0x912C2",
+    "aivis.kStubs.esi.site": "0x973EA",
+    "aivis.kStubs.esi.witness": "0x96B3A",
+    "aivis.kSiteAirdropPact": "0x8612C",
+    "aivis.kAirdropPactWitness": "0x86105",
+    "aivis.kThinkerAirdrop": "0xD0EF0",
+    "aivis.kModEnemyVeh": "0xE91E0",
+    "aivis.kModEnemyMove": "0xE91B0",
+    "aivis.kModBattleFight": "0xE7970",
+    "aivis.kThinkerStackFix": "0xC36F0",
+    "aivis.kBombDefendCall": "0xDB852",
+    "aivis.kThinkerDestroy": "0xDAF50",
+    "aivis.kThinkerVehSkip": "0xC5FD0",
+    "aivis.kNerveSite": "0xE3DCF",
+    "aivis.kNerveResume": "0xE3DD5",
+    "aivis.kNerveJoin": "0xE3E1F",
+    "aivis.kDuelCall": "0xDBA14",
+    "aivis.kTableOffsetXAt": "0x13E9E0",
+    "aivis.kTableOffsetYAt": "0x13E540",
+    "aivis.kTableRangeAt": "0x13EE80",
+    "aivis.kFightOffsetXAt": "0x13F5A0",
+    "aivis.kFightOffsetYAt": "0x13F100",
+    "aivis.kMaxTableRange": "0x8",
+    "aivis.kArtySpCall": "0xDBD87",
+    "aivis.kArtyNetCall": "0xDBC84",
+    "aivis.kAskSite": "0xE1F20",
+    "aivis.kAskResume": "0xE1F27",
+    "aivis.kAskCancel": "0xE1D82",
+    "aivis.kThinkerFactionUpkeep": "0x653F0",
+    "aivis.kThinkerEnemyTurn": "0xE9370",
+    "aivis.kModBattleFight2": "0xE18F0",
+    "aivis.kNetSynchPtr": "0x11E584",
+    "aivis.kNetRevealSite": "0xE2603",
+    "aivis.kNetRevealResume": "0xE260C",
+    "aivis.len.kPathFindOcc1Site": "0xA",
+    "aivis.len.kPathFindOcc2Site": "0xA",
+    "aivis.len.kPathMoveOccSite": "0x7",
+    "aivis.len.kThinkerZocPath": "0x7",
+    "aivis.len.kModZocAny": "0x6",
+    "aivis.imm.kModZocAny": "0x2",
+    "aivis.len.kModZocVeh": "0x6",
+    "aivis.len.kModZocSea": "0x9",
+    "aivis.imm.kModZocSea": "0x5",
+    "aivis.len.kOrderVeh": "0x6",
+    "aivis.kThinkerAirdropDetourLen": "0x7",
+    "aivis.kModEnemyVehDetourLen": "0x8",
+    "aivis.len.kNerveSite": "0x6",
+    "aivis.len.kAskSite": "0x7",
+    "aivis.len.kNetRevealSite": "0x9",
+    "aivis.kOrderVehPrologue": "55 B8 3C 54 00 00",
+    "aivis.kZocPathHead": "55 57 56 53 83 EC 2C",
+    "aivis.kZocAnyHead": "55 BD",
+    "aivis.kZocVehHead": "55 57 56 31 F6 53",
+    "aivis.kZocSeaHead": "55 57 56 53 BB",
+    "aivis.kStubs.ebx.bytes": "0F B6 43 0E",
+    "aivis.kStubs.esi.bytes": "0F B6 46 0E",
+    "aivis.kAirdropPactWitnessBytes": "6B C3 34",
+    "aivis.kThinkerAirdropPrologue": "55 57 56 53 83 EC 5C A1",
+    "aivis.kModEnemyVehPrologue": "57 31 FF 56 53 83 EC 10 A1",
+    "aivis.kFactionUpkeepHead": "55 57 56 53 83 EC 2C",
+    "aivis.kEnemyTurnHead": "55 31 ED 57 56 53",
+    "aivis.kBattleFight2Head": "8D 4C 24 04 83 E4 F0",
+    "aivis.kDestroyHead": "55 57 56 53 83 EC 4C",
+    "aivis.kZocPathCalls": [
+     "0xA232A",
+     "0xA2380",
+     "0xA26CB",
+     "0xA2722",
+     "0xA27CD",
+     "0xA28F1"
+    ],
+    "aivis.kSitesNonAlly": [
+     "0x868A5",
+     "0x869D0",
+     "0x86BBF",
+     "0x872CE",
+     "0x878B5",
+     "0x8C319",
+     "0x8F59D",
+     "0x90E30",
+     "0x92338",
+     "0xA7108"
+    ],
+    "aivis.kSitesStackSearch": [
+     "0x90C4D",
+     "0x977A8",
+     "0x9782C"
+    ],
+    "aivis.kSitesAllowCombat": [
+     "0x90679"
+    ],
+    "aivis.kNetResynchCalls": [
+     "0x6729A",
+     "0x672F5",
+     "0x67371",
+     "0x673C5",
+     "0x67445",
+     "0x67491",
+     "0x674E6",
+     "0x67596",
+     "0x675E5",
+     "0x67661",
+     "0x676B5",
+     "0x67730"
+    ],
+    "aivis.kTableOffsetX": "0 1 2 1 0 -1 -2 -1 0 2 2 -2 -2 1 3 3 1 -1 -3 -3 -1 4 -4 0 0 1 2 3 4 5 5 4 3 2 1 -1 -2 -3 -4 -5 -5 -4 -3 -2 -1 0 6 0 -6 0 1 2 3 4 5 6 7 8 7 6 5 4 3 2 1 0 -1 -2 -3 -4 -5 -6 -7 -8 -7 -6 -5 -4 -3 -2 -1 0 1 2 3 4 5 6 7 8 9 10 9 8 7 6 5 4 3 2 1 0 -1 -2 -3 -4 -5 -6 -7 -8 -9 -10 -9 -8 -7 -6 -5 -4 -3 -2 -1 0 1 2 3 4 5 6 7 8 9 10 11 12 11 10 9 8 7 6 5 4 3 2 1 0 -1 -2 -3 -4 -5 -6 -7 -8 -9 -10 -11 -12 -11 -10 -9 -8 -7 -6 -5 -4 -3 -2 -1 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 13 12 11 10 9 8 7 6 5 4 3 2 1 0 -1 -2 -3 -4 -5 -6 -7 -8 -9 -10 -11 -12 -13 -14 -13 -12 -11 -10 -9 -8 -7 -6 -5 -4 -3 -2 -1 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 15 14 13 12 11 10 9 8 7 6 5 4 3 2 1 0 -1 -2 -3 -4 -5 -6 -7 -8 -9 -10 -11 -12 -13 -14 -15 -16 -15 -14 -13 -12 -11 -10 -9 -8 -7 -6 -5 -4 -3 -2 -1",
+    "aivis.kTableOffsetY": "0 -1 0 1 2 1 0 -1 -2 -2 2 2 -2 -3 -1 1 3 3 1 -1 -3 0 0 4 -4 -5 -4 -3 -2 -1 1 2 3 4 5 5 4 3 2 1 -1 -2 -3 -4 -5 6 0 -6 0 -8 -7 -6 -5 -4 -3 -2 -1 0 1 2 3 4 5 6 7 8 7 6 5 4 3 2 1 0 -1 -2 -3 -4 -5 -6 -7 -10 -9 -8 -7 -6 -5 -4 -3 -2 -1 0 1 2 3 4 5 6 7 8 9 10 9 8 7 6 5 4 3 2 1 0 -1 -2 -3 -4 -5 -6 -7 -8 -9 -12 -11 -10 -9 -8 -7 -6 -5 -4 -3 -2 -1 0 1 2 3 4 5 6 7 8 9 10 11 12 11 10 9 8 7 6 5 4 3 2 1 0 -1 -2 -3 -4 -5 -6 -7 -8 -9 -10 -11 -14 -13 -12 -11 -10 -9 -8 -7 -6 -5 -4 -3 -2 -1 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 13 12 11 10 9 8 7 6 5 4 3 2 1 0 -1 -2 -3 -4 -5 -6 -7 -8 -9 -10 -11 -12 -13 -16 -15 -14 -13 -12 -11 -10 -9 -8 -7 -6 -5 -4 -3 -2 -1 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 15 14 13 12 11 10 9 8 7 6 5 4 3 2 1 0 -1 -2 -3 -4 -5 -6 -7 -8 -9 -10 -11 -12 -13 -14 -15",
+    "aivis.kTableRange": "1 9 25 49 81 121 169 225 289",
+    "aivis.BytesAtT": [
+     {
+      "rva": "0xA19F6",
+      "bytes": "F6 41 08 02 0F 84 A0 0C 00 00 8B 4D"
+     },
+     {
+      "rva": "0xA2168",
+      "bytes": "F6 47 08 02 0F 84 EE 05 00 00 0F B6"
+     },
+     {
+      "rva": "0xA4544",
+      "bytes": "8B 43 08 89 44 24 38 A8 03 74 2E"
+     },
+     {
+      "rva": "0xDB78E",
+      "bytes": "89 44 24 2C"
+     },
+     {
+      "rva": "0xDB84F",
+      "bytes": "89 04 24"
+     },
+     {
+      "rva": "0xDB857",
+      "bytes": "85 C0 78 85"
+     },
+     {
+      "rva": "0xDB9F3",
+      "bytes": "8B 44 24 60"
+     },
+     {
+      "rva": "0xE1943",
+      "bytes": "89 B5 28 FF FF FF"
+     },
+     {
+      "rva": "0xE1955",
+      "bytes": "89 95 E4 FE FF FF"
+     },
+     {
+      "rva": "0xE1A6A",
+      "bytes": "8B 85 2C FF FF FF"
+     },
+     {
+      "rva": "0xE1AC0",
+      "bytes": "66 89 85 B8 FE FF FF"
+     },
+     {
+      "rva": "0xE1CD3",
+      "bytes": "0F 85 47 02 00 00"
+     },
+     {
+      "rva": "0xE1D82",
+      "bytes": "8D 65 F0 59 5B 5E 5F 5D 8D 61 FC C3"
+     },
+     {
+      "rva": "0xE1EE0",
+      "bytes": "89 85 08 FF FF FF"
+     },
+     {
+      "rva": "0xE1F20",
+      "bytes": "0F B6 85 30 FF FF FF 89 85 F8 FE FF FF"
+     },
+     {
+      "rva": "0xE253A",
+      "bytes": "8B 85 44 FF FF FF 80 BD AB FE FF FF 00 0F B6 40 27"
+     },
+     {
+      "rva": "0xE25E6",
+      "bytes": "0F B6 8D 30 FF FF FF BA 01 00 00 00 8B B5 44 FF FF FF D3 E2 09 D0 83 BD 2C FF FF FF 01 89 95 A0 FE FF FF 88 46 27 0F 84"
+     },
+     {
+      "rva": "0xE3DCF",
+      "bytes": "8B B5 44 FF FF FF 25 FF FF F7 FF 89 46 04"
+     },
+     {
+      "rva": "0xE3E1F",
+      "bytes": "A1"
+     },
+     {
+      "rva": "0xE3E24",
+      "bytes": "8B 10 8B 85 44 FF FF FF"
+     }
+    ],
+    "text.kPtrWriteL3": "0x1202AC",
+    "text.kPtrWriteRightL5": "0x120290",
+    "text.kLabelPopSize": "0x122420",
+    "text.kLabelPopSizeRef": "0x147E5",
+    "text.kSites": [
+     {
+      "site": "0x141FC",
+      "ptr": "kPtrWriteL3",
+      "mode": "P",
+      "what": "BaseWin_draw_misc_eco_damage: the engine's x,y, scaled by our chain already"
+     },
+     {
+      "site": "0x1452B",
+      "ptr": "kPtrWriteL3",
+      "mode": "S",
+      "what": "satellite nutrient line (x1 + 5, y2 - 64)"
+     },
+     {
+      "site": "0x145AC",
+      "ptr": "kPtrWriteL3",
+      "mode": "S",
+      "what": "satellite mineral line (x1 + 5, y2 - 50)"
+     },
+     {
+      "site": "0x1462D",
+      "ptr": "kPtrWriteL3",
+      "mode": "S",
+      "what": "satellite energy line (x1 + 5, y2 - 36)"
+     },
+     {
+      "site": "0x6EDA0",
+      "ptr": "kPtrWriteL3",
+      "mode": "L",
+      "what": "window_scale_load_pcx: the version label at (20, H - 32) on the menu-time backgrounds"
+     },
+     {
+      "site": "0x14498",
+      "ptr": "kPtrWriteRightL5",
+      "mode": "S",
+      "what": "stockpile energy line (x2 - 5, y2 - 36)"
+     },
+     {
+      "site": "0x1482E",
+      "ptr": "kPtrWriteRightL5",
+      "mode": "N",
+      "what": "Pop: T/W/D/S (690, 381): renumbered with the would-be totals"
+     },
+     {
+      "site": "0x148D5",
+      "ptr": "kPtrWriteRightL5",
+      "mode": "S",
+      "what": "nerve staple turns (690, 423)"
+     },
+     {
+      "site": "0x14982",
+      "ptr": "kPtrWriteRightL5",
+      "mode": "S",
+      "what": "pop boom (690, 402)"
+     }
+    ],
+    "ports.kHumanTurn": "0x69BC0",
+    "ports.kVehTurn": "0x69700",
+    "ports.kSetCenter": "0x820D0",
+    "ports.kBaseWinOnStatus": "0x13D00",
+    "ports.kSlideShowPtr": "0x121824",
+    "ports.kSlideHidePtr": "0x121820",
+    "ports.kHumanTurnHead": "55 57 56 53 89 CB",
+    "ports.kVehTurnHead": "55 57 56 53 89 CB",
+    "ports.kSetCenterHead": "55 89 CD 57 56 53",
+    "aivis.StubNerveGateT": [
+     "ebp-0xBC"
+    ],
+    "aivis.StubPreAttackT": [
+     "ebp-0x148",
+     "ebp-0xD4",
+     "ebp-0x11C",
+     "ebp-0xF8",
+     "ebp-0xD8",
+     "ebp-0xD0"
+    ],
+    "aivis.StubNetRevealT": [
+     "ebp-0xD8",
+     "ebp-0x160"
+    ],
+    "aivis.StubBombDefendT": [
+     "esp+0x30",
+     "esp+0x68",
+     "esp+0xC"
+    ],
+    "aivis.StubPathFindOcc1T": [
+     "ebp-0x44"
+    ],
+    "aivis.StubPathFindOcc2T": [
+     "ebp-0x44"
+    ],
+    "aivis.StubPathMoveOccT": [
+     "esp+0x4C",
+     "esp+0x38",
+     "esp+0x38"
+    ],
+    "aivis.replay.kNerveSite": "mov esi, dword ptr [ebp - 0xBC]",
+    "aivis.replay.kAskSite": "movzx eax, byte ptr [ebp - 0xD0]",
+    "aivis.replay.kPathFindOcc1Site": "test byte ptr [ecx + 8], 2",
+    "aivis.replay.kPathFindOcc2Site": "test byte ptr [edi + 8], 2",
+    "aivis.replay.kPathMoveOccSite": "mov eax, dword ptr [ebx + 8] ; mov dword ptr [esp + 0x38], eax",
+    "aivis.replay.kNetRevealSite": "mov dword ptr [ebp - 0x160], edx ; mov byte ptr [esi + 0x27], al"
+   }
   }
  }
 }

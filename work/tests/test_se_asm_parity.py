@@ -24,7 +24,8 @@ pytest.importorskip("unicorn")
 pytest.importorskip("pefile")
 
 from keystone import KS_ARCH_X86, KS_MODE_32, Ks  # noqa: E402
-from unicorn import UC_ARCH_X86, UC_MODE_32, UC_HOOK_CODE, Uc  # noqa: E402
+from unicorn import UC_ARCH_X86, UC_MODE_32, Uc  # noqa: E402
+from emu_watch import WatchSet  # noqa: E402
 from unicorn.x86_const import (  # noqa: E402
     UC_X86_REG_EAX, UC_X86_REG_EBP, UC_X86_REG_EBX, UC_X86_REG_ECX, UC_X86_REG_EDI, UC_X86_REG_EDX,
     UC_X86_REG_EFLAGS, UC_X86_REG_ESI, UC_X86_REG_ESP,
@@ -89,13 +90,12 @@ class Emu:
         uc.mem_write(TEXT_LO, base_text())
         uc.mem_write(AS.G, g.to_bytes(4, "little", signed=True))
         stubs = dict(stubs or {})
-        self.landings = set(a for a in ENGINE_LANDINGS if a not in stubs)
+        self.landings = WatchSet(uc, self._hook, (a for a in ENGINE_LANDINGS if a not in stubs))
         for a in ENGINE_LANDINGS:
             uc.mem_write(a, stubs.get(a, b"\xf4"))
         for a, b in stubs.items():
             uc.mem_write(a, b)
         self.stopped_at = None
-        uc.hook_add(UC_HOOK_CODE, self._hook)
 
     def _hook(self, uc, addr, size, ud):
         if addr in self.landings:

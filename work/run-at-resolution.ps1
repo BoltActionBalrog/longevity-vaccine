@@ -230,7 +230,7 @@ namespace Longevity {
         Copy-Item -LiteralPath $ini -Destination "$ini.dryrun" -Force
         Write-Host "[info] dry run: ini copied to $([IO.Path]::GetFileName("$ini.dryrun")); not launching." -ForegroundColor Cyan
     } elseif ($FridaHook) {
-        $frida  = "D:\SmacxUi\tools\python\Scripts\frida.exe"
+        $frida  = Join-Path $PSScriptRoot "..\tools\python\Scripts\frida.exe"
         $common = Join-Path $FridaDir "frida_common.js"
         $hook   = Join-Path $FridaDir $FridaHook
         if (-not (Test-Path -LiteralPath $frida))  { throw "frida.exe not found: $frida" }

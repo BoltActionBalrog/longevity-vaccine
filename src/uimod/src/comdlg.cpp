@@ -123,7 +123,7 @@ HWND GameOwner()
 }
 
 // The pref as vanilla's prefs_get_2 reads it: the string from its file and section (default "0"), then atoi -- with
-// the raw text beside it. Thinker 5.6 (the supported target) replaces prefs_get_2 with GetPrivateProfileIntA over the
+// the raw text beside it. Thinker (5.6 and later) replaces prefs_get_2 with GetPrivateProfileIntA over the
 // same file and section; the two differ only for a value like "0x1", which the raw text shows.
 void WindowsFileBox(char* out, size_t n)
 {

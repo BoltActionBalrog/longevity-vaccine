@@ -327,8 +327,9 @@ def test_law_hybrid_brute_force(g):
 
 def test_law_m3_bounds_are_attained():
     """M3_TOL is the law's worst case, not slack."""
+    census = {g: _law_census(g) for g in LAW_G}
     for key, tol in M3_TOL.items():
-        worst = max(abs(_law_census(g)[key] - VANILLA[key] * g / 16) for g in LAW_G)
+        worst = max(abs(census[g][key] - VANILLA[key] * g / 16) for g in LAW_G)
         assert worst <= tol and (worst == tol or tol == 1.0), (key, worst)
 
 

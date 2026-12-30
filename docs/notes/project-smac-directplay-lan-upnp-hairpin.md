@@ -4,7 +4,7 @@ description: SMAC TCP/IP Join "Game Not Found" on a LAN = Windows' DirectPlay NA
 type: project
 ---
 
-2026-11-07, desktop (192.168.0.183, Ethernet, hosting) + laptop (192.168.0.143, Wi-Fi, joining):
+2026-11-07, desktop (Ethernet, hosting) + laptop (Wi-Fi, joining):
 Join always ended in #NETCONNECT_SESSION_NOT_FOUND (jackal.txt; netconnect_join 0x4E2E50 -> AlphaNet_enum_sessions
 0x62E420 = IDirectPlay::EnumSessions vtbl+0x34, flags AVAILABLE, app GUID {02D1B480-D680-11D0-821E-444553540000}).
 No central server is involved (DirectPlay TCP/IP = LAN broadcast or a typed address in Windows' own DirectPlay box).

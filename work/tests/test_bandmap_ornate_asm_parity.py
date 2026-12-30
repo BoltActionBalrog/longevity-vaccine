@@ -27,7 +27,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 pytest.importorskip("keystone")
 pytest.importorskip("unicorn")
-from unicorn import Uc, UC_ARCH_X86, UC_HOOK_CODE, UC_MODE_32  # noqa: E402
+from unicorn import Uc, UC_ARCH_X86, UC_MODE_32  # noqa: E402
+from emu_watch import hook_at  # noqa: E402
 from unicorn.x86_const import UC_X86_REG_EAX, UC_X86_REG_EBP, UC_X86_REG_EDX, UC_X86_REG_ESP  # noqa: E402
 
 import assemble_bandmap as AB  # noqa: E402
@@ -187,7 +188,7 @@ def run_blit(emu, g, src, dst_w, dst_h, dst_x, dst_y, buf_w, buf_h, key, underla
             hit["fallback"] = True
             u.emu_stop()
 
-    h = mu.hook_add(UC_HOOK_CODE, hook)
+    (h,) = hook_at(mu, (FALLBACK,), hook)
     try:
         mu.emu_start(emu["code"]["thunk_bandmap_orn"][0], RET, count=400_000_000)
     finally:
@@ -280,11 +281,12 @@ def test_scaling_selector_routes_only_the_ornate_canvas(emu):
                 hit["at"] = addr
                 u.emu_stop()
 
-        h = mu.hook_add(UC_HOOK_CODE, hook)
+        hooks = hook_at(mu, (OLD_BLIT, PCAVE2 + AO.OFF_ORN), hook)
         try:
             mu.emu_start(sel, RET, count=100)
         finally:
-            mu.hook_del(h)
+            for h in hooks:
+                mu.hook_del(h)
         assert hit.get("at") == want and mu.reg_read(UC_X86_REG_ESP) == sp        # stack untouched: a pure tail jump
         assert struct.unpack("<2i", bytes(mu.mem_read(NXV, 8))) == (nx, ny)       # not consumed by the selector
 

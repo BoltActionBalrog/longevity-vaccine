@@ -21,8 +21,8 @@
 //
 // RE-PIN NOTE: a Thinker build that places its own base-screen lines (the base-text PR; thinkerchain_core.h
 // PlacesBaseText) must NOT get these 'S' / 'N' re-anchors, or every line is scaled twice.
-// PINNED to the official thinker.dll 5.6 (TimeDateStamp + SizeOfImage from version.h; every offset below re-measured on
-// it 2026-11-24, all in functions byte-identical to 5.5's, only moved); each pointer must hold the engine's
+// PINNED to the official thinker.dll 5.6.2 (TimeDateStamp + SizeOfImage from version.h; every offset re-found on it by
+// the re-pin resolver 2026-12-20, all in functions that only moved since 5.5); each pointer must hold the engine's
 // writer and each listed site must be `call dword ptr [that pointer]` before anything is written.
 // work\tests\test_thinker_text_sites.py checks this table against the DLL, completeness included (every call through
 // either pointer is classified here).

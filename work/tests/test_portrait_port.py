@@ -16,19 +16,18 @@ import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "tests"))
 import config  # noqa: E402
+import cpp_harness  # noqa: E402  (its VCVARS honours VCVARS32, for another VS edition)
 import scaling_laws as SL  # noqa: E402
 
-VCVARS = pathlib.Path(r"C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars32.bat")
 SRC = ROOT / "tests" / "portrait_selftest.cpp"
-pytestmark = pytest.mark.skipif(not VCVARS.exists(), reason="Visual Studio x86 toolchain not available")
+pytestmark = pytest.mark.skipif(not cpp_harness.have_toolchain(), reason="Visual Studio x86 toolchain not available")
 
 
 @pytest.fixture(scope="module")
 def exe():
     # the DLL's Release codegen (/Oi /GL): the Lanczos taps go through sin(), so test the port as it ships
-    sys.path.insert(0, str(ROOT / "tests"))
-    import cpp_harness
     return cpp_harness.build(SRC, "portrait_selftest_", "/Oi /GL")
 
 

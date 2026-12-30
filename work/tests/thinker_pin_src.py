@@ -1,7 +1,7 @@
 r"""uimod.dll's thinker.dll half as the compiler sees it: a .cpp plus the generated thinker_pin.h it reads its offsets from.
 
-thinkeraivis.cpp and thinkertext.cpp hold no thinker.dll offset of their own: every offset, byte check, detour length
-and witness is a name from src\uimod\src\thinker_pin.h (namespaces thinker_pin::aivis / thinker_pin::text), generated
+thinkeraivis.cpp, thinkertext.cpp and thinkerport.cpp hold no thinker.dll offset of their own: every offset, byte check,
+detour length and witness is a name from src\uimod\src\thinker_pin.h (namespaces thinker_pin::aivis / ::text / ::ports), generated
 from the re-pin resolver's table by work\scripts\thinker_pin_header.py. Tests that read the pinned values out of the
 sources read them here: `source()` is the .cpp with its namespace's declarations appended (so `kAtWar = 0x26000`
 and `kSitesNonAlly[10] = { ... }` are found as before), `bytes_at_t()` resolves `BytesAtT(kW...)` calls to their
@@ -15,7 +15,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "src" / "uimod" / "src"
 HEADER = SRC / "thinker_pin.h"
-NS = {"thinkeraivis.cpp": "aivis", "thinkertext.cpp": "text"}
+NS = {"thinkeraivis.cpp": "aivis", "thinkertext.cpp": "text", "thinkerport.cpp": "ports"}
 
 
 def header_ns(ns: str) -> str:
@@ -62,4 +62,7 @@ def value(name: str, ns: str = "aivis"):
     m = re.search(rf"^const uint32_t {name}\[\d+\] = \{{ ([^}}]*) \}};$", body, re.M)
     if m:
         return [int(x, 16) for x in m.group(1).split(", ")]
+    m = re.search(rf"^constexpr int {name}\[\d+\] = \{{ ([^}}]*) \}};$", body, re.M)   # a data table (path.h)
+    if m:
+        return [int(x) for x in m.group(1).split(", ")]
     raise KeyError(f"thinker_pin.h has no {name} in namespace {ns}")

@@ -7,8 +7,10 @@
 // -1; action_go_to's `iVar2 < 0` branch @0x4CB550 stores order = 0 again and returns, and the loop drops into
 // wait_loop for the player's next input WITHOUT the unit-panel repaint its redraw block does
 // (StatusWin_redraw @0x513D2B) -- the HUD keeps the pre-move count until the unit is re-selected (vanilla,
-// user-confirmed). The loop's other give-up, 100 refused steps -> `mov byte [veh.order], 0` @0x513E27, skips
-// the repaint the same way.
+// user-confirmed). The loop's other give-up, a go-to that has taken 100 steps in one go (magtubes, a quick move:
+// steps that cost no moves; the step counter [ebp-4], 0x513E08..0x513E20, gives up at 100 for a go-to, order 0x18,
+// and at 20 for any other order; a refused step clears the order by itself) -> `mov byte [veh.order], 0` @0x513E27,
+// skips the repaint the same way.
 // Fix: both order-clearing stores become jmps to stubs that do the store, repaint the unit panel when the
 // unit is the one awaiting orders (StatusWin_redraw(StatusWin): the same call, from the same loop context),
 // and resume. The stubs keep every register and EFLAGS (0x4CB558's je reads the flags of a test BEFORE the
@@ -16,6 +18,7 @@
 #include "hudmovesfix.h"
 #include "modernctl.h"
 #include "thinkercompat.h"
+#include "thinkerport.h"      // ThinkerOwnsEngineFunction: does Thinker run its own Console_veh_turn
 #include "thinkerversion.h"   // ThinkerOnPin()
 #include "uimodlog.h"
 
@@ -46,7 +49,7 @@ const BYTE kExpectA[22] = { 0x8D, 0x04, 0x49, 0x85, 0xF6, 0x8D, 0x14, 0x81, 0xC6
 constexpr size_t kDispA = 11;                 // the store's disp32 inside kExpectA: VEH[] + 0x11 (order)
 constexpr size_t kSiteALen = 8;
 
-// site B: Console_veh_turn, 100 refused steps.  cmp dl,0x18; jne +9; mov byte ptr [eax+0x952839], 0; jmp +9
+// site B: Console_veh_turn, a go-to's 100 steps in one go.  cmp dl,0x18; jne +9; mov byte ptr [eax+0x952839], 0; jmp +9
 //         (eax = veh * 0x34; ecx = veh id)
 constexpr uintptr_t kVA_CheckB  = 0x513E22;
 constexpr uintptr_t kVA_SiteB   = 0x513E27;   // the 7-byte store
@@ -228,9 +231,16 @@ void InstallHudMovesFix()
         thinkerAction = target >= tlo && target < thi;
         if (thinkerAction) g_actionNext = reinterpret_cast<FAction>(target);
     }
+    // Site B lives inside the engine's Console_veh_turn. A Thinker that runs its own Console_veh_turn (5.6.2 on:
+    // the engine's entry is its jump, and it calls its copy directly) never enters that code: the site is left
+    // alone. Thinker's copy makes that give-up in the middle of its loop (gamewin.cpp,
+    // `Vehs[This->VehID].order = ORDER_NONE`), where neither an entry nor an exit hook of its function can repaint
+    // in time. The owner's ruling (2026-12-20): this repaint STANDS DOWN under such a Thinker -- no hook in its
+    // loop -- and the lines below say so.
+    const bool thinkerVehTurn = ThinkerOwnsEngineFunction(kPortVehTurn);
     const bool siteA = thinkerAction ? WriteJmp(entry, 5, &WrapAction)
                                      : WriteJmp(At(kVA_SiteA), kSiteALen, &StubGoToGivenUp);
-    if (!siteA || !WriteJmp(At(kVA_SiteB), kSiteBLen, &StubCancelAfterRetries)) {
+    if (!siteA || (!thinkerVehTurn && !WriteJmp(At(kVA_SiteB), kSiteBLen, &StubCancelAfterRetries))) {
         UimodLog("[uimod] hudmovesfix: VirtualProtect failed -> HUD moves fix NOT installed\n");
         return;
     }
@@ -243,9 +253,18 @@ void InstallHudMovesFix()
         UimodDbgf("[uimod] hudmovesfix: unit array relocated to 0x%08X (Thinker) -> the stores follow it\n",
                   static_cast<unsigned>(live - kOrderOff));
     }
-    if (!thinkerAction && entry[0] == 0xE9)                    // someone else owns action() and we did not wrap it
+    const bool routeCase = thinkerAction || entry[0] != 0xE9;  // else someone owns action() and we did not wrap it
+    if (routeCase && !thinkerVehTurn)
+        UimodLog("[uimod] hudmovesfix: the HUD unit panel repaints when a go-to is given up\n");
+    else if (routeCase)
+        UimodLog("[uimod] hudmovesfix: the HUD unit panel repaints when a go-to with no route is given up; the repaint for "
+                 "a go-to given up after 100 steps in one go stands down under Thinker Mod, which runs its own "
+                 "Console_veh_turn (the owner's decision, 2026-12-20)\n");
+    else if (!thinkerVehTurn)
         UimodLog("[uimod] hudmovesfix: action()'s entry is not the engine's and is not wrapped (another Thinker Mod build) -> "
                  "only the cancel-after-retries repaint is active\n");
     else
-        UimodLog("[uimod] hudmovesfix: the HUD unit panel repaints when a go-to is given up\n");
+        UimodLog("[uimod] hudmovesfix: another Thinker Mod build runs its own action() and Console_veh_turn -> the no-route "
+                 "give-up repaint is not active (action() is not wrapped off the supported build) and the one after 100 "
+                 "steps in one go stands down under Thinker Mod (the owner's decision, 2026-12-20)\n");
 }

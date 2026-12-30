@@ -359,42 +359,48 @@ def _runs(seq, c):
 
 
 # ---- 1. the whole chrome: strokes, channels, no GDI -------------------------------------------------------------
+def _check_strokes(rows, regs, g):
+    """The strip's top / bottom / right strokes and channels on the painted chrome `rows`, against rw_strip_frame."""
+    law = SL.rw_strip_frame(regs["S"], g)
+    L, T, R, B = regs["S"]
+    bad = []
+    for x in (L + (R - L) // 5, (L + R) // 2, R - (R - L) // 5):
+        col = [r[x] for r in rows]
+        da = [rn for rn in _runs(col, DA50) if T - 4 <= rn[0] <= B + 4]
+        d5 = [rn for rn in _runs(col, D5A0) if T <= rn[0] < B]
+        if da != [law["top"], law["bottom"]]:
+            bad.append(f"x{x}: da50 rows {da} != top {law['top']} / bottom {law['bottom']}")
+        elif d5 and (d5[0][0] - law["top"][1], law["bottom"][0] - d5[-1][1]) != (law["channel_top"], law["channel_bottom"]):
+            bad.append(f"x{x}: channels T/B {d5[0][0] - law['top'][1]}/{law['bottom'][0] - d5[-1][1]} != law")
+    for y in (T + (B - T) // 3, (T + B) // 2, B - (B - T) // 3):
+        row = rows[y]
+        da = [rn for rn in _runs(row, DA50) if R - 40 <= rn[0] <= R + 4]
+        d5 = [rn for rn in _runs(row, D5A0) if R - 40 <= rn[0] < R]
+        if da != [law["right"]]:
+            bad.append(f"y{y}: da50 right cols {da} != {law['right']}")
+        elif not d5 or law["right"][0] - d5[-1][1] != law["channel_right"]:
+            bad.append(f"y{y}: right channel {law['right'][0] - d5[-1][1] if d5 else None} != {law['channel_right']}")
+    # symmetric, and the strip's bottom stroke is the left panel's (both end on the console's bottom row)
+    assert law["channel_top"] == law["channel_bottom"] == law["channel_right"]
+    if regs["S"][3] == regs["L"][3]:
+        xl = (regs["L"][0] + regs["L"][2]) // 2
+        pan = [rn for rn in _runs([r[xl] for r in rows], DA50) if rn[0] > regs["L"][1] + 4]
+        if pan[-1:] != [law["bottom"]]:
+            bad.append(f"left panel bottom stroke {pan[-1:]} != strip bottom {law['bottom']}")
+    assert not bad, f"g{g} S={regs['S']}: " + "; ".join(bad)
+
+
 @pytest.mark.parametrize("g", GS)
 def test_strip_frame_strokes_follow_the_law(baked, pcx, g):
+    """The strip region jittered off its seeds.  The chrome on the seeds themselves at these g is the scene
+    test_strip_left_junction_scaling_follows_the_panel_stroke renders: it makes the same checks (_check_strokes) on
+    its own rows."""
     rnd = random.Random(g)
-    for jitter in (None, (rnd.randrange(-3, 4), rnd.randrange(-3, 4), rnd.randrange(-5, 6), rnd.randrange(-3, 4))):
-        regs = regions(g, jitter)
-        c = _ready(baked, g, pcx)
-        c.chrome(regs, CHROME_STOP)
-        assert not c.stretch, f"g{g}: a console frame fell off the band map onto GDI StretchBlt {c.stretch}"
-        rows = c.rows()
-        law = SL.rw_strip_frame(regs["S"], g)
-        L, T, R, B = regs["S"]
-        bad = []
-        for x in (L + (R - L) // 5, (L + R) // 2, R - (R - L) // 5):
-            col = [r[x] for r in rows]
-            da = [rn for rn in _runs(col, DA50) if T - 4 <= rn[0] <= B + 4]
-            d5 = [rn for rn in _runs(col, D5A0) if T <= rn[0] < B]
-            if da != [law["top"], law["bottom"]]:
-                bad.append(f"x{x}: da50 rows {da} != top {law['top']} / bottom {law['bottom']}")
-            elif d5 and (d5[0][0] - law["top"][1], law["bottom"][0] - d5[-1][1]) != (law["channel_top"], law["channel_bottom"]):
-                bad.append(f"x{x}: channels T/B {d5[0][0] - law['top'][1]}/{law['bottom'][0] - d5[-1][1]} != law")
-        for y in (T + (B - T) // 3, (T + B) // 2, B - (B - T) // 3):
-            row = rows[y]
-            da = [rn for rn in _runs(row, DA50) if R - 40 <= rn[0] <= R + 4]
-            d5 = [rn for rn in _runs(row, D5A0) if R - 40 <= rn[0] < R]
-            if da != [law["right"]]:
-                bad.append(f"y{y}: da50 right cols {da} != {law['right']}")
-            elif not d5 or law["right"][0] - d5[-1][1] != law["channel_right"]:
-                bad.append(f"y{y}: right channel {law['right'][0] - d5[-1][1] if d5 else None} != {law['channel_right']}")
-        # symmetric, and the strip's bottom stroke is the left panel's (both end on the console's bottom row)
-        assert law["channel_top"] == law["channel_bottom"] == law["channel_right"]
-        if regs["S"][3] == regs["L"][3]:
-            xl = (regs["L"][0] + regs["L"][2]) // 2
-            pan = [rn for rn in _runs([r[xl] for r in rows], DA50) if rn[0] > regs["L"][1] + 4]
-            if pan[-1:] != [law["bottom"]]:
-                bad.append(f"left panel bottom stroke {pan[-1:]} != strip bottom {law['bottom']}")
-        assert not bad, f"g{g} S={regs['S']}: " + "; ".join(bad)
+    regs = regions(g, (rnd.randrange(-3, 4), rnd.randrange(-3, 4), rnd.randrange(-5, 6), rnd.randrange(-3, 4)))
+    c = _ready(baked, g, pcx)
+    c.chrome(regs, CHROME_STOP)
+    assert not c.stretch, f"g{g}: a console frame fell off the band map onto GDI StretchBlt {c.stretch}"
+    _check_strokes(c.rows(), regs, g)
 
 
 # ---- 2. nothing outside the strip changes; inside == the panels' own (unclipped) path ----------------------------
@@ -690,7 +696,15 @@ def _check_junction(baked, pcx, g, canvas, off):
 
 @pytest.mark.parametrize("g", range(16, 41))
 def test_strip_left_junction_scaling_follows_the_panel_stroke(baked, pcx, g):
-    _check_junction(baked, pcx, g, (1024 * g // 16, 262 * g // 16), (0, 0))
+    """One render of the chrome on its seeds per g, and every check that reads it: the junction, the kind tabs'
+    margin to the strip's d528 (section 6; patches.yaml cites it as test_kind_tab_to_d528_margin_is_vanilla_x_g16)
+    and, at the g of section 1, the strip's strokes."""
+    regs = _placed(g, (0, 0))
+    rows = _check_junction(baked, pcx, g, (1024 * g // 16, 262 * g // 16), (0, 0))
+    _check_kind_tab_margin(rows, regs, g)
+    if g in GS:
+        assert regs == regions(g)
+        _check_strokes(rows, regs, g)
 
 
 @pytest.mark.parametrize("g, w, h, ox, oy", REAL)
@@ -777,15 +791,12 @@ def test_rw_strip_anchor_law(g):
 D528 = 0x22
 
 
-@pytest.mark.parametrize("g", range(16, 41))
-def test_kind_tab_to_d528_margin_is_vanilla_x_g16(baked, pcx, g):
+def _check_kind_tab_margin(rows, regs, g):
     """The first kind tab's margin to the strip's d528 (its first column, measured on the baked chrome) is vanilla's 13
     (tab L + 17 vs the d528 at L + 4) x g/16 to within 1 px at every g.  With the tabs on the region's L (fix 9) the
-    drawn edge moved under them by 1 at g = 23 / 25 / 28 / 39 and the margin missed by 1.7 / 1.7 / 1.25 / 1.7."""
-    regs = _placed(g, (0, 0))
-    c = _ready_at(baked, g, pcx, (1024 * g // 16, 262 * g // 16))
-    c.chrome(regs, CHROME_STOP)
-    rows = c.rows()
+    drawn edge moved under them by 1 at g = 23 / 25 / 28 / 39 and the margin missed by 1.7 / 1.7 / 1.25 / 1.7.
+    `rows`: the chrome painted on its seeds to CHROME_STOP -- the scene of
+    test_strip_left_junction_scaling_follows_the_panel_stroke, which runs this at every g 16..40."""
     _L, T, _R, B = regs["S"]
     A = SL.rw_strip_anchor(regs["S"], regs["L"], g)[0]
     cols = {next(x for x in range(A, A + 40) if rows[y][x] == D528) for y in range(T + (B - T) // 4, B - (B - T) // 4)}

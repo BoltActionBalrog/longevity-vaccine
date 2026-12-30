@@ -16,8 +16,11 @@
 // middle = 0x207/0x208 and VK_MBUTTON (4) everywhere (a quick middle click then synthesises 0x207/0x208, which
 // the game WinProc hands to DefWindowProc); none = the two compares test 0x3FFF, so PRACX never sets
 // m_fRightButtonDown and every right message takes its pass-through branch (coordinates already rewritten).
+//
+// EDGE SCROLL (Wine/Proton only, issue longevity-vaccine #15): edgescroll_core.h, installed from here.
 
 #include "praxdrag.h"
+#include "edgescroll_core.h"
 #include "uimodlog.h"
 
 #include <windows.h>
@@ -68,6 +71,27 @@ bool Write(uintptr_t off, const void* bytes, size_t n)
     return true;
 }
 
+void InstallEdgeScrollPump()
+{
+    if (!edgescroll::IsWine(GetModuleHandleA("ntdll.dll"))) return;      // Windows refreshes the cursor by itself
+    edgescroll::g_listenFailed = [] {
+        UimodLog("[uimod] praxdrag: no raw mouse input -> in a window the map may scroll on after the pointer has left it\n");
+    };
+    switch (edgescroll::Install(g_px)) {
+    case edgescroll::kDone:
+        UimodLog("[uimod] praxdrag: Wine -> PRACX's edge-scroll loop pumps messages (no freeze at the screen edge)\n");
+        break;
+    case edgescroll::kNoWindowed:
+        UimodLog("[uimod] praxdrag: Wine -> edge-scroll loop pumps messages; windowed part not installed\n");
+        break;
+    case edgescroll::kBytes:
+        UimodLog("[uimod] praxdrag: prax.dll edge-scroll byte check FAILED -> edge scroll may freeze on Wine\n");
+        break;
+    default:
+        UimodLog("[uimod] praxdrag: VirtualProtect failed -> edge scroll may freeze on Wine\n");
+    }
+}
+
 } // namespace
 
 void InstallPraxDrag(bool pracx)
@@ -77,6 +101,7 @@ void InstallPraxDrag(bool pracx)
         UimodLog("[uimod] praxdrag: no PRACX -> map drag button not configurable\n");
         return;
     }
+    InstallEdgeScrollPump();
     const bool ok = memcmp(g_px + kPx_CmpDown, kCleanCmpDown, sizeof kCleanCmpDown) == 0 &&
                     memcmp(g_px + kPx_CmpUp, kCleanCmpUp, sizeof kCleanCmpUp) == 0 &&
                     memcmp(g_px + kPx_PushDown, kCleanPushDown, sizeof kCleanPushDown) == 0 &&

@@ -51,7 +51,8 @@ OTHER_CELL_READERS = {"t_fdicon_checker", "t_msg_icon", "t_sb_tile2", "t_sbt_zoo
                       "t_ck_list",   # floor-reduces the list canvas's parent-local top by P (g_ck_ph)
                       "t_nw_box",   # T = P / 2 for the lobby panel fill's dest-row field
                       "t_nwf_core",   # the same field: t_nw_box's stripe tail inside the K band (netwin_frame_strokes)
-                      "thunk_pp_scrollblit"}   # reads P only to test pitch % P (never draws a stripe)
+                      "thunk_pp_scrollblit",   # reads P only to test pitch % P (never draws a stripe)
+                      "t_hb_rules"}   # the moved rows: the restripe law on the dest row; the H rules: stripe_top on the dest column (hud_rule_ops)
 
 # add r,4 / lea r,[r+4] then shr|sar r,3: the old period
 OLD = re.compile(r"(83 C[0-7] 04|8D [45][0-9A-F] 04) C1 [EF][0-9A-F] 03")

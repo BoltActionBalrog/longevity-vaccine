@@ -19,8 +19,9 @@ The defect (user shot 20261027-133512, reproduced by ornate_popup_emu case GV on
 popup's union -> OK channel 7 at 1920x1080 against 6 x 22/16 = 8.25 (vanilla 6 at 1024x768), 1.88 short at g 21 / 29:
 the band-map thunks draw a half-open rect's B row.  The same 1 row on every popup in the reach.
 
-END TO END (ornate_popup_emu: each popup built by its own caller's sequence, to the modal loop), every case rendered
-twice -- with t_gv_bodyb and with the site's old target thunk_d528_inset restored at Popup_on_draw_background's entry:
+END TO END (ornate_popup_emu: each popup built by its own caller's sequence, to the modal loop), every case drawn with
+t_gv_bodyb (DRAW #1) and without it -- the same popup redrawn whole (its vtbl+0x30) with the site's old target
+thunk_d528_inset written back (render_pair; the redraw is first shown to reproduce DRAW #1 byte for byte):
   * the body rect's B as the site sees it, and the union rect at 0x406238, logged; the law's B (B - 1 in the reach)
     reaches the union (its bottom one row up), nothing else of either rect moves;
   * the two renders differ only inside the box's bottom band (inner stroke .. outer stroke, one row up);
@@ -28,12 +29,14 @@ twice -- with t_gv_bodyb and with the site's old target thunk_d528_inset restore
   * GV, pixel-measured: the union's inner / outer stroke gaps equal top and bottom.
 RN renders byte-identical with and without the thunk; at g = 16 the Governor popup equals the pristine .bak's.
 
-COST: ~10 s per render, two renders per item (GV x 4 g, PD, TW, UP x 2, RN, the g = 16 pair on the .bak): ~3.5 min
-serial, independent items over one shared bake, so they split across the xdist workers.  The with / without pair is
-what proves the thunk touches only the bottom strokes; nothing cheaper reads the composed popup.
+COST: one boot + build per item (~2 s at 1600x900 .. ~7 s at 4K; GV x 4 g, PD, TW, UP x 2, RN) and two sub-second
+redraws on it; the g = 16 pair boots the bake and the .bak: ~40 s serial, independent items over one shared bake, so
+they split across the xdist workers.  The with / without pair is what proves the thunk touches only the bottom
+strokes; nothing cheaper reads the composed popup.
 """
 from __future__ import annotations
 
+import gc
 import struct
 import sys
 from pathlib import Path
@@ -50,6 +53,7 @@ pytest.importorskip("pefile", reason="pefile absent")
 
 import scaling_laws as SL  # noqa: E402
 import apply_patches as ap  # noqa: E402
+import image_emu as IE  # noqa: E402
 import ornate_popup_emu as O  # noqa: E402
 
 OUT, INN, ART = 31, 34, 35             # the d5a0 union (outer), the d528 frame (inner), the art frame indices
@@ -62,15 +66,17 @@ def _sym():
     return dict(ap.build_symbol_table(symbols, caves))
 
 
-BG, UNION_SITE = 0x405C80, 0x406238    # Popup_on_draw_background; its d5a0 union draw
+UNION_SITE = 0x406238                  # Popup_on_draw_background's d5a0 union draw
+# One whole-popup redraw is bounded by a wall-clock HANG bound no load can reach (test_emu_budget_guard's
+# MIN_HANG_US), its end marker deciding pass / fail -- an instruction count makes the 4K redraw ~6x slower (4.1 s
+# against 0.7 s: it instruments every instruction).
+REDRAW_HANG_US = 600_000_000
 
 
-def _hooks(old_target: bool):
+def _hooks():
     """(hooks, log): log the body rect / dialog / art / popup at the d528 site (before the call) and the union rect at
-    0x406238; with old_target, restore the site's pre-F54 target (call thunk_d528_inset) at every
-    Popup_on_draw_background entry -- the 'without' render."""
+    0x406238."""
     from unicorn.x86_const import UC_X86_REG_EBP, UC_X86_REG_ESI
-    tgt = _sym()["thunk_d528_inset"]
     log = []
 
     def rect(e, a):
@@ -82,20 +88,45 @@ def _hooks(old_target: bool):
 
     def at_union(e):
         log.append(("U", rect(e, e.reg(UC_X86_REG_EBP) - 0x24)))
-
-    def at_bg(e):
-        if old_target:
-            e.uc.mem_write(SITE, b"\xE8" + struct.pack("<i", tgt - (SITE + 5)))
-    return [(BG, at_bg), (SITE, at_site), (UNION_SITE, at_union)], log
+    return [(SITE, at_site), (UNION_SITE, at_union)], log
 
 
-def render(exe, case, W, H, old_target=False):
-    hooks, log = _hooks(old_target)
-    r = O.render(str(exe), case, W, H, hooks=hooks)
-    b = next(x for x in log if x[0] == "B")                            # the first draw (DRAW #1)
-    u = next(x for x in log[log.index(b):] if x[0] == "U")
-    r.update(body=b[1], dialog=b[2], art=b[3], popup=b[4], union=u[1])
-    return r
+def render_pair(exe, case, W, H):
+    """(with, without) t_gv_bodyb, from ONE boot.  The popup is built by its own caller's sequence on the baked bytes:
+    DRAW #1 is the 'with' render.  It is then redrawn whole through its vtbl+0x30 (BasePop_on_redraw ->
+    Popup_on_draw_background) twice: as it stands -- which must reproduce DRAW #1 byte for byte and log the same
+    rects, so a redraw stands for a first draw -- and with the site's pre-F54 target (call thunk_d528_inset) written
+    back and the translated code flushed: the 'without' render.
+    Each result: g, d1 (the popup canvas + child windows), children (rects), and the first body rect / dialog / art /
+    popup the draw logged at the site with the union rect that followed it."""
+    from unicorn.x86_const import UC_X86_REG_EIP
+    hooks, log = _hooks()
+    hh = O.H(str(exe), W, H, hooks=hooks, **O.CASES[case])
+    e, p = hh.e, hh.pop
+    kids = [{k: v for k, v in c.items() if k != "canvas"} for c in hh.children]
+
+    def result(d1, lg):
+        b = next(x for x in lg if x[0] == "B")                         # the first draw logged
+        u = next(x for x in lg[lg.index(b):] if x[0] == "U")
+        return dict(g=hh.g, d1=d1, children=kids, body=b[1], dialog=b[2], art=b[3], popup=b[4], union=u[1])
+
+    def redraw(site):
+        e.uc.mem_write(SITE, site)
+        e.uc.ctl_remove_cache(SITE & ~0xFFF, (SITE + 0x1000) & ~0xFFF)     # the JIT keeps the old call
+        del log[:]
+        e.call(e.r32(e.r32(p) + 0x30), ecx=p, timeout=REDRAW_HANG_US)
+        assert e.reg(UC_X86_REG_EIP) == IE.SENT, "the redraw did not return"
+        hh.later = O.canvas_of(e, p)
+        return result(hh.composite("later"), log)
+    r = result(hh.composite("draw1"), log)                             # DRAW #1 (0x602B88), as O.render returns it
+    baked = bytes(e.uc.mem_read(SITE, 5))
+    again = redraw(baked)
+    same = all(again[k] == r[k] for k in r if k != "d1") and np.array_equal(again["d1"], r["d1"])
+    r0 = redraw(b"\xE8" + struct.pack("<i", _sym()["thunk_d528_inset"] - (SITE + 5))) if same else None
+    e.uc = None                            # ~170 MB committed, in a reference cycle with its hooks: free it now
+    gc.collect()
+    assert same, f"{case} {W}x{H}: a whole redraw does not reproduce DRAW #1 -- it cannot stand for the 'without' draw"
+    return r, r0
 
 
 def check_pair(r, r0, g, ok_channel):
@@ -141,8 +172,7 @@ def body_box(r):
 @pytest.mark.parametrize("g", sorted(RES))
 def test_governor_body_box_bottom_is_half_open(baked_exe, g):
     W, H = RES[g]
-    r = render(baked_exe, "GV", W, H)
-    r0 = render(baked_exe, "GV", W, H, old_target=True)
+    r, r0 = render_pair(baked_exe, "GV", W, H)
     assert r["g"] == g
     check_pair(r, r0, g, ok_channel=True)
     (uo_t, uo_b), (ui_t, ui_b), ok_y = body_box(r)
@@ -163,8 +193,7 @@ def test_the_reach_beyond_the_governor(baked_exe, case, g, ok_channel):
     """A plain text + OK popup (PD), the TutWin LANDFALL window (TW), an art popup with a dialog list (UP): each in the
     law's reach, each moved exactly as the Governor (UP's next element is its list, not an OK bar)."""
     W, H = RES[g]
-    r = render(baked_exe, case, W, H)
-    r0 = render(baked_exe, case, W, H, old_target=True)
+    r, r0 = render_pair(baked_exe, case, W, H)
     assert r["g"] == g
     check_pair(r, r0, g, ok_channel)
 
@@ -173,8 +202,7 @@ def test_dialog_popup_without_art_is_untouched(baked_exe):
     """#RENAME: body text, a dialog (type 4), no art -- the union is UnionRect(text, dialog), outside the law's reach:
     the site runs, B is left alone, the popup is byte-identical with and without t_gv_bodyb."""
     W, H = RES[22]
-    a = render(baked_exe, "RN", W, H)
-    b = render(baked_exe, "RN", W, H, old_target=True)
+    a, b = render_pair(baked_exe, "RN", W, H)
     assert a["dialog"] != -1 and a["art"] == 0
     assert SL.popup_body_box_bottom(a["body"][3], a["dialog"], a["art"], a["popup"], 22) == a["body"][3]
     assert a["d1"].shape == b["d1"].shape and (a["d1"] == b["d1"]).all()

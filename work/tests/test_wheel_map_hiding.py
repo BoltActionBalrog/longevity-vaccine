@@ -133,7 +133,7 @@ def test_workshop_keys_scroll_the_unit_row_on_left_right_only(pe):
     assert struct.unpack("<I", rd(pe, 0x66B148 + 0xB0, 4))[0] == 0x438460
 
 
-def test_thinker_maps_the_workshop_wheel_the_same_way():
+def test_thinker_maps_the_workshop_wheel_the_same_way(thinker_clone):
     """Thinker's ModWinProc: GW_Design (key window == DesignWin 0x71F2B0, via 0x5F6A50) -> up = VK_LEFT, down =
     VK_RIGHT; its class proc is registered over PRACX's (ModRegisterClassA), so it sees the notch first."""
     if not THINKER_SRC.exists():

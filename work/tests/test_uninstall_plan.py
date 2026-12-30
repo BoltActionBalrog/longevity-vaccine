@@ -24,6 +24,7 @@ import patch_helptext as ph   # noqa: E402
 import preflight as pfm       # noqa: E402
 import receipt as rc          # noqa: E402
 import wine_ddraw as wd       # noqa: E402
+from conftest import no_pause_for  # noqa: E402
 
 inst._load_modules()
 
@@ -996,7 +997,7 @@ def _branch_hold(p: Path, kind: str):
     return lambda: _winapi.CloseHandle(h)
 
 
-def _branch_run(g: Path, answer: str, check: bool = True) -> str:
+def _branch_run(g: Path, answer: str, check: bool = True, held: Path = None) -> str:
     """'UNINSTALL COMPLETE' / 'UNINSTALL INCOMPLETE' / 'NOT STARTED' / 'FAILED' (raised part-way)."""
     import types
     import installer_exit as ix
@@ -1004,6 +1005,8 @@ def _branch_run(g: Path, answer: str, check: bool = True) -> str:
     keys = iter({"also": ["down", "enter"], "only": ["enter"]}[answer])
     saved = (pfm.probe, inst.uninstall_links, ix.stdin_is_console, inst._drop_typed_ahead, inst._read_key,
              ix._colour_ok, inst._desktop_dirs, inst._shortcut_target)
+    pause = pfm._pause_before_retry
+    pfm._pause_before_retry = no_pause_for(pfm, held)
     if not check:
         pfm.probe = lambda p, modes: ""
         inst.uninstall_links = lambda game_dir, thinker_too: []
@@ -1033,6 +1036,7 @@ def _branch_run(g: Path, answer: str, check: bool = True) -> str:
     finally:
         (pfm.probe, inst.uninstall_links, ix.stdin_is_console, inst._drop_typed_ahead, inst._read_key,
          ix._colour_ok, inst._desktop_dirs, inst._shortcut_target) = saved
+        pfm._pause_before_retry = pause
         inst._VERDICT = None
 
 
@@ -1092,7 +1096,7 @@ def test_the_check_holds_the_branch_steps_to_the_run(tmp_path_factory, tmp_path,
     before = _branch_tree(g.parent)
     release = _branch_hold(target, kind)
     try:
-        verdict = _branch_run(g, answer)
+        verdict = _branch_run(g, answer, held=target)
     finally:
         release()
     after = _branch_tree(g.parent)

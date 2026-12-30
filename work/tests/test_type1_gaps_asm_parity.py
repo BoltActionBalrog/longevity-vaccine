@@ -18,7 +18,7 @@ from functools import lru_cache
 import pytest
 from unicorn import UC_ARCH_X86, UC_HOOK_CODE, UC_HOOK_MEM_WRITE, UC_MODE_32, Uc
 from unicorn.x86_const import (UC_X86_REG_EAX, UC_X86_REG_EBP, UC_X86_REG_EBX, UC_X86_REG_ECX, UC_X86_REG_EDI,
-                               UC_X86_REG_EDX, UC_X86_REG_EIP, UC_X86_REG_ESI, UC_X86_REG_ESP)
+                               UC_X86_REG_EDX, UC_X86_REG_EFLAGS, UC_X86_REG_EIP, UC_X86_REG_ESI, UC_X86_REG_ESP)
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -58,16 +58,40 @@ def _site(sid: str) -> dict:
 class Rig:
     """A Unicorn with the thunk at its VA, g, a popup page, a stack, and stubs at the callee VAs."""
 
+    MAPS = ((0x00400000, 0x2000), (0x00668000, 0x1000), (A.PCAVE2, 0x34000), (STACK, 0x10000), (POPUP, 0x4000),
+            (HEAP, 0x1000), (0x00700000, 0x1000))
+
     def __init__(self, g: int):
         uc = self.uc = Uc(UC_ARCH_X86, UC_MODE_32)
-        for base, size in ((0x00400000, 0x2000), (0x00668000, 0x1000), (A.PCAVE2, 0x34000), (STACK, 0x10000),
-                           (POPUP, 0x4000), (HEAP, 0x1000), (0x00700000, 0x1000)):
+        for base, size in self.MAPS:
             uc.mem_map(base, size)
-        uc.mem_write(RET_VA, b"\xF4")
-        uc.mem_write(A.POPUP_SCALE, _bytes("popup_scale"))          # the real helper t_btn_vgap calls
-        uc.mem_write(A.G, struct.pack("<i", g))
+        self.g = g
+        self.eflags0 = uc.reg_read(UC_X86_REG_EFLAGS)
+        self._seed()
         self.writes = []
         self.calls = []
+
+    def _seed(self):
+        uc = self.uc
+        uc.mem_write(RET_VA, b"\xF4")
+        uc.mem_write(A.POPUP_SCALE, _bytes("popup_scale"))          # the real helper t_btn_vgap calls
+        uc.mem_write(A.G, struct.pack("<i", self.g))
+
+    def reset(self):
+        """The state a fresh Rig(g) starts a case in: every mapped byte as __init__ left it (zero, then the seed),
+        eflags as Unicorn initialises them, no recorded write or call.  run() sets every general register, and hooks
+        (watch, stub) stay installed -- so one Rig can serve a whole sweep at one g."""
+        for base, size in self.MAPS:
+            self.uc.mem_write(base, bytes(size))
+        self._seed()
+        self.uc.reg_write(UC_X86_REG_EFLAGS, self.eflags0)
+        self.writes.clear()
+        self.calls.clear()
+
+    def watch(self, lo: int, hi: int):
+        """Record the address of every write into [lo, hi] in self.writes."""
+        self.uc.hook_add(UC_HOOK_MEM_WRITE, lambda u, acc, addr, size, val, _: self.writes.append(addr),
+                         begin=lo, end=hi)
 
     def w32(self, a, v):
         self.uc.mem_write(a, struct.pack("<I", v & 0xFFFFFFFF))
@@ -101,9 +125,7 @@ class Rig:
             uc.reg_write(r, v & 0xFFFFFFFF)
         uc.reg_write(UC_X86_REG_ESP, sp)
         if watch:
-            lo, hi = watch
-            uc.hook_add(UC_HOOK_MEM_WRITE, lambda u, acc, addr, size, val, _: self.writes.append(addr),
-                        begin=lo, end=hi)
+            self.watch(*watch)
         uc.emu_start(va, RET_VA, count=20_000)
         return uc
 
@@ -142,15 +164,17 @@ def test_wiring_sites_and_tails():
 @pytest.mark.parametrize("g", GS)
 def test_btn_vgap_is_the_law(g):
     code = _bytes("t_btn_vgap")
+    rig = Rig(g)                                        # one Unicorn per g: reset() before every case
+    rig.watch(STACK, STACK + 0x10000 - 1)
     for src in (4, 3, 5, 6, 0):
         for flags in (0, 0x40, 0x400, 0x441, 0x10100):
             pad = SL.popup_pad_y(src, g) if not flags & 0x400 else src       # the engine's [+0x30E4] per branch
             for body in (0, 15, -1):
                 for dialog in (0, 418, 1):
-                    rig = Rig(g)
+                    rig.reset()
                     for off, v in ((0x30E4, pad), (0x30D4, body), (0x30C4, dialog), (0x30A8, flags), (0x21C4, src)):
                         rig.w32(POPUP + off, v)
-                    uc = rig.run(A.T_BTN_VGAP, code, {}, [], watch=(STACK, STACK + 0x10000 - 1))
+                    uc = rig.run(A.T_BTN_VGAP, code, {}, [])
                     want = SL.popup_box_h_btn_pad(pad, src, body, dialog, flags, g)
                     assert uc.reg_read(UC_X86_REG_ECX) == want & 0xFFFFFFFF, (g, src, flags, body, dialog)
                     if g > 16 and body == 0 and dialog and not flags & 0x400:

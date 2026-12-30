@@ -32,9 +32,16 @@ DEFAULT_SRC = ROOT / "refs" / "thinker" / "src" / "patch.cpp"
 # --check: three offsets known independently of this join, per official build (keyed by PE TimeDateStamp).
 # 5.5 (MD5 5af21362): the live Frida trace of 2026-10-29. 5.6 (MD5 b9f70fa7): mod_enemy_move by byte-identical function
 # (thinker_dll_map.py), the other two by disassembly of the rewritten functions (2026-11-24); not traced live.
+# 5.6.1 (MD5 a002cc7c): mod_enemy_move and mod_battle_fight_2 by byte-identical function, mod_enemy_turn by its
+# unchanged body around a moved jump table (2026-12-03); not traced live.
+# 5.6.2 (MD5 6c3ef390): mod_enemy_turn and mod_enemy_move by instruction-identical function (addresses masked), each
+# the one function patch_setup installs at its engine site; mod_battle_fight_2 (compiled anew, other registers) by its
+# install pair and the re-pin table's second checks (2026-12-20); not traced live.
 CONFIRMED_BY_STAMP = {
     0x6A821052: {"mod_enemy_turn": 0xAEEB0, "mod_enemy_move": 0xAECE0, "mod_battle_fight_2": 0xA7350},
     0x6B05ED2E: {"mod_enemy_turn": 0xE1430, "mod_enemy_move": 0xE1270, "mod_battle_fight_2": 0xD9990},
+    0x6B1077AC: {"mod_enemy_turn": 0xE1970, "mod_enemy_move": 0xE17B0, "mod_battle_fight_2": 0xD9EF0},
+    0x6B27F51E: {"mod_enemy_turn": 0xE9370, "mod_enemy_move": 0xE91B0, "mod_battle_fight_2": 0xE18F0},
 }
 
 

@@ -339,3 +339,64 @@ def test_at_least_is_inclusive():
     assert V.at_least("1.0.0", "1.0.0")
     assert V.at_least("1.0.1", "1.0.0")
     assert not V.at_least("0.9.9", "1.0.0")
+
+
+# ---------------------------------------------------------------- the public README
+
+def _public_readme() -> Path:
+    """The public README: work/source-release/README.md in the private tree, README.md at the root of the public one."""
+    src = _REPO / "work" / "source-release" / "README.md"
+    return src if src.exists() else _REPO / "README.md"
+
+
+def test_public_readme_names_the_supported_thinker():
+    """The README told players to use Thinker Mod 5.6 while the installer pinned 5.6.2 (source audit 1.0.4 F0): every
+    "Thinker Mod <version>" it names, and the tag it tells contributors to check out, is the supported one."""
+    text = _public_readme().read_text(encoding="utf-8")
+    named = set(re.findall(r"Thinker Mod (\d+\.\d+(?:\.\d+)?)", text))
+    assert named == {V.THINKER_SUPPORTED_VERSION}, named
+    tags = set(re.findall(r"checkout (v\d+\.\d+(?:\.\d+)?)", text))
+    assert tags == {V.THINKER_SUPPORTED_TAG}, tags
+    v = V.THINKER_SUPPORTED_VERSION
+    for folder in (f"thinker-{v}.zip", f"`v{v}`", f"`_v{v.replace('.', '')}/src`"):     # the pinned zip and copies
+        assert folder in text, f"the README's Thinker reference list does not name {folder}"
+
+
+def test_public_readme_build_steps_use_flags_the_scripts_have():
+    """Source audit 1.0.5: the README told contributors to run `release.py --sign-key <your key>`, which refuses every key
+    but the project's. Every `--flag` the README gives release.py or sign_manifest.py is one the script defines, the
+    build line signs nothing, and the trust override it names is the one manifest.py reads."""
+    text = _public_readme().read_text(encoding="utf-8")
+    for script in ("release.py", "sign_manifest.py"):
+        src = (_SCRIPTS / script).read_text(encoding="utf-8")
+        # the rest of a command line, or of a `code span` that names the script
+        tails = re.findall(r"(?<![\w])" + re.escape(script) + r"([^\n`]*)", text)
+        flags = {f for tail in tails for f in re.findall(r"--[a-z][a-z0-9-]*", tail)}
+        assert flags, f"the README no longer shows how to run {script}"
+        for f in flags:
+            assert f'"{f}"' in src, f"the README gives {script} {f}, which it does not define"
+    build = re.findall(r"^py work\\scripts\\release\.py[^\n]*$", text, re.M)
+    assert build and not any("--sign-key" in line for line in build), build
+    if "LONGEVITY_TRUST_KEY" in text:
+        assert "LONGEVITY_TRUST_KEY" in (_SCRIPTS / "manifest.py").read_text(encoding="utf-8")
+
+
+def test_public_readme_self_update_recipe_matches_dev_test_manifest():
+    """Source audit 1.0.5 (S1): the README's update recipe signed release.py's own manifest, which offers the version
+    just installed at GitHub links, so nothing could update. It now names dev_test_manifest.py's base-real scenario:
+    every scenario, folder, version and test it names is the script's, and it warns off --keygen's PUBLIC_KEY_HEX hint."""
+    import dev_test_manifest as dtm
+    text = _public_readme().read_text(encoding="utf-8")
+    src = (_SCRIPTS / "dev_test_manifest.py").read_text(encoding="utf-8")
+    named = re.findall(r"dev_test_manifest\.py ([a-z][a-z-]*)", text)
+    assert "base-real" in named, named
+    for scenario in named + re.findall(r"`(base|pack|both)`", text):
+        assert f'scenario == "{scenario}"' in src, scenario
+    assert f"version {dtm.REAL_VERSION}" in text and dtm.SEED == bytes(range(32)) and "bytes(range(32))" in text
+    assert '"--out", default=str(_SCRIPTS.parent / "build" / "lvtest")' in src      # where `<out>\<scenario>` goes
+    assert "work\\build\\lvtest\\base-real" in text
+    e2e = (_REPO / "work" / "tests" / "test_install_e2e.py").read_text(encoding="utf-8")
+    for test in re.findall(r"`(test_[a-z0-9_]+)` in `work/tests/test_install_e2e.py`", text):
+        assert f"def {test}(" in e2e and "dev_test_manifest" in e2e, test
+    if "PUBLIC_KEY_HEX" in (_SCRIPTS / "sign_manifest.py").read_text(encoding="utf-8"):
+        assert re.search(r"Ignore `--keygen`'s advice to put that key in `PUBLIC_KEY_HEX`", text)

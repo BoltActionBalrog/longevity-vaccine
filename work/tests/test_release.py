@@ -49,22 +49,24 @@ def _run(*args, expect_fail: bool = False) -> subprocess.CompletedProcess:
     return p
 
 
+_DEV_BUILD = ("--skip-gate", "--no-python", "--modules", "base")      # the shared build's command line
+
+
 @pytest.fixture(scope="module")
 def built(tmp_path_factory) -> Path:
     """One dev build (no Python runtime) shared by the read-only tests."""
     out = tmp_path_factory.mktemp("rel")
-    _run("--skip-gate", "--no-python", "--modules", "base", "--out", str(out))
+    _run(*_DEV_BUILD, "--out", str(out))
     return out / ver.VERSION
 
 
 # ---------------------------------------------------------------- reproducibility
 
-def test_the_zip_is_byte_for_byte_reproducible(tmp_path):
-    a, b = tmp_path / "a", tmp_path / "b"
-    _run("--skip-gate", "--no-python", "--modules", "base", "--out", str(a))
-    _run("--skip-gate", "--no-python", "--modules", "base", "--out", str(b))
-    za = (a / ver.VERSION / rel.archive_name("base", ver.VERSION)).read_bytes()
-    zb = (b / ver.VERSION / rel.archive_name("base", ver.VERSION)).read_bytes()
+def test_the_zip_is_byte_for_byte_reproducible(built, tmp_path):
+    """The shared build and a second run of the same command line into another folder."""
+    _run(*_DEV_BUILD, "--out", str(tmp_path))
+    za = (built / rel.archive_name("base", ver.VERSION)).read_bytes()
+    zb = (tmp_path / ver.VERSION / rel.archive_name("base", ver.VERSION)).read_bytes()
     assert za == zb, "two builds of identical inputs differ -- the zip is not deterministic"
 
 

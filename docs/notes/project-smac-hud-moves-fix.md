@@ -42,3 +42,5 @@ then the engine's own set_move(1). The PRACX hover gate (prax +0x4EFB) was withd
 hover tile info for the whole turn in deliberate V mode). Lessons: a `test eax; je` before a block is a GATE --
 read what the call returns; prefer the common engine path (human_turn) over a loader Thinker may replace; and
 never hard-code Vehs 0x952828 -- Thinker's default modify_unit_limit relocates it (use ModernCtlVehs()).
+
+**Corrected 2026-12-23 (exe read + three runs):** the second give-up is NOT "100 refused steps". A refused step clears the order (`order_veh` 0x599FC0) and the pass counter ([ebp-4] in Console_veh_turn) is zeroed whenever the order is 0, so refusals never add up. The loop only continues after a FREE step of a go-to (or with quick move on), so the store at 0x513E27 runs after 100 steps taken in one go: magtubes. Reproduced with the editor alone, in a test save (three mutually adjacent magtube squares, a no-route go-to due south over water, "Yes." to "Keep moving?" three times). The fix repaints there without Thinker; under Thinker (stood down) the panel keeps the old Moves AND the old square until the next step.

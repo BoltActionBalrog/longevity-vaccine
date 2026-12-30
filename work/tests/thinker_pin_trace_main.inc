@@ -7,7 +7,7 @@
 //
 // mode: on | netsync_off (NetSyncOn false) | offpin (ThinkerOnPin false) | core_off (AiVisCoreInstalled false) |
 // stamp / size (the PE TimeDateStamp / SizeOfImage changed in memory) | nothinker (ThinkerLoaded false). Each poison is `T<hex>` (one byte
-// of thinker.dll at that offset inverted) or `E<hex>` (an engine host's opcode swapped E8 <-> E9), applied before the
+// of thinker.dll at that offset with its top bit flipped) or `E<hex>` (an engine host's opcode swapped E8 <-> E9), applied before the
 // install: every check of the half must notice it.
 //
 // The official thinker.dll is mapped with DONT_RESOLVE_DLL_REFERENCES (no imports, no DllMain). The engine's Thinker
@@ -32,15 +32,15 @@ static void* g_slots[4];
 static std::vector<BYTE> SHADOW, PRISTINE;     // the image as the recorded writes leave it / as loaded (poison included)
 struct HeadCopy { size_t arena; uintptr_t src; size_t n; };
 static std::vector<HeadCopy> HEADS;
-static BYTE g_engine[0x200000];                // over the engine VAs 0x4C0000..0x5A0000 inside this exe's own image
+static BYTE g_engine[0x200000];                // over the engine VAs 0x460000..0x5C2000 inside this exe's own image
 static std::string MODE = "on";
 
 static const char* where(uintptr_t a, char* buf)
 {
     if (a >= T_LO && a < T_HI) sprintf(buf, "T+%X", (unsigned)(a - T_LO));
     else if (ARENA && a >= (uintptr_t)ARENA && a < (uintptr_t)ARENA + 0x10000) sprintf(buf, "A+%X", (unsigned)(a - (uintptr_t)ARENA));
-    else if (a >= 0x480000 && a < 0x600000) sprintf(buf, "E%X", (unsigned)a);
-    else if (a >= 0x400000 && a < 0x480000) sprintf(buf, "U");
+    else if (a >= 0x460000 && a < 0x600000) sprintf(buf, "E%X", (unsigned)a);
+    else if (a >= 0x400000 && a < 0x460000) sprintf(buf, "U");
     else sprintf(buf, "S");
     return buf;
 }
@@ -114,16 +114,29 @@ int AiVisBump(int, int) { return 0; }
 void* AiVisEnemyMoveWrapper() { return (void*)0x0BAD0050; }
 void* AiVisAirdropWrapper() { return (void*)0x0BAD0060; }
 void AiVisAirdropSetNext(void* n) { char b[32]; printf("AIRDROPNEXT %s\n", where((uintptr_t)n, b)); }
-int AiVisBombardScan(int, int, int, int, int, int, void*) { return 0; }
-void AiVisDuelRecord(int) {}
-bool AiVisDuelActive() { return false; }
-int AiVisDuelRun(int, int, int, int, int, void*) { return 0; }
 int AiVisAskHasty(int, int, int, int, int, int) { return 0; }
 static int g_mark;
 int* AiVisAskHastyMark() { return &g_mark; }
 void AiVisSetThinkerGroups(bool a, bool b, bool c, bool d) { printf("GROUPS %d %d %d %d\n", a, b, c, d); }
-int AiVisZocAdjust(int, int r, int, int, int) { return r; }
+// fixes 2 and 3 (5.6.2 on): called only when the game runs the hooks, never by an install
 int g_aivisInDuel = 0;
+int AiVisBombardPass(int, int, int) { return 0; }
+bool AiVisDuelActive() { return false; }
+void AiVisDuelWatchT(int, int, const int*, const int*, int) {}
+int AiVisDuelRun(int, int, int, int, int, void*, void*, const int*, const int*, int) { return 0; }
+int AiVisZocAdjust(int, int r, int, int, int) { return r; }
+bool AiVisZocRevealSkips(int, int, int) { return false; }
+bool AiVisRollRevealSkips(int, int, int) { return false; }
+void AiVisRollRevealSquare(int, int, int) {}
+void AiVisThinkerZocInstalled() { printf("THINKERZOC installed\n"); }
+int AiVisPathTileHidden(const unsigned char*, int) { return 0; }
+int AiVisZocPathAdjust(int r, int, int, int) { return r; }
+void AiVisThinkerZocPathInstalled() { printf("THINKERZOCPATH installed\n"); }
+void AiVisThinkerPathInstalled() { printf("THINKERPATH installed\n"); }
+bool AiVisNetCarrierInstalled() { return true; }
+bool AiVisAskTablesOk() { return true; }
+void AiVisAskTargetSet(int, int, int, int*) {}
+void AiVisAskTargetRestore(const int*) {}
 
 static std::vector<std::pair<std::string, uintptr_t>> NAMES;
 static void nm(const char* n, const void* p) { NAMES.push_back({n, (uintptr_t)p}); }
@@ -147,10 +160,12 @@ static std::string tgt(uintptr_t a)
 int main(int argc, char** argv)
 {
     setvbuf(stdout, nullptr, _IONBF, 0);
-    if (argc < 9) return 2;
-    MODE = argv[8];
+    if (argc < 14) return 2;
+    MODE = argv[13];
     if ((uintptr_t)GetModuleHandleW(nullptr) != 0x400000) { printf("exe not at 0x400000\n"); return 4; }
-    if ((uintptr_t)g_engine > 0x4C0000 || (uintptr_t)g_engine + sizeof g_engine < 0x5A0000) { printf("engine array misplaced\n"); return 5; }
+    // (from 0x460000: the engine's Path::find caller at 0x467695 is one of Thinker's hosts since 5.6.2's route group;
+    // to 0x5C2000: stack_fix 0x5B8E10 and veh_skip 0x5C1D20, the hosts fixes 2 and 3 check from 5.6.2)
+    if ((uintptr_t)g_engine > 0x460000 || (uintptr_t)g_engine + sizeof g_engine < 0x5C2000) { printf("engine array misplaced\n"); return 5; }
     ARENA = (BYTE*)::VirtualAlloc((void*)0x30000000, 0x10000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
     if (ARENA != (BYTE*)0x30000000) { printf("arena alloc failed\n"); return 6; }
     std::memset(ARENA, 0xCC, 0x10000);
@@ -167,21 +182,34 @@ int main(int argc, char** argv)
     if (const uint32_t d = PinShift()) ShiftImage(T_LO, T_HI, d);   // the SHIFT test (thinker_pin_trace_shift.inc)
     ComplementImage(T_LO, T_HI);                                   // the COMPLEMENT run (same file)
     printf("MODE %s\n", MODE.c_str());
-    const unsigned long v[6] = { strtoul(argv[2], 0, 16), strtoul(argv[3], 0, 16), strtoul(argv[4], 0, 16),
-                                 strtoul(argv[5], 0, 16), strtoul(argv[6], 0, 16), strtoul(argv[7], 0, 16) };
+    const unsigned long v[11] = { strtoul(argv[2], 0, 16), strtoul(argv[3], 0, 16), strtoul(argv[4], 0, 16),
+                                  strtoul(argv[5], 0, 16), strtoul(argv[6], 0, 16), strtoul(argv[7], 0, 16),
+                                  strtoul(argv[8], 0, 16), strtoul(argv[9], 0, 16), strtoul(argv[10], 0, 16),
+                                  strtoul(argv[11], 0, 16), strtoul(argv[12], 0, 16) };
     put_jmp(0x4CC360, 0xE9, T_LO + v[0]);   // action_airdrop
     put_jmp(0x5947C0, 0xE9, T_LO + v[1]);   // order_veh
     put_jmp(0x579362, 0xE8, T_LO + v[2]);   // enemy_veh -> mod_enemy_move
     put_jmp(0x4CAA50, 0xE9, T_LO + v[3]);   // action_destroy
     put_jmp(0x527290, 0xE9, T_LO + v[4]);   // faction_upkeep
     put_jmp(0x5295C0, 0xE8, T_LO + v[5]);   // mod_enemy_turn
+    put_jmp(0x467695, 0xE8, T_LO + v[6]);   // the engine's Path::find caller -> Thinker's Path_find
+    put_jmp(0x517B6D, 0xE8, T_LO + v[7]);   // the engine's Path::move caller -> Thinker's Path_move
+    put_jmp(0x5B8E10, 0xE9, T_LO + v[8]);   // stack_fix (fix 2's scan stub checks it, 5.6.2 on)
+    put_jmp(0x5C1D20, 0xE9, T_LO + v[9]);   // veh_skip (fix 3's BLOCK uses Thinker's only when this lands on it)
+    put_jmp(0x579703, 0xE8, T_LO + v[10]);  // enemy_turn -> mod_enemy_veh (the attack flags' detour checks both)
+    put_jmp(0x513F08, 0xE8, T_LO + v[10]);  // Console_veh_turn -> mod_enemy_veh
     if (MODE == "stamp") nt->FileHeader.TimeDateStamp ^= 1;
     if (MODE == "size") nt->OptionalHeader.SizeOfImage ^= 0x1000;
-    // poison: T one byte inverted; E a host's opcode swapped; R a host's rel32 moved; L / H the dword at that offset
-    // moved below / above the image (a pointer the half range-checks)
-    for (int i = 9; i < argc; ++i) {
+    // poison: T one byte's top bit flipped; E a host's opcode swapped; R a host's rel32 moved; L / H the dword at
+    // that offset moved below / above the image (a pointer the half range-checks).
+    // (T flips 0x80, not every bit: the official thinker.dll is ASLR-enabled, so Windows picks where it loads, and an
+    // INVERTED third byte of a relocated in-image pointer moved it by an odd multiple of 64 KB that depends on the load
+    // base -- for about one base in seventeen back INTO the image, where a range check passes and the trace names the
+    // value T+x instead of `?`. A flipped top bit moves a pointer by 32 KB (still inside, at any base), 8 MB, 2 GB or
+    // 128 bytes: the same side of the image's bounds wherever it loads.)
+    for (int i = 14; i < argc; ++i) {
         const unsigned long o = strtoul(argv[i] + 1, 0, 16);
-        if (argv[i][0] == 'T') ((BYTE*)T_LO)[o] ^= 0xFF;
+        if (argv[i][0] == 'T') ((BYTE*)T_LO)[o] ^= 0x80;
         else if (argv[i][0] == 'E') *(BYTE*)o ^= (0xE8 ^ 0xE9);
         else if (argv[i][0] == 'R') *(int32_t*)(o + 1) += 0x10;
         else if (argv[i][0] == 'L') *(uint32_t*)(T_LO + o) -= 0x00200000;

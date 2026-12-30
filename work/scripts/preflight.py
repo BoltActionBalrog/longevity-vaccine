@@ -355,6 +355,12 @@ def _open(k32, path: Path, access: int, share: int):
     return h, 0
 
 
+def _pause_before_retry(path: Path) -> None:
+    """The wait between two looks at `path` while another program has it open, locked or mapped."""
+    import time
+    time.sleep(0.25)
+
+
 def _open_reason(k32, path: Path, access: int, share: int, lock: str = None) -> str:
     """'' when `path` opens with this access and sharing -- and, with `lock` ("shared" / "exclusive"), when that lock
     on every byte is free (taken and let go at once). A brief open or lock by another program (a virus scanner,
@@ -374,8 +380,7 @@ def _open_reason(k32, path: Path, access: int, share: int, lock: str = None) -> 
             return ""
         if err not in (32, 33) or attempt == 2:
             return ctypes.FormatError(err).strip() or f"error {err}"
-        import time
-        time.sleep(0.25)
+        _pause_before_retry(path)
     return ""
 
 
@@ -443,8 +448,7 @@ def _held_reason(k32, path: Path) -> str:
         if not users:
             return ""
         if attempt < 2:
-            import time
-            time.sleep(0.25)
+            _pause_before_retry(path)
     return _IN_USE
 
 
@@ -465,8 +469,7 @@ def _mapped_reason(k32, path: Path) -> str:
         if not found:
             return ""
         if attempt < 2:
-            import time
-            time.sleep(0.25)
+            _pause_before_retry(path)
     if found == "unknown":
         # audit 2026-11-16, F2b: a plain holder the installer cannot look into (another user's or a protected
         # process; a 64-bit one from the 32-bit runtime) is not said to map the file

@@ -11,13 +11,19 @@ The installs run in several states:
   * each gate: on, Thinker absent, off the pin, another build's PE stamp, the network-sync diagnostics off, the AI
     filter's engine half absent (aivis), so a gate that stops gating changes a trace;
   * POISONED: for every byte the baseline run reads (and the opcode bytes in front of each rel32 or pointer it
-    reads, which the C++ reads directly), one run with that one byte inverted; one run per in-image pointer it reads,
+    reads, which the C++ reads directly), one run with that one byte's top bit flipped (not the byte inverted: an
+    inverted pointer byte landed inside or outside the image depending on where Windows loaded the ASLR-enabled DLL,
+    which made a run's trace depend on the load base); one run per in-image pointer it reads,
     moved below and above the image; and per engine host, its E8 / E9 swapped and its rel32 moved. Every check must notice its own byte, so a check that is dropped, shortened, moved into
     another group or made to accept anything changes that run's trace.
-The golden (thinker_pin_trace_v<X.Y>.txt) is recorded from the commit whose sources held the offsets as hand-copied
-literals (the fixture's ref, thinker_pin_truth.REFS): the current sources, reading everything from the generated
-thinker_pin.h, must compare, copy and write exactly what that hand-pinned code did, in every state. Full traces are
-kept for the gate states; a poisoned run is kept as the SHA-256 of its trace.
+The golden (thinker_pin_trace_v<X.Y>.txt) is recorded from the pinned build's pin commit (the fixture's ref,
+thinker_pin_truth.REFS): the current sources must compare, copy and write exactly what that commit's did, in every
+state. For 5.5 and 5.6 that commit held the offsets as hand-copied literals, so the golden was an independent copy;
+since 5.6.1 a pin is born from the re-pin resolver and its pin commit already reads thinker_pin.h, so the golden
+is that commit's recording: it holds later edits to it, and the SHIFT / COMPLEMENT / mutation runs still prove what
+they did. Full traces are kept for the gate states; a poisoned run is kept as the SHA-256 of its trace.
+The golden's first line names the commit it was recorded from and nothing else about it: whether that commit has
+been reviewed is recorded where reviews are (work\thinker-repin\README.md step 6), never in a generated file.
 
     py work\tests\thinker_pin_trace.py --write     # record the golden from the fixture's ref (needs git)
 """
@@ -59,16 +65,25 @@ MODES = {"aivis": ("on", "nothinker", "offpin", "stamp", "size", "netsync_off", 
          "text": ("on", "nothinker", "offpin", "stamp", "size")}
 #: the engine's Thinker jumps / calls the AI harness writes (Thinker's patch_setup does it in game), by hand-table key
 ENGINE_TARGETS = ("aivis.kThinkerAirdrop", "aivis.kOrderVeh", "aivis.kModEnemyMove", "aivis.kThinkerDestroy",
-                  "aivis.kThinkerFactionUpkeep", "aivis.kThinkerEnemyTurn")
-ENGINE_HOSTS = (0x4CC360, 0x5947C0, 0x579362, 0x4CAA50, 0x527290, 0x5295C0)
+                  "aivis.kThinkerFactionUpkeep", "aivis.kThinkerEnemyTurn", "aivis.kThinkerPathFind",
+                  "aivis.kThinkerPathMove", "aivis.kThinkerStackFix", "aivis.kThinkerVehSkip", "aivis.kModEnemyVeh")
+ENGINE_HOSTS = (0x4CC360, 0x5947C0, 0x579362, 0x4CAA50, 0x527290, 0x5295C0, 0x467695, 0x517B6D, 0x5B8E10, 0x5C1D20,
+                0x579703, 0x513F08)
 #: what the AI trace names: the half's stubs and wrappers (rel32 targets) and its globals (printed after the install)
-FUNCS = ("WrapNonAllyInTile", "WrapStackSearch", "WrapAllowCombat", "WrapPillageFight", "StubBombardStackCheckT",
-         "WrapDestroySkipT", "StubNerveGateT", "WrapArtyFightT", "StubPreAttackT", "StubHasPactIdxEbx", "StubAtWarEbx",
+# (5.6.1: no scan stub, entry record, nerve gate or counter-battery wrapper, and none of their globals; 5.6.2 brings
+# back fix 2's scan stub, fix 3's duel wrapper and nerve gate, on PR 18's design)
+FUNCS = ("WrapNonAllyInTile", "WrapStackSearch", "WrapAllowCombat", "StubBombDefendT", "BombDefendT", "WrapDuelFightT",
+         "StubNerveGateT",
+         "WrapArtyFightT", "StubPreAttackT", "StubHasPactIdxEbx", "StubAtWarEbx",
          "StubAtWarEsi", "HookThinkerOrderVeh", "HookThinkerZocAny", "HookThinkerZocVeh", "HookThinkerZocSea",
-         "StubNetRevealT", "OnNetRevealT", "AskHastyT", "BombardStackCheckT", "AtWarUnit", "HasPactUnitIdx")
+         "StubNetRevealT", "OnNetRevealT", "AskHastyT", "AtWarUnit", "HasPactUnitIdx",
+         "StubPathFindOcc1T", "StubPathFindOcc2T", "StubPathMoveOccT", "HookThinkerZocPath", "HookThinkerEnemyVeh")
 GLOBALS = ("g_base", "g_battleFight", "g_atWar", "g_hasPact", "g_nonAlly", "g_stackSearch", "g_allowCombat",
-           "g_orderVehTramp", "g_zocAnyTramp", "g_zocVehTramp", "g_zocSeaTramp", "g_modStackCheck", "g_thinkerVehSkip",
-           "g_tNerveResume", "g_tNerveJoin", "g_tAskResume", "g_tAskCancel", "g_tNetRevealResume")
+           "g_orderVehTramp", "g_zocAnyTramp", "g_zocVehTramp", "g_zocSeaTramp", "g_enemyVehTramp",
+           "g_tAskResume", "g_tAskCancel", "g_tNetRevealResume", "g_zocPathTrampT",
+           "g_tPathFindOcc1Resume", "g_tPathFindOcc1Empty", "g_tPathFindOcc2Resume", "g_tPathFindOcc2Empty",
+           "g_tPathMoveOccResume", "g_tPathMoveOccEmpty", "g_thinkerStackFix", "g_thinkerVehSkip", "g_tNerveResume",
+           "g_tNerveJoin")
 DYNAMIC_BASE = 0x0040
 
 
@@ -193,12 +208,31 @@ def _reads(base_trace: str) -> tuple[set[int], set[int], set[int]]:
     return exact, ptr_bytes, ptrs
 
 
+#: a recorded compare longer than this (the duel's offset tables: 1,156 bytes each, compared whole) is poisoned at a
+#: sample of its bytes -- its first and last dword and every SAMPLE_STRIDE-th byte -- not at each one: a memcmp notices
+#: any byte by construction, and one run per byte would add thousands of runs. The COMPLEMENT run still keeps every
+#: byte of it (keep_ranges).
+LONG_COMPARE, SAMPLE_STRIDE = 64, 97
+
+
+def _unsampled(base_trace: str) -> set[int]:
+    """The bytes of each long recorded compare that are not in its poison sample."""
+    out = set()
+    for ln in base_trace.splitlines():
+        m = re.match(r"CMP T\+([0-9A-F]+) n=(\d+)", ln)
+        if m and int(m.group(2)) > LONG_COMPARE:
+            o, n = int(m.group(1), 16), int(m.group(2))
+            keep = set(range(o, o + 4)) | set(range(o + n - 4, o + n)) | set(range(o, o + n, SAMPLE_STRIDE))
+            out |= set(range(o, o + n)) - keep
+    return out
+
+
 def poisons(base_trace: str, half: str, table: dict) -> list[str]:
     """One poison per byte the baseline run reads (and the opcode bytes in front of each 4-byte read, which the C++
     reads directly), each in-image pointer it reads moved below and above the image, and (aivis) each engine host's
     opcode and rel32."""
     exact, ptr_bytes, ptrs = _reads(base_trace)
-    offs = set(exact) | ptr_bytes
+    offs = (set(exact) - _unsampled(base_trace)) | ptr_bytes
     for ln in base_trace.splitlines():
         m = re.match(r"CPY S <- T\+([0-9A-F]+) n=4", ln)
         if m:
@@ -218,7 +252,7 @@ def must_notice(base_trace: str, half: str, table: dict) -> set[str]:
     engine host's opcode and rel32, each resynch call's FF 15. (A pointer's own bytes may move it within the image,
     which a range check accepts; an opcode byte in front of a read is not always one the half reads.)"""
     exact, _ptr_bytes, ptrs = _reads(base_trace)
-    out = {f"T{o:X}" for o in exact} | {f"{k}{x:X}" for x in ptrs for k in "LH"}
+    out = {f"T{o:X}" for o in set(exact) - _unsampled(base_trace)} | {f"{k}{x:X}" for x in ptrs for k in "LH"}
     if half == "aivis":
         out |= {f"{k}{h:X}" for h in ENGINE_HOSTS for k in "ER"}
         out |= {f"T{o:X}" for s_ in table.get("aivis.kNetResynchCalls", []) for o in (s_, s_ + 1)}
@@ -295,9 +329,36 @@ def traces(sources: dict[str, str], dll: Path, table: dict, poison_list: dict[st
     return out
 
 
+def first_difference(sources: dict[str, str], dll: Path, table: dict, golden: dict, halves=None) -> tuple | None:
+    """The first (half, state) of `halves` (default: both) whose run is not the golden's (the golden in comparable()
+    form), or None when every one matches. Only the named halves are built. The gate states run first, then the
+    golden's poisons in batches, and nothing runs after the batch that holds a difference: for a caller that asks only
+    WHETHER a trace changed (a mutation), not what every trace is."""
+    def same(half: str, state: str, trace: str) -> bool:
+        key = (half, state)
+        return comparable({key: trace})[key] == golden.get(key)
+
+    for half in halves or HALVES:
+        exe = build(sources, half)
+        for mode in MODES[half]:
+            if not same(half, mode, run(exe, dll, table, mode, (), half)):
+                return half, mode
+    for half in halves or HALVES:
+        exe = build(sources, half)                                  # (built above: the content-keyed folder)
+        todo = [k[1] for k in golden if k[0] == half and k[1].startswith("poison ")]
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            for i in range(0, len(todo), 32):
+                batch = todo[i:i + 32]
+                res = ex.map(lambda s: run(exe, dll, table, "on", (s.split()[1],), half), batch)
+                for state, trace in zip(batch, list(res)):
+                    if not same(half, state, trace):
+                        return half, state
+    return None
+
+
 def render(tr: dict, ref: str) -> str:
-    lines = [f"# GENERATED by work\\tests\\thinker_pin_trace.py --write from {ref} (the hand-copied {PIN} pin) on the "
-             f"official thinker.dll {PIN}; do not edit."]
+    lines = [f"# GENERATED by work\\tests\\thinker_pin_trace.py --write from {ref} (the {PIN} pin commit "
+             f"thinker_pin_truth.REFS names) on the official thinker.dll {PIN}; do not edit."]
     for (half, state), t in tr.items():
         if state.startswith("poison "):
             continue
@@ -334,13 +395,22 @@ def comparable(tr: dict) -> dict:
 SHIFT = 0x40
 
 
+def _not_offsets() -> frozenset:
+    import thinker_pin_header as H
+    return frozenset(H.NOT_OFFSETS)
+
+
+H_NOT_OFFSETS = _not_offsets()   # table values that are data, not thinker.dll offsets (the scan's tables and its bound)
+
+
 def shift_table(table: dict, d: int) -> dict:
     """The flat table (thinker_pin_truth / resolver keys) with every thinker.dll offset + d; lengths, immediate
     offsets, bytes and code shapes unchanged."""
     out = {}
     for k, v in table.items():
         rest = k.split(".", 1)[1] if "." in k else k
-        if k.startswith("pin.") or rest.startswith(("len.", "imm.", "Stub", "replay.")) or rest.endswith("DetourLen"):
+        if k.startswith("pin.") or rest.startswith(("len.", "imm.", "Stub", "replay.")) or rest.endswith("DetourLen") \
+                or k in H_NOT_OFFSETS:
             out[k] = v
         elif k == "aivis.BytesAtT":
             out[k] = [dict(w, rva=w["rva"] + d) for w in v]

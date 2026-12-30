@@ -31,13 +31,13 @@ with tools\python38 (CPython 3.8.10 embeddable + app-local UCRT from the SDK Red
 running interpreter; REFUSES an absent interpreter -- the old sys.executable fallback ran gen 2 out of the directory
 it replaces), PAYLOAD carries tools/python38, is_usable needs the interpreter this Windows runs; release.py RUNTIMES
 ships both, runtime_root refuses without runtime38, runtime_stale names the stale one. The branch was rebased onto master before these edits. `tools\python38` is gitignored like tools\python: every clone runs fetch_python38.py once.
-Still open: DLL-load item (2) (installer `--check` "mod loaded" line, DLL hash verification by the updater, a
+Still open: DLL-load item (2) (installer `--check` "mod loaded" line, a check after install that the DLL on disk is the one the signed manifest named (downloads are already sha256-verified against it), a
 Preferences status row -- the row budget on the Longevity page is full, 15/15, so a row needs a layout decision) and
 (3) signing (options written in the maintainer's work log); the maintainer's in-game checks (renamed codec DLL in the Thinker workspace;
 MovieAudio=waveout at 4K) and the Windows 7 machine.
 
 **2026-10-31 close-out:** committed a5f29ab (+ the explicit "VERIFY THE WINDOWS 7 WORK" action item) on
-`worktree-win7-support`, pushed to origin; merged as e551e6b (+ d650b58) on master; D:\SmacxThinker\game runs master's
+`worktree-win7-support`, pushed to origin; merged as e551e6b (+ d650b58) on master; <thinker-workspace>\game runs master's
 rebuild 3c1685d7 (uimod.dll.e3f29e9e.bak beside it); master was pushed the same day. The merged
 run-install.bat checked out LF once (autocrlf; blob is CRLF) -- test_run_install_bat_is_crlf catches it. Windows 7 stays "built for, not confirmed" until a
 Windows 7 machine runs WIN7.md's checklist; no CHANGELOG line until then.

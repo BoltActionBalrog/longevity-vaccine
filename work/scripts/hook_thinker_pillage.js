@@ -37,7 +37,7 @@
 // controlling every AI faction the WrapPillageFight filter is unreachable from AI pillaging; it is live for
 // vanilla-driven factions. A staged "AI infantry on my sensor" scenario cannot exercise it.
 //
-// Run: desktop Thinker folder "SMACX Thinker Probe - Pillage Bombardment" -> D:\SmacxThinker\trace.bat --hook
+// Run: desktop Thinker folder "SMACX Thinker Probe - Pillage Bombardment" -> <thinker-workspace>\trace.bat --hook
 // hook_thinker_pillage.js. In-game: be at war with a Thinker AI, keep a sensor array / airbase / borehole on your
 // border tiles the AI's land units reach, and park SINGLE cloaked units of yours (undetected: one per tile, not
 // next to an AI sensor) within two tiles of those improvements; end turns. The PILLAGER needs no artillery: any

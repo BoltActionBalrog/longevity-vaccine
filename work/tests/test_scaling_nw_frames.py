@@ -19,7 +19,8 @@ Layers:
      - the roster lock icon right after the K-wide stroke;
      - g = 16 byte-identical to the pristine exe.
 
-Cost: one baked lobby draw is ~3-4 s, the oracle's ~2x that; layer 3 is one item per g (six g) so xdist spreads it.
+Cost: one baked lobby draw is ~3-4 s (4K ~3x that), the oracle's ~2x that.  The oracle, frame-law, lock-icon and
+chat-log checks of a g all read ONE baked draw (test_lobby_on_the_real_image, one item per g, so xdist spreads them).
 """
 from __future__ import annotations
 
@@ -239,7 +240,10 @@ def test_chat_log_thunk_is_the_law(uc, g):
 
 
 # ============================================================================================ layer 3: the real image
-def _lobby(exe, g, oracle=False, census=None, after=None):
+def _lobby(exe, g, oracle=False, census=None, after=None, chat=None):
+    """census / chat: lists filled by read-only observers installed at boot -- every lobby box (params, rect, return
+    address), and TextScroll_attach(chat log)'s (x, y, w, h) beside the chat log panel's rect (the d528 box at
+    0x481C22, the rect table's +0xCC4)."""
     import checkbox_emu as CE
     import image_emu as E
     from unicorn.x86_const import UC_X86_REG_ECX, UC_X86_REG_ESP
@@ -264,6 +268,13 @@ def _lobby(exe, g, oracle=False, census=None, after=None):
                 census.append(dict(params=pp, rect=tuple(e.s32(rp + 4 * i) for i in range(4)), ret=e.r32(esp)))
             for va in ((NF.CORE,) if g > 16 else ()) + ((NF.BUFFER_BOX_SPRITE,) if g <= 16 else ()):
                 e.observe(va, cb)
+        if chat is not None:
+            def chat_cb(e):
+                if e.reg(UC_X86_REG_ECX) == CE.NW + 0xD40:
+                    esp = e.reg(UC_X86_REG_ESP)
+                    chat.append(([e.s32(esp + 4 + 4 * i) for i in range(4)],
+                                 [e.s32(CE.NW + 0xCC4 + 4 * i) for i in range(4)]))
+            e.observe(NF.TEXTSCROLL_ATTACH, chat_cb)
         return e
     CE.E.boot = boot
     try:
@@ -281,9 +292,13 @@ def vanilla_boxes(bak_path):
     return boxes
 
 
-@pytest.mark.parametrize("g", E2E_G)
-def test_lobby_baked_equals_the_bandmap_oracle(baked_exe, g):
-    a = _lobby(baked_exe, g)
+#: the g of each real-image check below; one baked draw per g carries all of that g's (test_lobby_on_the_real_image)
+ORACLE_G = FRAMES_G = E2E_G
+LOCK_G = (25, 40)
+CHAT_G = (16, 22, 25, 40)
+
+
+def _check_baked_equals_the_bandmap_oracle(a, baked_exe, g):
     b = _lobby(baked_exe, g, oracle=True)
     assert a["g"] == b["g"] == g
     ca, cb = a["canvases"]["NW"], b["canvases"]["NW"]
@@ -292,12 +307,8 @@ def test_lobby_baked_equals_the_bandmap_oracle(baked_exe, g):
     assert not len(diff), f"{len(diff)} px differ, first (y, x) {diff[:5].tolist()}"
 
 
-@pytest.mark.parametrize("g", E2E_G)
-def test_every_lobby_frame_on_the_law(baked_exe, vanilla_boxes, g):
+def _check_every_lobby_frame_on_the_law(c, boxes, vanilla_boxes, g):
     import checkbox_emu as CE
-    boxes = []
-    out = _lobby(baked_exe, g, census=boxes)
-    c = out["canvases"]["NW"]
     pal = CE.palette()
     rgb = lambda i: tuple(int(v) for v in pal[i])  # noqa: E731
     K = SL.nw_frame_stroke(g)
@@ -348,13 +359,9 @@ def test_panel_interiors_on_the_stripe_law_right_after_each_box(baked_exe, g):
             assert SL.panel_fill_pixel(v, y, g, *pair, rgb) == v, (hex(bx["site"]), y)
 
 
-@pytest.mark.parametrize("g", (25, 40))
-def test_lock_icon_clears_the_stroke(baked_exe, g):
+def _check_lock_icon_clears_the_stroke(c, boxes, g):
     """The roster lock icon (Sprite_draw_2 at 0x480599) starts at the lock cell's L + K: the K stroke columns of
     every lock cell stay stroke-coloured over the whole cell height."""
-    boxes = []
-    out = _lobby(baked_exe, g, census=boxes)
-    c = out["canvases"]["NW"]
     K = SL.nw_frame_stroke(g)
     locks = [b for b in boxes if b["params"] == 0x78D528 and b["ret"] in (0x4804B5,)]
     assert len(locks) == 7
@@ -365,36 +372,32 @@ def test_lock_icon_clears_the_stroke(baked_exe, g):
             assert (col == 0x22).all(), (b["rect"], x)
 
 
-@pytest.mark.parametrize("g", (16, 22, 25, 40))
-def test_chat_log_text_area_inside_its_panel(baked_exe, g):
+def _check_chat_log_text_area_inside_its_panel(seen, g):
     """The real builder's TextScroll_attach(chat log): the chat log panel rect (the d528 box at 0x481C22, the rect
     table's +0xCC4) inset by nw_chat_log_inset on every side."""
-    import checkbox_emu as CE
-    import image_emu as E
-    from unicorn.x86_const import UC_X86_REG_ECX, UC_X86_REG_ESP
-    seen = []
-    orig = E.boot
-
-    def boot(*a, **k):
-        e = orig(*a, **k)
-
-        def cb(e):
-            if e.reg(UC_X86_REG_ECX) == CE.NW + 0xD40:
-                esp = e.reg(UC_X86_REG_ESP)
-                seen.append(([e.s32(esp + 4 + 4 * i) for i in range(4)],
-                             [e.s32(CE.NW + 0xCC4 + 4 * i) for i in range(4)]))
-        e.observe(NF.TEXTSCROLL_ATTACH, cb)
-        return e
-    CE.E.boot = boot
-    CE.RES.setdefault(g, (64 * g, 48 * g))
-    try:
-        CE.lobby(str(baked_exe), g)
-    finally:
-        CE.E.boot = orig
     assert len(seen) == 1
     (x, y, w, h), (l, t, r, b) = seen[0]
     k = SL.nw_chat_log_inset(g)
     assert (x, y, x + w, y + h) == (l + k, t + k, r - k, b - k)
+
+
+@pytest.mark.parametrize("g", sorted({*ORACLE_G, *FRAMES_G, *LOCK_G, *CHAT_G}))
+def test_lobby_on_the_real_image(request, baked_exe, g):
+    """The baked lobby drawn ONCE per g with the box census and the chat-log observer aboard, then every check that g
+    is listed for: the chat log's text area (CHAT_G), the lock icon (LOCK_G), every frame on the law (FRAMES_G) and
+    the canvas against the band-map oracle's (ORACLE_G: the oracle's own draw is the item's second)."""
+    boxes = [] if g in FRAMES_G or g in LOCK_G else None
+    seen = [] if g in CHAT_G else None
+    out = _lobby(baked_exe, g, census=boxes, chat=seen)
+    c = out["canvases"]["NW"]
+    if g in CHAT_G:
+        _check_chat_log_text_area_inside_its_panel(seen, g)
+    if g in LOCK_G:
+        _check_lock_icon_clears_the_stroke(c, boxes, g)
+    if g in FRAMES_G:
+        _check_every_lobby_frame_on_the_law(c, boxes, request.getfixturevalue("vanilla_boxes"), g)
+    if g in ORACLE_G:
+        _check_baked_equals_the_bandmap_oracle(out, baked_exe, g)
 
 
 def test_g16_lobby_equals_the_pristine_exe(baked_exe, bak_path):

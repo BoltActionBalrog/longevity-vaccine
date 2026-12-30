@@ -29,14 +29,18 @@ Any failure fails the run for that build, with a per-site report; no partial tab
 
     py work\scripts\thinker_resolve.py --dll refs\thinker-release\v5.6\thinker.dll --src refs\thinker-pr\_v56\src \
         --rulings v5.6 --out work\thinker-repin\v5.6
-    py work\scripts\thinker_resolve.py --dll <new thinker.dll> --src <its source tree> --out <dir>    # a new release
+    py work\scripts\thinker_resolve.py --dll <new thinker.dll> --src <its source tree> --rulings v5.6 --out <dir>    # a new release
 
-`--rulings` picks the owner's stand-down rulings of a known pin (default: the latest pin). Sites stood down there
-are still searched and reported, but never enter the table.
+`--rulings` picks whose stand-down rulings apply: a pinned build (known by its MD5) gets its own, and any other
+build must name the pin whose rulings it inherits; every inherited stand-down is marked for the owner to confirm.
+Sites stood down are still searched and reported, but never enter the table.
 """
 from __future__ import annotations
 
 import argparse
+import collections
+import functools
+import hashlib
 import json
 import re
 import struct
@@ -65,6 +69,9 @@ VA_VEHCOUNT = 0x9A64C8
 VA_MAPWIN = 0x9156B0                # Console MapWin; +0x23BD4 cOwner
 MAPWIN_OWNER = 0x23BD4
 VA_VEH_ATTACK_FLAGS = 0x93E904
+VA_BATTLE_FIGHT = 0x506A60          # engine battle_fight / battle_fight_2 (the attack flags' engine census)
+VA_BATTLE_FIGHT_2 = 0x506AF0
+ENGINE_TEXT_LO, ENGINE_TEXT_HI = 0x401000, 0x664000   # terranx.exe's .text (the attack flags' census)
 VA_MULTIPLAYER = 0x93F660
 VA_SYNCH_VEH = 0x593220
 VA_UNITS, VA_WEAPON = 0x9AB868, 0x94AE60
@@ -88,6 +95,33 @@ INSTALLS = {
     0x415AD8: ("call", "BaseWin_draw_misc_eco_damage"),
     0x45F3C2: ("call", "window_scale_load_pcx"), 0x5D552E: ("call", "window_scale_load_pcx"),
     0x527290: ("jump", "faction_upkeep"), 0x5295C0: ("call", "mod_enemy_turn"), 0x528289: ("call", "mod_enemy_turn"),
+    0x5B5AD0: ("jump", "spot_loc"), 0x5B58E0: ("jump", "spot_stack"),
+    # fix 2 under Thinker 5.6.1 on: the counter-battery scan's stack_fix (whose callee stack_sort is its property) and
+    # whose_territory (the owner the scan compares with): write_jumps at the engine's entries (patch.cpp)
+    0x5B8E10: ("jump", "stack_fix"), 0x5B8B60: ("jump", "stack_sort"), 0x4E3EF0: ("jump", "whose_territory"),
+    # Thinker's own route-finder ports (path.cpp, from 5.6.2): CALLs written at the engine's own call sites of
+    # Path::find / Path::move / Path::sensors. An older build installs nothing at any of them (PORTS, Ctx.port).
+    0x467695: ("call", "Path_find"),
+    0x4CB36C: ("call", "Path_move"), 0x517B6D: ("call", "Path_move"), 0x566EBB: ("call", "Path_move"),
+    0x577248: ("call", "Path_move"), 0x579056: ("call", "Path_move"),
+    0x4EC9F5: ("call", "Path_sensors"), 0x4ECB3E: ("call", "Path_sensors"), 0x56BF1B: ("call", "Path_sensors"),
+    0x573981: ("call", "Path_sensors"), 0x573FA3: ("call", "Path_sensors"),
+    # the single-player attack flags (group aivis.attackflags): mod_enemy_veh at enemy_veh's two engine callers
+    # (Console_veh_turn 0x513F08 -- dead under a Thinker that replaces Console_veh_turn, still written -- and
+    # enemy_turn 0x579703)
+    0x579703: ("call", "mod_enemy_veh"), 0x513F08: ("call", "mod_enemy_veh"),
+}
+
+#: Thinker functions that exist only from some release on, each installed as a call at EVERY engine call site of
+#: the engine function it replaces (patch.cpp). They matter to the ZOC ports' recipes because they are new CALLERS
+#: of those ports: 5.6.2's Path_sensors calls zoc_veh, and its Path_move carries two inlined zoc_move bodies.
+#: Whether a build has one is measured (the binary's install pairs AND the release's patch.cpp, at every site that
+#: sits in an engine function the release leaves running, or at none: Ctx.port), never taken from the version
+#: number. These are the engine's call sites of the replaced function, dead ones included: which of them are dead
+#: under a given release is measured on that release (Ctx.engine_dead_sites), not marked here.
+PORTS = {
+    "Path_move": (0x4CB36C, 0x517B6D, 0x566EBB, 0x577248, 0x579056),
+    "Path_sensors": (0x4EC9F5, 0x4ECB3E, 0x56BF1B, 0x573981, 0x573FA3),
 }
 
 #: Owner rulings: groups stood down on a pinned build (searched and reported, never in the table). Each ruling is
@@ -101,8 +135,52 @@ RULINGS = {
         "leaderfree": "owner 2026-11-24: leaderfree's Thinker half removed; Thinker 5.6 carries its own fix of the "
                       "freed-leader message",
     }},
+    # 5.6.1: the two stand-downs made for 5.6 are standing rulings about Thinker in general (the code each rests on is
+    # the same in 5.6.1: the attacker reveal in mod_battle_fight_2 and the freed-leader fix in probe) and the owner
+    # confirmed both for this build; fix 2, fix 3 and the counter-battery call's wrapper are new for this build.
+    "v5.6.1": {"md5": "a002cc7cdd35d3dd6faa76c87ba840de", "groups": {
+        "aivis.fix1": "owner 2026-11-24, confirmed for 5.6.1 by the owner 2026-12-05 (\"I approve of number three as "
+                      "well\"): combat reveal (fix 1) is not installed under Thinker (maximum compatibility); Thinker's "
+                      "own attacker reveal runs",
+        "leaderfree": "owner 2026-11-24, confirmed for 5.6.1 by the owner 2026-12-05 (\"I approve of number three as "
+                      "well\"): leaderfree's Thinker half removed; Thinker carries its own fix of the freed-leader "
+                      "message",
+        "aivis.pillage": "owner 2026-12-05 (\"We're going to stand down on decision number two. Let's not keep it. It "
+                         "risks future compatibility.\"): the wrapper around action_destroy's one mod_battle_fight call "
+                         "(no shot by a filtered AI firer at a stack it has never seen) is not installed under Thinker "
+                         "5.6.1, which rewrote the scan around that call (the firer is no longer skipped before it, "
+                         "and the offset it passes follows the rules file's artillery range); Thinker's own rule "
+                         "decides there",
+        "aivis.fix2": "owner 2026-12-03 (\"Stand both down\"): the bombard scan's undetected-stack skip (fix 2) is not "
+                      "installed under Thinker 5.6.1, which rewrote action_destroy's counter-battery scan (its own "
+                      "allow_defend_arty replaces the stack_check(stack, 15, owner, -1, -1) call fix 2 hooked); "
+                      "Thinker's own rule decides there",
+        "aivis.fix3": "owner 2026-12-03 (\"Stand both down\"): the repaired counter-battery duel (fix 3) is not "
+                      "installed under Thinker 5.6.1, which moved veh_skip after its scan and dropped the "
+                      "`*VehAttackFlags = 0` fix 3's entry record sat on; Thinker's own rule decides there",
+    }},
+    # 5.6.2: all five stand-downs of 5.6.1 were carried (the Thinker code each rests on is unchanged in 5.6.2:
+    # veh_combat.cpp and probe.cpp are the same files; veh_action.cpp differs in one line of action_road_to, so
+    # action_destroy and veh_skip are 5.6.1's), and the owner confirmed all five for this build on 2026-12-20. Fixes 2
+    # and 3 then came back (owner 2026-12-23, "Plan it on PR 18. But the issues you identified are ones that we need to
+    # solve in our plan."): fix 2 re-points the scan's stack_fix call, fix 3 wraps the counter-battery call for the
+    # repaired duel only (work\briefs\thinker-562\ARTY-FIXES-PLAN.md). aivis.pillage, aivis.fix1 and leaderfree stay.
+    "v5.6.2": {"md5": "6c3ef39050ab26c22a3d3db8943cdd77", "groups": {
+        "aivis.fix1": "carried from 5.6.1, Thinker source unchanged, owner-confirmed 2026-12-20 (first ruled "
+                      "2026-11-24): combat reveal (fix 1) is not installed under Thinker (maximum compatibility); "
+                      "Thinker's own attacker reveal runs",
+        "leaderfree": "carried from 5.6.1, Thinker source unchanged, owner-confirmed 2026-12-20 (first ruled "
+                      "2026-11-24): leaderfree's Thinker half removed; Thinker carries its own fix of the "
+                      "freed-leader message",
+        "aivis.pillage": "carried from 5.6.1, Thinker source unchanged, owner-confirmed 2026-12-20 (first ruled "
+                         "2026-12-05, \"It risks future compatibility.\"): the wrapper around action_destroy's one "
+                         "mod_battle_fight call (no shot by a filtered AI firer at a stack it has never seen) is not "
+                         "installed under Thinker, whose 5.6.1 rewrote the scan around that call (the firer is no "
+                         "longer skipped before it, and the offset it passes follows the rules file's artillery "
+                         "range); Thinker's own rule decides there",
+    }},
 }
-LATEST_PIN = "v5.6"
+LATEST_PIN = "v5.6.2"
 
 #: A binary-side property of each function Thinker installs, independent of the install pair: a string its body
 #: references (from the release source), or a call-graph fact.
@@ -118,11 +196,18 @@ INSTALL_PROPS = {
     "mod_enemy_move": ("cellcall", VA_ENEMY_MOVE), "mod_battle_fight": ("calls", 0x506ADE),
     "veh_skip": ("store", "it stores a byte at VEH+0x28 (moves_spent = veh_speed(..))"),
     "faction_upkeep": ("string", b"CORNERWARNING"), "mod_enemy_turn": ("calls", 0x5C1D20),
+    "spot_loc": ("calls", 0x5B58E0),
+    "stack_fix": ("calls", 0x5B8B60),               # veh.cpp stack_fix: `stack_sort(veh_id)`
+    "Path_move": ("calls", 0x467695),               # path.cpp Path_move: `Path_find(This, x1, y1, x2, y2, ..)`
+    "Path_find": ("engcall", (0x592140, "goody_at")),   # path.cpp Path_find: `if (goody_at(nx, ny))`
+    "Path_sensors": ("engcall", (0x592030, "bonus_at")),   # path.cpp Path_sensors: `if (bonus_at(x, y))`
+    "mod_enemy_veh": ("engcall", (0x5FCB20, "do_all_non_input")),   # veh_turn.cpp mod_enemy_veh: `do_all_non_input()`
 }
 
 #: Groups uimod added for a later pin: on a build older than that (by the release source's MOD_VERSION) the group is
 #: stood down -- still searched and reported, never in the table (uimod never ran it there).
-GROUP_SINCE = {"aivis.netsync": "v5.6"}
+GROUP_SINCE = {"aivis.netsync": "v5.6", "aivis.zocreveal": "v5.6.1", "aivis.rollreveal": "v5.6.1",
+               "aivis.route": "v5.6.2", "aivis.attackflags": "v5.6.2"}
 
 #: Functions mod_battle_fight_2 calls (release source, one level) that write a visibility and are known not to be the
 #: attacker reveal uimod's reveal line observes: mod_eliminate_player (5.5, 5.6), spot_base (5.6) -- bases and
@@ -186,10 +271,12 @@ def _hx(v: int) -> str:
 
 
 def _ops_disp(ops: str, base: str = "ebp") -> int | None:
-    m = re.search(rf"\[{base} ([-+]) (0x[0-9a-f]+)\]", ops)
+    """The displacement of the first `[base +/- d]` in capstone's text (d as capstone prints it: decimal below 10, hex
+    above; `[base]` is 0); None when there is no such operand."""
+    m = re.search(rf"\[{base}(?: ([-+]) (0x[0-9a-f]+|\d+))?\]", ops)
     if not m:
         return None
-    d = int(m.group(2), 16)
+    d = int(m.group(2), 0) if m.group(2) else 0
     return -d if m.group(1) == "-" else d
 
 
@@ -204,6 +291,84 @@ def esp_slot(k: int) -> str:
 
 def _operand(base: str, disp: int) -> str:
     return f"{base}{'-' if disp < 0 else '+'}0x{abs(disp):X}"
+
+
+#: What was parsed from one release-source file, by the SHA-1 of its bytes: the text a release build compiles
+#: (comments, strings, asserts, debug blocks removed), its function bodies, and call counts by name. Parsing the
+#: 3.5 MB tree is most of a run; a second run on the same tree, or on a copy with one file edited, re-reads only
+#: what differs (the tests resolve dozens of mutated DLLs against unchanged sources).
+_SRC_FILES: dict[bytes, dict] = {}
+#: What was worked out from a whole release-source TREE and from nothing else, by the tree's digest (Ctx.source_key:
+#: every .cpp / .h by name and SHA-1): the joined function bodies, which functions call a name, a prototype's
+#: parameter count, patch.cpp without comments. None of it reads the DLL, so a run on a mutated image against an
+#: unchanged source finds it here. The last few trees are kept (a test's edited copy is a tree of its own).
+_SRC_TREES: dict[tuple, dict] = {}
+_SRC_TREES_KEPT = 8
+#: Dead engine bodies (Ctx.engine_dead_sites), by everything the measurement read: the release tree's file hashes,
+#: the clean engine exe's MD5 and PRACX's DLL's MD5.
+_ENGINE_DEAD: dict[tuple, list] = {}
+#: The indexed clean engine exe by its MD5, and PRACX's engine references by its DLL's MD5 (thinker_overlap's
+#: clean_exe / load_pracx results: both files are re-read and re-hashed at every measurement, then looked up here).
+_ENGINE: dict[str, tuple] = {}
+_PRACX: dict[str, dict] = {}
+#: "Nothing of ours" for thinker_overlap.bypass (the shape of load_lv's result): engine_dead_sites asks what THINKER
+#: replaces, and must not answer differently when patches.yaml or the uimod sources change.
+_NO_LV: dict = {"sites": [], "site_vas": [], "site_by_id": {}, "dll": [], "dll_vas": [], "code_refs": [],
+                "ref_targets": [], "undone": {}}
+
+
+def _engine_dead_bodies(b: dict) -> list[tuple[int, int, str]]:
+    """(start, end, name) of the engine bodies a thinker_overlap.bypass result calls plainly dead under every
+    configuration: `dead` and not gated by an option. Not a body an option gates (it runs with the option off), one
+    Thinker's replacement calls through (`wrapped`), one whose fate the pass could not tell (`unknown`), one PRACX
+    may still call (`pracx`), or one only assumed dead (`dead-if`, `lv-call`: labels that need our own code, which
+    engine_dead_sites never passes in)."""
+    return sorted((r["extent"]["start"], r["extent"]["end"], r["name"]) for r in b["functions"]
+                  if r["body"] == "dead" and r["gate"] == "always")
+
+
+def _src_file(f: Path) -> dict:
+    k = hashlib.sha1(f.read_bytes()).digest()
+    e = _SRC_FILES.get(k)
+    if e is None:
+        t = _strip_cpp(f.read_text(encoding="utf-8", errors="replace"))   # string literals are not calls
+        t = "\n".join(ln for ln in _release_lines(t.splitlines()) if "assert(" not in ln)
+        e = _SRC_FILES[k] = {"key": k, "text": _strip_debug_calls(t), "calls": {}, "bodies": None}
+    return e
+
+
+def _file_bodies(t: str) -> dict[str, str]:
+    """One stripped file's function bodies by name (a top-level brace-depth walk; a name defined more than once
+    gets its bodies joined)."""
+    out: dict[str, str] = {}
+    depth, cur, pending, start, shells = 0, None, None, 0, 0
+    for tok in re.finditer(r'extern\s*""\s*\{|namespace(?:\s+\w+)?\s*\{|[{};]|\b(\w+)\s*\(', t):
+        if depth == 0 and tok.group(0) not in ("{", "}", ";") and tok.group(0).endswith("{"):
+            shells += 1                    # extern "C" { / namespace x {: its functions are top level
+            continue
+        if tok.group(0) == ";":
+            if depth == 0:
+                pending = None             # a declaration ended: no function body follows
+            continue
+        if tok.group(0) == "{":
+            if depth == 0:
+                # a function body opens after its parameter list (and qualifiers); a struct / enum / initializer
+                # block at file scope belongs to no function
+                fn_body = re.search(r"\)\s*(?:const|noexcept|override|final|\s)*$", t[max(0, tok.start() - 200):tok.start()])
+                cur, start = (pending if fn_body else None), tok.end()
+            depth += 1
+        elif tok.group(0) == "}":
+            if depth == 0:
+                shells = max(0, shells - 1)
+                continue
+            depth -= 1
+            if depth == 0:
+                if cur:
+                    out[cur] = out.get(cur, "") + t[start:tok.start()] + "\n"
+                cur, pending = None, None
+        elif depth == 0 and tok.group(1) not in ("if", "for", "while", "switch", "return", "sizeof"):
+            pending = tok.group(1)
+    return out
 
 
 class Ctx:
@@ -222,6 +387,9 @@ class Ctx:
         self.lens: dict[str, list[int]] = {}         # key -> every valid length (for the comparison, not the table)
         self.context: dict[str, str] = {}            # key -> bytes around a head (for the comparison)
         self.known: set[str] = {k for k, _, _ in RECIPES}
+        #: the game files this run read, by MD5 ([{"what", "md5"}]): empty unless engine_dead_sites was consulted
+        self.game_files: list[dict] = []
+        self.game_files_refused = ""            # why engine_dead_sites could not read them, when it was asked and could not
 
     # ---- bookkeeping ---------------------------------------------------------------------------------------------
     def need(self, key: str):
@@ -239,73 +407,85 @@ class Ctx:
         alias): it has no anchor of its own to second-check; it inherits the item's checks, and the report says so."""
         self.checks.append(f"derived from {frm} (inherits its checks)")
 
+    def source_files(self) -> list[tuple[str, dict]]:
+        """(suffix, parsed file) of the release source's .cpp and .h files, in name order (shared: _SRC_FILES)."""
+        if self.src is None:
+            raise Fail("no --src: cannot count call sites in the release source")
+        if not hasattr(self, "_files"):
+            fs = sorted(list(Path(self.src).glob("*.cpp")) + list(Path(self.src).glob("*.h")))
+            self._files = [(f.suffix, _src_file(f)) for f in fs]
+            self._source_key = tuple((f.name, e["key"]) for f, (_s, e) in zip(fs, self._files))
+        return self._files
+
+    def source_key(self) -> tuple:
+        """The release source as this run reads it: every .cpp and .h by name and SHA-1, in the order they are read."""
+        self.source_files()
+        return self._source_key
+
+    def source_memo(self, what: str, make):
+        """`make()`, once per source tree: for what is derived from the source ALONE (never from the image, the
+        rulings or anything found so far). The files are hashed anew by every run, so an edited tree is another key."""
+        key = self.source_key()
+        tree = _SRC_TREES.pop(key, None)
+        if tree is None:
+            tree = {}
+            while len(_SRC_TREES) >= _SRC_TREES_KEPT:
+                del _SRC_TREES[next(iter(_SRC_TREES))]
+        _SRC_TREES[key] = tree                               # (re-inserted last: the oldest is the one dropped)
+        if what not in tree:
+            tree[what] = make()
+        return tree[what]
+
     def source_calls(self, name: str) -> int:
         """Calls of `name` in the release source's .cpp files: comments and assert(...) lines removed (compiled out of
         a release build), definitions not counted. An independent census of how many call sites the binary should
         hold: a GCC clone or an inlined copy of the function shows up as a missing E8."""
-        if self.src is None:
-            raise Fail("no --src: cannot count call sites in the release source")
-        if not hasattr(self, "_cpp"):
-            parts = []
-            for f in sorted(list(Path(self.src).glob("*.cpp")) + list(Path(self.src).glob("*.h"))):
-                t = _strip_cpp(f.read_text(encoding="utf-8", errors="replace"))   # string literals are not calls
-                t = "\n".join(ln for ln in _release_lines(t.splitlines()) if "assert(" not in ln)
-                t = _strip_debug_calls(t)
-                parts.append(t)
-            self._cpp = "\n".join(parts)
-        calls = len(re.findall(rf"(?<![\w.>]){re.escape(name)}\s*\(", self._cpp))
-        # a definition: a return type (scoped with ::, never a `label:` / `default:`), then the name, on ONE line
-        defs = len(re.findall(rf"^[ \t]*(?!return\b|else\b|case\b|default\b|goto\b|delete\b|new\b)"
-                              rf"(?:(?:static|extern|inline)[ \t]+)*[A-Za-z_][\w<>]*(?:::[\w<>~]+)*[ \t\*&]+"
-                              rf"(?:__cdecl[ \t]+)?{re.escape(name)}[ \t]*\(", self._cpp, re.M))
+        calls = defs = 0
+        for _suffix, e in self.source_files():
+            n = e["calls"].get(name)
+            if n is None:
+                # a definition: a return type (scoped with ::, never a `label:` / `default:`), then the name, on ONE line
+                n = e["calls"][name] = (
+                    len(re.findall(rf"(?<![\w.>]){re.escape(name)}\s*\(", e["text"])),
+                    len(re.findall(rf"^[ \t]*(?!return\b|else\b|case\b|default\b|goto\b|delete\b|new\b)"
+                                   rf"(?:(?:static|extern|inline)[ \t]+)*[A-Za-z_][\w<>]*(?:::[\w<>~]+)*[ \t\*&]+"
+                                   rf"(?:__cdecl[ \t]+)?{re.escape(name)}[ \t]*\(", e["text"], re.M)))
+            calls, defs = calls + n[0], defs + n[1]
         return calls - defs
 
     def source_caller_fns(self, name: str) -> set[str]:
         """The release source's functions (by name) whose bodies call `name` (comments, strings, asserts and debug
         blocks removed): the same walk as source_fn_bodies (extern "C" / namespace shells, file-scope blocks)."""
-        pat = re.compile(rf"(?<![\w.>]){re.escape(name)}\s*\(")
-        return {f for f, body in self.source_fn_bodies().items() if f != name and pat.search(body)}
+        def scan() -> frozenset:
+            pat = re.compile(rf"(?<![\w.>]){re.escape(name)}\s*\(")
+            return frozenset(f for f, body in self.source_fn_bodies().items() if f != name and pat.search(body))
+        return set(self.source_memo(("caller_fns", name), scan))
 
     def source_fn_bodies(self) -> dict[str, str]:
         """The release source's function bodies by name (comments, strings, asserts and debug blocks removed; a
         top-level brace-depth walk; a name defined more than once gets its bodies joined)."""
         if hasattr(self, "_fn_bodies"):
             return self._fn_bodies
-        self.source_calls("_")                       # requires --src
-        out: dict[str, str] = {}
-        for f in sorted(Path(self.src).glob("*.cpp")):
-            t = _strip_cpp(f.read_text(encoding="utf-8", errors="replace"))
-            t = "\n".join(ln for ln in _release_lines(t.splitlines()) if "assert(" not in ln)
-            t = _strip_debug_calls(t)
-            depth, cur, pending, start, shells = 0, None, None, 0, 0
-            for tok in re.finditer(r'extern\s*""\s*\{|namespace(?:\s+\w+)?\s*\{|[{};]|\b(\w+)\s*\(', t):
-                if depth == 0 and tok.group(0) not in ("{", "}", ";") and tok.group(0).endswith("{"):
-                    shells += 1                    # extern "C" { / namespace x {: its functions are top level
+
+        def join() -> dict[str, str]:
+            out: dict[str, str] = {}
+            for suffix, e in self.source_files():
+                if suffix != ".cpp":
                     continue
-                if tok.group(0) == ";":
-                    if depth == 0:
-                        pending = None             # a declaration ended: no function body follows
-                    continue
-                if tok.group(0) == "{":
-                    if depth == 0:
-                        # a function body opens after its parameter list (and qualifiers); a struct / enum / initializer
-                        # block at file scope belongs to no function
-                        fn_body = re.search(r"\)\s*(?:const|noexcept|override|final|\s)*$", t[max(0, tok.start() - 200):tok.start()])
-                        cur, start = (pending if fn_body else None), tok.end()
-                    depth += 1
-                elif tok.group(0) == "}":
-                    if depth == 0:
-                        shells = max(0, shells - 1)
-                        continue
-                    depth -= 1
-                    if depth == 0:
-                        if cur:
-                            out[cur] = out.get(cur, "") + t[start:tok.start()] + "\n"
-                        cur, pending = None, None
-                elif depth == 0 and tok.group(1) not in ("if", "for", "while", "switch", "return", "sizeof"):
-                    pending = tok.group(1)
-        self._fn_bodies = out
-        return out
+                if e["bodies"] is None:
+                    e["bodies"] = _file_bodies(e["text"])
+                for fn, body in e["bodies"].items():
+                    out[fn] = out.get(fn, "") + body
+            return out
+        self._fn_bodies = self.source_memo("fn_bodies", join)     # (read, never written: shared between runs)
+        return self._fn_bodies
+
+    def patch_cpp(self) -> str:
+        """The release's patch.cpp without comments (a commented-out write is not a write)."""
+        if self._patch_cpp is None:
+            self._patch_cpp = self.source_memo("patch_cpp", lambda: _strip_cpp(
+                (self.src / "patch.cpp").read_text(encoding="utf-8", errors="replace")))
+        return self._patch_cpp
 
     def source_calls_in(self, fn_name: str, callee: str) -> int:
         """Calls of `callee` inside the release source's function `fn_name` (0 when it defines no such function)."""
@@ -322,12 +502,18 @@ class Ctx:
                    f"({', '.join(sorted(src_fns))}); the binary's E8 calls of it sit in {len(bin_fns)} function(s)",
                    f"source {sorted(src_fns)}, binary {[_hx(b) for b in sorted(bin_fns)]}")
 
-    def census(self, fn: int, names: tuple[str, ...]) -> None:
+    def census(self, fn: int, names: tuple[str, ...], inlined: tuple[int, str] = (0, "")) -> None:
+        """Every call of fn the release source makes is an E8 call of its entry. `inlined` = (k, what): k further E8
+        calls that the source does not spell as calls of fn -- bodies of a CALLER of fn that the compiler inlined
+        into that caller's own callers, each proven by the recipe that passes them (never a tolerance: the count
+        must still be exact)."""
         n_src = max(self.source_calls(n) for n in names)
         n_bin = len(self.im.callers(fn))
-        self.check(n_src == n_bin, f"a census of the release source: {n_src} call(s) of {'/'.join(names)} outside "
-                   f"asserts, {n_bin} E8 call(s) in the binary (a clone or an inlined copy would be missing)",
-                   f"source {n_src}, binary {n_bin}")
+        k, what = inlined
+        plus, why = (f" plus {k} {what}", f" + {k} inlined callers") if k else ("", "")
+        self.check(n_src + k == n_bin, f"a census of the release source: {n_src} call(s) of {'/'.join(names)} outside "
+                   f"asserts{plus}, {n_bin} E8 call(s) in the binary (a clone or an inlined copy would be missing)",
+                   f"source {n_src}{why}, binary {n_bin}")
 
     def not_installed(self, fn: int, name: str, allowed: tuple[int, ...] = ()) -> None:
         hits = [site for site, lst in self.im.install_list.items() for f, _ in lst if f == fn and site not in allowed]
@@ -349,14 +535,19 @@ class Ctx:
 
     def source_arity(self, names: tuple[str, ...]) -> int | None:
         """The parameter count of the release source's prototype (any header), or None when it declares none."""
-        for f in sorted(Path(self.src).glob("*.h")):
-            t = re.sub(r"//[^\n]*", "", f.read_text(encoding="utf-8", errors="replace"))
-            for n in names:
-                m = re.search(rf"\b{re.escape(n)}\s*\(([^()]*)\)\s*;", t)
-                if m:
-                    ps = [x for x in m.group(1).split(",") if x.strip() and x.strip() != "void"]
-                    return len(ps)
-        return None
+        def headers() -> list[str]:
+            return [re.sub(r"//[^\n]*", "", f.read_text(encoding="utf-8", errors="replace"))
+                    for f in sorted(Path(self.src).glob("*.h"))]
+
+        def scan() -> int | None:
+            for t in self.source_memo("headers", headers):
+                for n in names:
+                    m = re.search(rf"\b{re.escape(n)}\s*\(([^()]*)\)\s*;", t)
+                    if m:
+                        ps = [x for x in m.group(1).split(",") if x.strip() and x.strip() != "void"]
+                        return len(ps)
+            return None
+        return self.source_memo(("arity", tuple(names)), scan)
 
     def arg_base(self, fn: int) -> tuple[str, int]:
         """Where fn finds its first stack parameter: ("ebp", 8) with an ebp frame, else ("esp", pushes + sub + 4)."""
@@ -459,15 +650,16 @@ class Ctx:
                    f"[{reg}+0x{base + 4 * n:X}] or beyond", f"header {src_n}, extra stores {[_hx(e) for e in extra]}, "
                    f"reads beyond {[_hx(b) for b in beyond]}")
 
-    def entry_cover(self, fn: int, names: tuple[str, ...], installed_at: tuple[int, ...] = (), census: bool = True):
+    def entry_cover(self, fn: int, names: tuple[str, ...], installed_at: tuple[int, ...] = (), census: bool = True,
+                    inlined: tuple[int, str] = (0, "")):
         """An ENTRY-detoured function: every way in passes its entry. No twin (a clone would be entered elsewhere), the
         source's call census matches the binary's E8 calls (an inlined copy bypasses the entry), and no further
-        engine site installs it."""
+        engine site installs it. `inlined`: see census."""
         tw = self.twins(fn)
         self.check(not tw, f"no other function is a byte-for-byte twin of {names[0]}", str([_hx(t) for t in tw]))
         self.cdecl_entry(fn, names[0])
         if census:
-            self.census(fn, names)
+            self.census(fn, names, inlined)
         self.not_installed(fn, names[0], installed_at)
 
     def region(self, start: int, stop: int, limit: int = 2000) -> set[int]:
@@ -689,10 +881,8 @@ class Ctx:
         kind, name = INSTALLS[site]
         if self.src is None:
             raise Fail("no --src: cannot confirm the install from Thinker's patch.cpp")
-        if self._patch_cpp is None:
-            self._patch_cpp = (self.src / "patch.cpp").read_text(encoding="utf-8", errors="replace")
         # EVERY write_* at this site, however its second argument is spelled; exactly one, naming the function
-        alls = re.findall(rf"write_(\w+)\(\s*0x0*{site:X}\s*,(.*?)\)\s*;", self._patch_cpp, re.I)
+        alls = re.findall(rf"write_(\w+)\(\s*0x0*{site:X}\s*,(.*?)\)\s*;", self.patch_cpp(), re.I)
         ok = len(alls) == 1 and alls[0][0] == kind and re.fullmatch(rf"\s*\(int\)\s*&?{name}\s*", alls[0][1])
         self.check(bool(ok), f"patch.cpp: one write_{kind}(0x{site:X}, {name}) and no other write at that site",
                    f"source has {alls}")
@@ -707,6 +897,88 @@ class Ctx:
             self.check(self.install(s) == fn, f"engine 0x{s:X} installs the same function (a second route)")
             self.source_names(s)
         self.install_property(fn, name)
+        return fn
+
+    def engine_dead_sites(self, sites: tuple[int, ...]) -> dict[int, str]:
+        """Which of these engine addresses sit in an engine function that no longer runs under THIS release (site ->
+        that function's name): its patch.cpp replaces the function unconditionally -- a write_jump at its entry, or
+        every reference taken -- and nothing else enters it. Measured, not listed: thinker_overlap's bypass pass on
+        this release's source tree, the clean engine exe and the clean PRACX DLL (an engine function whose entry
+        PRACX's DLL holds may still be called from there: never dead). Only a body the pass calls plainly dead
+        counts (_engine_dead_bodies).
+
+        The answer is a fact about Thinker's build alone: nothing of OURS is given to the pass (no patches.yaml, no
+        uimod source, no kUndo table), so re-pinning the same thinker.dll gives the same table whatever our own
+        tree holds. What our code does with a body Thinker replaced is the conflict report's question
+        (thinker_overlap.py --bypass), not this one's.
+
+        The two game files are read HERE and nowhere else in a run (the resolver's only use of the game folder), and
+        only as the bytes they are known to be: thinker_overlap.clean_exe / load_pracx accept each by MD5 (the clean
+        exe bases, PRACX's DLL as shipped) and refuse anything else -- an absent file, the live exe with our patch
+        set in it, the prax.dll our installer patched -- so this raises Fail, naming the file, its MD5 and the
+        accepted ones, instead of measuring on other bytes. The MD5s used go into the run (Ctx.game_files -> the
+        table's `game_files_read` and the report), and the cache is keyed on them with the release tree."""
+        import thinker_overlap as TO
+        try:
+            base = TO.clean_exe()
+            pracx = TO.load_pracx()
+        except TO.GameFileError as e:
+            self.game_files_refused = str(e)
+            raise Fail(f"cannot measure which engine functions this release replaces: {e}") from None
+        exe_md5, pracx_md5 = base.checked["md5"], pracx["md5"]
+        for what, h in (("the clean engine exe", exe_md5), ("PRACX's clean DLL", pracx_md5)):
+            if {"what": what, "md5": h} not in self.game_files:
+                self.game_files.append({"what": what, "md5": h})
+        key = (tuple(e["key"] for _s, e in self.source_files()), exe_md5, pracx_md5)
+        if key not in _ENGINE_DEAD:
+            if exe_md5 not in _ENGINE:
+                _ENGINE[exe_md5] = (base, TO.CodeIndex(base))
+            base, code = _ENGINE[exe_md5]
+            pracx = _PRACX.setdefault(pracx_md5, pracx)
+            b = TO.bypass(TO.load_thinker(Path(self.src)), Path(self.src), base, dict(_NO_LV), code, pracx=pracx)
+            _ENGINE_DEAD[key] = _engine_dead_bodies(b)
+        dead = _ENGINE_DEAD[key]
+        return {s: n for s in sites for lo, hi, n in dead if lo <= s < hi}
+
+    def port(self, name: str) -> int | None:
+        """A Thinker function that exists only from some release on (PORTS), installed as a call at the engine call
+        sites of the engine function it replaces. None when this build installs nothing at ANY of those sites and
+        its patch.cpp writes none of them: the engine's own function still runs there. The function when the binary
+        installs ONE function at every site that sits in an engine function that STILL RUNS and patch.cpp names it at
+        each: a site inside an engine body the release replaces anyway (5.6.2 writes Path_move at 0x4CB36C, inside
+        action_go_to, which its own write_jump replaces) may be written or not -- which sites those are is measured
+        on this release (engine_dead_sites), never listed. Anything in between fails: the binary and patch.cpp
+        disagreeing about a site, or a site in running engine code left to the engine's own function."""
+        sites = PORTS[name]
+        if self.src is None:
+            raise Fail("no --src: cannot tell from Thinker's patch.cpp whether this release has its own " + name)
+        in_bin = [s for s in sites if self.im.install_list.get(s)]
+        in_src = [s for s in sites if re.search(rf"write_\w+\(\s*0x0*{s:X}\s*,", self.patch_cpp(), re.I)]
+        if not in_bin and not in_src:
+            return None
+        rule = "every site in an engine function that still runs, or none"
+        if in_bin != in_src:
+            raise Fail(f"Thinker's own {name}: the binary installs something at {len(in_bin)} of its {len(sites)} "
+                       f"engine call sites and patch.cpp writes {len(in_src)} of them ({rule}); they disagree about "
+                       + ", ".join(f"0x{s:X}" for s in sorted(set(in_bin) ^ set(in_src))))
+        missing = [s for s in sites if s not in in_bin]
+        if missing:
+            dead = self.engine_dead_sites(sites)
+            live = [s for s in missing if s not in dead]
+            if live or not [s for s in in_bin if s not in dead]:
+                raise Fail(f"Thinker's own {name}: installed at {len(in_bin)} of its {len(sites)} engine call sites "
+                           f"({rule}); not at " + ", ".join(
+                               f"0x{s:X} (" + (f"inside {dead[s]}, which this release replaces" if s in dead else
+                                               "engine code that still runs") + ")" for s in missing))
+        fn = self.installed(in_bin[0], also=tuple(in_bin[1:]))
+        if missing:
+            self.check(True, f"Thinker's own {name} is installed at every engine call site that still runs "
+                       f"({len(in_bin)} of {len(sites)}); the other {len(missing)} sit in engine bodies this release "
+                       "replaces (" + ", ".join(f"0x{s:X} in {dead[s]}" for s in missing) + "), measured on "
+                       + " and ".join(f"{g['what']} (MD5 {g['md5']})" for g in self.game_files))
+        kind, arg = INSTALL_PROPS[name]
+        if kind == "calls":
+            self.source_names(arg)                 # the callee the property names is itself what patch.cpp installs
         return fn
 
     def install_property(self, fn: int, name: str) -> None:
@@ -727,6 +999,11 @@ class Ctx:
             cells = [c for c in self.im.cells_holding(arg, (".data", ".rdata"))]
             self.check(any(self.cell_calls_in(fn, c) for c in cells), f"{name} calls through the cell holding engine "
                        f"0x{arg:X} (its own fallback)")
+        elif kind == "engcall":
+            va, what = arg
+            cells = [c for c in self.im.cells_holding(va, (".data", ".rdata"))]
+            self.check(any(self.cell_calls_in(fn, c) for c in cells), f"{name} calls the engine's {what} through the "
+                       f"cell holding 0x{va:X} (the release source's)")
         elif kind == "calls":
             other = self.install(arg)
             self.check(other in self.callees(fn), f"{name} calls the function installed at engine 0x{arg:X}")
@@ -832,17 +1109,18 @@ class Ctx:
                        "compares / copies these bytes raw, and thinker.dll is rebased in game")
 
     def arg_def(self, call: int, k: int) -> TI.Insn:
-        """The instruction that stores argument k ([esp + 4k]) for the call at `call`, on every path (unique)."""
+        """The instruction that stores argument k ([esp + 4k]) for the call at `call`, on every path (unique): a plain
+        `mov dword ptr [esp + 4k], <src>`, with nothing after it that can change a byte of the slot or move esp
+        before the call (_stack_write: any store that may overlap it, whatever its opcode or width; a store through
+        a register that may point there; an instruction this proof does not know)."""
         slot = esp_slot(k)
-        defs, why = self.im.reaching(call, lambda x: x.mnem == "call" or
-                                     (x.mnem == "mov" and x.ops.startswith(slot + ",")) or
-                                     x.mnem in ("push", "pop") or
-                                     (x.mnem in ("sub", "add", "lea", "and") and x.ops.startswith("esp,")))
+        defs, why = self.im.reaching(call, lambda x: _stack_write(self, x, 4 * k, 4, call) is not None)
         if why or len(defs) != 1:
             raise Fail(f"argument {k} of the call at +{_hx(call)}: {why or f'{len(defs)} reaching stores'}")
         x = self.im.insn_at(defs.pop())
-        if x.mnem != "mov":
-            raise Fail(f"argument {k} of the call at +{_hx(call)}: reached a {x.mnem} first")
+        if not (x.mnem == "mov" and x.ops.startswith(slot + ",")):
+            raise Fail(f"argument {k} of the call at +{_hx(call)}: reached `{x.mnem} {x.ops}` at +{_hx(x.addr)} first "
+                       f"({_stack_write(self, x, 4 * k, 4, call)[1]})")
         return x
 
     def reg_def(self, at: int, reg: str) -> TI.Insn:
@@ -979,21 +1257,29 @@ class Ctx:
         must be exactly the listed sites; nothing else may reach fn. Then: no other function is fn's twin (a GCC
         clone of it would be a caller the list cannot see)."""
         import numpy as np
-        img = np.frombuffer(self.im.img, dtype=np.uint8)
-        lo, hi = self.im.text_lo, self.im.text_hi
-        pos = np.arange(lo, hi - 5, dtype=np.int64)
-        rel32 = (img[pos + 1].astype(np.int64) | (img[pos + 2].astype(np.int64) << 8) |
-                 (img[pos + 3].astype(np.int64) << 16) | (img[pos + 4].astype(np.int64) << 24))
-        rel32 = np.where(rel32 >= 1 << 31, rel32 - (1 << 32), rel32)
-        e8 = pos[(img[pos] == 0xE8) & (pos + 5 + rel32 == fn)]
-        e9 = pos[(img[pos] == 0xE9) & (pos + 5 + rel32 == fn)]
-        rel32b = (img[pos + 2].astype(np.int64) | (img[pos + 3].astype(np.int64) << 8) |
-                  (img[pos + 4].astype(np.int64) << 16) | (np.append(img[pos[1:] + 4], 0).astype(np.int64) << 24))
-        rel32b = np.where(rel32b >= 1 << 31, rel32b - (1 << 32), rel32b)
-        jcc = pos[(img[pos] == 0x0F) & (img[pos + 1] >= 0x80) & (img[pos + 1] <= 0x8F) & (pos + 6 + rel32b == fn)]
-        r8 = img[pos + 1].astype(np.int64)
-        r8 = np.where(r8 >= 128, r8 - 256, r8)
-        short = pos[((img[pos] == 0xEB) | ((img[pos] >= 0x70) & (img[pos] <= 0x7F))) & (pos + 2 + r8 == fn)]
+        if not hasattr(self, "_raw_branches"):
+            # where every byte position of .text WOULD branch to, read as each branch form: the same for every fn
+            # asked about in this run (it reads the image only), so it is worked out once per run
+            img = np.frombuffer(self.im.img, dtype=np.uint8)
+            lo, hi = self.im.text_lo, self.im.text_hi
+            pos = np.arange(lo, hi - 5, dtype=np.int64)
+            rel32 = (img[pos + 1].astype(np.int64) | (img[pos + 2].astype(np.int64) << 8) |
+                     (img[pos + 3].astype(np.int64) << 16) | (img[pos + 4].astype(np.int64) << 24))
+            rel32 = np.where(rel32 >= 1 << 31, rel32 - (1 << 32), rel32)
+            rel32b = (img[pos + 2].astype(np.int64) | (img[pos + 3].astype(np.int64) << 8) |
+                      (img[pos + 4].astype(np.int64) << 16) | (np.append(img[pos[1:] + 4], 0).astype(np.int64) << 24))
+            rel32b = np.where(rel32b >= 1 << 31, rel32b - (1 << 32), rel32b)
+            r8 = img[pos + 1].astype(np.int64)
+            r8 = np.where(r8 >= 128, r8 - 256, r8)
+            self._raw_branches = (
+                pos, img[pos] == 0xE8, img[pos] == 0xE9, pos + 5 + rel32,
+                (img[pos] == 0x0F) & (img[pos + 1] >= 0x80) & (img[pos + 1] <= 0x8F), pos + 6 + rel32b,
+                (img[pos] == 0xEB) | ((img[pos] >= 0x70) & (img[pos] <= 0x7F)), pos + 2 + r8)
+        pos, is_e8, is_e9, to5, is_jcc, to6, is_short, to2 = self._raw_branches
+        e8 = pos[is_e8 & (to5 == fn)]
+        e9 = pos[is_e9 & (to5 == fn)]
+        jcc = pos[is_jcc & (to6 == fn)]
+        short = pos[is_short & (to2 == fn)]
         # E8 / E9 hits must lie on decoded instruction boundaries (code hidden off the linear sweep is refused);
         # Jcc / rel8 hits are counted only on boundaries (a byte coincidence inside an instruction is not a branch)
         e8, e9 = sorted(int(a) for a in e8), sorted(int(a) for a in e9)
@@ -1338,15 +1624,422 @@ def _(c):
     return s
 
 
+def _live_preds(c, a: int) -> list[int] | None:
+    """preds(a) without dead alignment padding (a nop / `lea esi, [esi]` that nothing reaches: it sits after a ret or
+    a jmp and only pads the next block)."""
+    ps = c.im.preds(a)
+    if ps is None:
+        return None
+    return [p for p in ps if not ((c.insn(p).mnem == "nop" or TI._PAD.match(c.text(p))) and c.im.preds(p) == [])]
+
+
+def _only_through(c, frm: int, to: int, bad) -> bool:
+    """Every path into `to` comes through `frm`, and no instruction for which bad(insn) holds lies on any of them
+    after the last `frm`."""
+    defs, why = c.im.reaching(to, lambda z: z.addr == frm or bad(z))
+    return not why and defs == {frm}
+
+
+def _keeps_esp(c, call) -> bool:
+    """A direct call of a DLL function that returns with a plain `ret` everywhere and jumps to no other function:
+    the caller's esp is the same after it (a `ret n` callee, a tail call or a call through a pointer is not proven)."""
+    if c.im.img[call.addr] != 0xE8 or call.size != 5:
+        return False
+    t = c.im.call_target(call.addr)
+    if t is None or not c.im.in_text(t):
+        return False
+    try:
+        ext = c.extent(t)
+    except Fail:
+        return False
+    rets = [c.insn(q) for q in ext if c.insn(q).mnem.startswith("ret")]
+    # (a switch's `jmp [reg*4 + table]` stays inside the extent, which followed its case labels: not a tail)
+    tails = [q for q in ext if c.insn(q).mnem == "jmp" and c.insn(q).ops.startswith("0x")
+             and int(c.insn(q).ops, 16) not in ext]
+    return bool(rets) and all(r.mnem == "ret" and not r.ops for r in rets) and not tails
+
+
+# ---- what may change a stack slot --------------------------------------------------------------------------------
+# The question arg_def and _same_arg ask of every instruction on a path: can it change a byte of [esp + lo, + n), or
+# move esp so that the same operand names another slot? It is answered from a WHITELIST: an instruction is cleared
+# only when its mnemonic is one listed here AND what it writes is known not to be the slot. Everything else -- an
+# opcode this table does not hold, a store through a register that may point into the frame, a string store -- counts
+# as a write. capstone's own operand-access flags are an extra signal only (a store it marks is a store): in 5.0.7
+# they call `movq [m], xmm`, `cmpxchg [m], r`, `fstp [m]`, `fnstcw [m]`, `stmxcsr [m]`, `rol byte [m], 1` READS and
+# report 4 bytes for fxsave's 512, so nothing is cleared on their word.
+
+#: Mnemonics that write no memory through an explicit operand (compares, loads, x87 loads and arithmetic, jumps).
+_NO_STORE = frozenset("""
+    cmp test bt lea nop jmp div idiv mul lodsb lodsw lodsd scasb scasw scasd cmpsb cmpsw
+    cdq cwde cbw cwd sahf lahf cld std clc stc cmc pause emms lfence mfence sfence
+    ucomiss ucomisd comiss comisd ldmxcsr fldcw
+    fld fild fadd fsub fsubr fmul fdiv fdivr fiadd fisub fisubr fimul fidiv fidivr fcom fcomp ficom ficomp
+    fucom fucomp fucompp fcompp fucomi fucompi fucomip fcomi fcompi fcomip fxch faddp fsubp fsubrp fmulp fdivp fdivrp
+    fchs fabs fsqrt fld1 fldz fldpi fldl2e fldl2t fldlg2 fldln2 frndint fsin fcos fsincos fptan fpatan fyl2x fyl2xp1
+    fprem fprem1 fscale fxtract f2xm1 ftst fxam fnclex fwait ffree
+""".split())
+#: Mnemonics whose only memory store is their FIRST operand, as wide as that operand is spelled (`dword ptr`): no
+#: memory is written when it is a register. (bts / btr / btc are left out on purpose: with a register bit offset
+#: they reach memory far from the operand. xchg is handled apart: either operand is written.)
+_STORE_OP0 = frozenset("""
+    mov movzx movsx movbe add adc sub sbb and or xor not neg inc dec shl sal shr sar rol ror rcl rcr shld shrd imul
+    bswap bsf bsr popcnt lzcnt tzcnt xadd cmpxchg xchg
+    movss movaps movups movapd movupd movdqa movdqu movq movd movlps movhps movlpd movhpd movlhps movhlps
+    movmskps movmskpd pmovmskb
+    fst fstp fist fistp fisttp fnstcw fnstsw stmxcsr
+""".split())
+_STORE_OP0_RE = re.compile(
+    r"set[a-z]+|cmov[a-z]+|cvt[a-z0-9]+|"
+    r"(?:add|sub|mul|div|sqrt|min|max|rcp|rsqrt|and|andn|or|xor|unpckl|unpckh|shuf|cmp[a-z]*)(?:ss|sd|ps|pd)")
+#: Packed-integer operations (pxor, paddd, pshufd, punpck.., psll.. ...): cleared only with an mm / xmm register first.
+_PACKED_RE = re.compile(r"p(?:xor|or|and|andn|add|sub|mul|madd|cmp|shuf|unpck|ack|sll|srl|sra|max|min|avg|sad|ins|ext)[a-z]*")
+_ESP_MOVERS = frozenset("push pop pushal popal pushaw popaw pushfd popfd pushf popf leave enter ret retf iretd "
+                        "int int3 into syscall sysenter".split())
+_STRING_STORES = frozenset("stosb stosw stosd movsb movsw insb insw insd".split())
+_PTR_WIDTH = {"byte": 1, "word": 2, "dword": 4, "fword": 6, "qword": 8, "xword": 10, "tbyte": 10, "xmmword": 16,
+              "ymmword": 32, "zmmword": 64}
+
+
+def _stack_fx(c, z: TI.Insn):
+    """What z may do to the stack, apart from where its operands point: None (nothing: it writes no memory and
+    leaves esp alone), a (kind, why) pair when it counts as a write of everything -- "esp": it moves esp, "unknown":
+    not an instruction this table clears -- or the list of memory operands it may store to, each (base, index, disp,
+    width), width None when the store's extent is not known from the operand."""
+    cache = c.__dict__.setdefault("_stack_fx_cache", {})
+    if z.addr in cache:
+        return cache[z.addr]
+    cache[z.addr] = fx = _stack_fx_of(c, z)
+    return fx
+
+
+def _stack_fx_of(c, z: TI.Insn):
+    import capstone
+    from capstone import x86_const as X
+    text = f"{z.mnem} {z.ops}".strip()
+    if z.mnem == "nop" or TI._PAD.match(text):
+        return None
+    words = z.mnem.split()
+    core = words[-1]
+    if core == "call":
+        return "esp", "a call"
+    im = c.im
+    if im._md_detail is None:
+        im._md_detail = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_32)
+        im._md_detail.detail = True
+    d = next(im._md_detail.disasm(im.img[z.addr:z.addr + z.size], z.addr, 1), None)
+    if d is None or d.size != z.size:
+        return "unknown", "bytes capstone does not decode"
+    ops = list(d.operands)
+    wr = {d.reg_name(r) for r in d.regs_access()[1]}
+    if core in _ESP_MOVERS or wr & {"esp", "sp", "spl"}:
+        return "esp", "it moves esp"
+    is_reg = [o.type == X.X86_OP_REG for o in ops]
+    vec = bool(ops) and is_reg[0] and re.fullmatch(r"x?mm\d+", d.reg_name(ops[0].reg) or "") is not None
+    has_vec = any(r and re.fullmatch(r"x?mm\d+", d.reg_name(o.reg) or "") for o, r in zip(ops, is_reg))
+    if core in _STRING_STORES or (core == "movsd" and not has_vec) or len(words) > 1 and words[0].startswith("rep"):
+        return "unknown", "a string store (through edi, as long as ecx says)"
+    if core in _NO_STORE or (core == "cmpsd" and not has_vec) or (core.startswith("j") and core != "jmp") \
+            or core.startswith(("loop", "fcmov")):
+        store0 = False
+    elif core in _STORE_OP0 or core in ("movsd", "cmpsd") or _STORE_OP0_RE.fullmatch(core) \
+            or (_PACKED_RE.fullmatch(core) and vec):
+        store0 = True
+    else:
+        return "unknown", f"`{core}` is not an instruction this proof clears"
+    widths = [_PTR_WIDTH.get(w) for w in re.findall(r"\b(\w+) ptr ", z.ops)]
+    mems = [i for i, o in enumerate(ops) if o.type == X.X86_OP_MEM]
+    if len(widths) != len(mems):
+        widths = [None] * len(mems)
+    out = []
+    for i, w in zip(mems, widths):
+        o = ops[i]
+        if not ((store0 and (i == 0 or core == "xchg")) or o.access & capstone.CS_AC_WRITE):
+            continue
+        m = o.mem
+        out.append((d.reg_name(m.base) if m.base else "", d.reg_name(m.index) if m.index else "", m.disp, w))
+    return out or None
+
+
+def _ebp_frame(c, fn: int):
+    """(fn's instructions, P) when fn keeps the frame GCC sets up -- `mov ebp, esp`, pushes, one `sub esp, N` in its
+    entry block (P = 4 * pushes + N) -- so that esp == ebp - P at every call in its body: after the entry block only
+    a return run (`lea esp, [..]` / `pop` / `leave` / `add esp` straight into `ret`) writes ebp or esp, apart from
+    calls and the `sub esp, n` that re-balances a callee-clean one (_rebalance_ok), which nothing jumps onto; and a
+    direct call into thinker.dll with no such `sub` after it returns with esp unchanged (_keeps_esp). None when
+    any of that is not so.
+
+    LIMIT: a call through a pointer (the engine's functions) with no `sub esp` after it is taken to leave esp alone,
+    as cdecl does; its callee is not in this image to be read.
+
+    DORMANT on the pinned builds (measured 2026-12-20 over 5.5, 5.6, 5.6.1 and 5.6.2): the recipes ask this of three
+    or four functions per build and it proves no frame in any of them, so every ebp store they meet is an "alias"
+    write and no pinned value rests on this function. It is kept for a build whose frames do prove; the hand-assembled
+    cases in test_thinker_resolve.py are what holds it meanwhile.
+
+    RELIANCE, to read before this path wakes up: _takes_frame_address knows a frame address formed from ESP only.
+    One formed through the frame pointer (`lea r, [ebp - d]`, `mov r, ebp`) it does not see. _same_arg's way 2 is
+    safe in an ebp-frame function for ONE reason: `mov ebp, esp` reads esp as a register operand, so
+    _takes_frame_address flags the frame's own setup and way 2 rejects every such function, whatever it does with
+    ebp afterwards. Exempting `mov ebp, esp` (to let way 2 prove something there) is only sound once
+    _takes_frame_address also knows ebp-formed addresses: test_way_2_stands_on_mov_ebp_esp_being_a_frame_address
+    fails on the first without the second."""
+    cache = c.__dict__.setdefault("_ebp_frames", {})
+    if fn in cache:
+        return cache[fn]
+    cache[fn] = None
+    try:
+        ext = c.extent(fn)
+        body = c.body(fn)
+    except Fail:
+        return None
+    pro: set[int] = set()
+    depth = None
+    for x in c.im.walk(fn, 16):
+        if x.addr not in ext or (x.addr != fn and (c.im.jumps.get(x.addr) or x.addr in c.im.case_labels)):
+            return None
+        pro.add(x.addr)
+        if depth is None:
+            if x.mnem.startswith("j") or x.mnem in ("call", "ret"):
+                return None
+            if (x.mnem, x.ops) == ("mov", "ebp, esp"):
+                depth = 0
+            continue
+        m = re.fullmatch(r"esp, (0x[0-9a-f]+|\d+)", x.ops) if x.mnem == "sub" else None
+        if m:
+            depth += int(m.group(1), 0)
+            break
+        if not (x.mnem == "push" and re.fullmatch(r"e[a-z]{2}", x.ops)):
+            pro.discard(x.addr)
+            break
+        depth += 4
+    else:
+        return None
+    if depth is None:
+        return None
+
+    def return_run(x) -> bool:
+        for y in c.im.walk(x.addr, 12):
+            if y.mnem == "ret":
+                return True
+            if not (y.mnem in ("pop", "leave") or (y.mnem in ("lea", "add") and y.ops.startswith("esp,"))
+                    or (y.mnem, y.ops) == ("mov", "esp, ebp")):
+                return False
+        return False
+
+    for i, x in enumerate(body):
+        if x.addr in pro:
+            continue
+        if x.mnem == "call":
+            nx = c.im.insn_at(x.addr + x.size)
+            if nx is not None and nx.mnem == "sub" and nx.ops.startswith("esp,"):
+                if not _rebalance_ok(c, x, nx) or c.im.preds(nx.addr) != [x.addr]:
+                    return None
+            elif c.im.img[x.addr] == 0xE8 and x.size == 5 and c.im.in_text(c.im.call_target(x.addr)) \
+                    and not _keeps_esp(c, x):
+                return None
+            continue
+        fx = _stack_fx(c, x)
+        moves = isinstance(fx, tuple) and fx[0] == "esp"
+        if not moves and "ebp" not in c.im.regs_written(x):
+            continue
+        if x.mnem == "sub" and x.ops.startswith("esp,") and i and body[i - 1].mnem == "call" \
+                and body[i - 1].addr + body[i - 1].size == x.addr:
+            continue                                   # the re-balance checked with its call above
+        if not return_run(x):
+            return None
+    cache[fn] = (ext, depth)
+    return cache[fn]
+
+
+def _stack_write(c, z: TI.Insn, lo: int, n: int = 4, home: int | None = None):
+    """None when z provably changes no byte of [esp + lo, esp + lo + n) and leaves esp alone; else (kind, why):
+      "esp"     it moves esp (a call, push / pop, any arithmetic on esp, leave ...)
+      "slot"    a store to an esp or frame-pointer operand that overlaps the slot, in any width, by any opcode
+      "alias"   a store through a register that may hold the slot's address (anything but esp without an index and,
+                in a function whose frame _ebp_frame proves, ebp without one)
+      "unknown" an instruction the whitelist above does not clear (string stores, fxsave and its kind, bts ...)
+    `home` is the address whose esp the slot is counted from (the call): it names the function whose frame an ebp
+    operand is measured in. A store to an absolute address is a global, never the stack."""
+    fx = _stack_fx(c, z)
+    if fx is None or isinstance(fx, tuple):
+        return fx
+    for base, index, disp, width in fx:
+        if not base and not index:
+            continue
+        if index or base not in ("esp", "ebp"):
+            return "alias", f"a store through {base or index}, which may point at the slot"
+        if base == "ebp":
+            fr = _ebp_frame(c, c.im.func_of(home)[0]) if home is not None else None
+            if fr is None or home not in fr[0] or z.addr not in fr[0]:
+                return "alias", "a store through ebp in a function whose frame is not proven"
+            disp += fr[1]                              # ebp == esp + P
+        if disp < lo + n and (width is None or lo < disp + width):
+            return "slot", f"a store to [esp {'-' if disp < 0 else '+'} 0x{abs(disp):X}], {width or 'unknown'} byte(s) wide"
+    return None
+
+
+def _takes_frame_address(c, z: TI.Insn, lo: int) -> bool:
+    """Does z put an address of the frame at or below [esp + lo + 4) -- or esp itself -- where a later store or a
+    callee could use it: `lea r, [esp + d]` (any d with an index register), esp read as a register operand (`mov r,
+    esp`, `push esp`, `xchg`, `add r, esp` ...), pushal / enter.
+
+    ESP-formed addresses only. An address taken through the frame pointer (`lea r, [ebp - d]`, `mov r, ebp`) is NOT
+    recognised here; that gap is closed by `mov ebp, esp` itself being one of the flagged forms (esp as a register
+    operand), which makes every ebp-frame function a "takes its frame address" function. See _ebp_frame, RELIANCE."""
+    if z.mnem in ("pushal", "pushaw", "enter"):
+        return True
+    parts = z.ops.split(", ") if z.ops else []
+    if z.mnem == "lea" and parts[0] != "esp" and "esp" in parts[-1]:
+        q = re.fullmatch(r"\[esp(?: \+ (0x[0-9a-f]+|\d+))?\]", parts[-1])
+        return not q or int(q.group(1) or "0", 0) < lo + 4
+    return "esp" in parts[1:] or (z.mnem in ("push", "xchg", "xadd", "cmpxchg") and "esp" in parts)
+
+
+def _same_arg(c, fn: int, a: int, b: int, k: int) -> bool:
+    """The calls at a and b (both in fn; every path into b comes through a) pass the same value as stack argument
+    k. Each call's argument is first traced to its one store (arg_def: after that store nothing on any path to the
+    call can change the slot or move esp). Then the two stored values are proven equal in one of two ways, each on
+    every control-flow path:
+
+    1. ONE defining instruction reaches both argument stores through the SAME register, and it does not run again
+       between the store for a and the store for b (so both stores read the same execution of it).
+    2. Both stores load ONE esp frame slot that nothing can have changed between the two loads: fn's body stores the
+       slot exactly once, and from the first load to the store for b -- and from the second load to it -- no
+       instruction may write the slot (_stack_write: a store of any width by any opcode, a store through a register
+       that may point there, an instruction the proof does not know), moves esp (the same `[esp + d]` would name
+       another slot), or is a call not proven to return with esp unchanged; and fn never takes the address of its
+       frame at or below the slot (_takes_frame_address), so no callee can reach it either.
+
+    LIMIT: a store through a pointer that came from outside fn (a caller that kept the address of ITS frame cannot
+    hold this one's locals; a global holding a stack address would) is not seen in a callee. Nothing rests on this
+    proof alone: the caller also requires the exact census of zoc_move / zoc_sea calls and the gate's shape.
+
+    Two notes on the clauses below, from the mutation rounds (2026-12-20):
+      * Way 2's last clause (second load -> second store) is NOT implied by the one before it (first call -> second
+        store). The second call's load may come BEFORE the first call's -- GCC keeps an incoming-argument slot's old
+        value in a register and reuses the slot -- and then the slot's one store lies between the two loads on a path
+        the other three clauses never walk (load for b, store, load for a): without this clause the old and the new
+        value are called equal (test_the_second_load_must_also_reach_its_store_unchanged).
+      * Way 1's `sa -> a` clause cannot be told from its removal by any test, because it follows from what arg_def
+        and arg_value_def proved: if d ran again after sa on a path to a, sa would lie on every path from the entry
+        to d (arg_def: every path into a passes sa last), so the first arrival at sa would have no d behind it,
+        which arg_value_def (d reaches sa on every path) has already excluded."""
+    try:
+        sa, sb = c.arg_def(a, k), c.arg_def(b, k)
+        x, y = c.arg_value_def(a, k), c.arg_value_def(b, k)
+    except Fail:
+        return False
+    if x.addr == y.addr:
+        d = x.addr
+        return sa.ops.split(", ", 1)[1] == sb.ops.split(", ", 1)[1] and d not in (sa.addr, sb.addr) \
+            and _only_through(c, sa.addr, a, lambda z: z.addr == d) \
+            and _only_through(c, a, sb.addr, lambda z: z.addr == d)
+    sx, sy = x.ops.split(", ", 1)[-1], y.ops.split(", ", 1)[-1]
+    m = re.fullmatch(r"dword ptr \[esp \+ (0x[0-9a-f]+|\d+)\]", sx)
+    if not (x.mnem == y.mnem == "mov" and sx == sy and m):
+        return False
+    lo = int(m.group(1), 0)
+
+    def bad(z) -> bool:
+        if z.mnem == "call":
+            return z.addr != a and not _keeps_esp(c, z)
+        return _stack_write(c, z, lo, 4, a) is not None
+
+    body = c.body(fn)
+    if len([z for z in body if z.mnem != "call" and (_stack_write(c, z, lo, 4, a) or ("",))[0] == "slot"]) != 1:
+        return False
+    if any(_takes_frame_address(c, z, lo) for z in body):
+        return False
+    return _keeps_esp(c, c.insn(a)) and _only_through(c, x.addr, sa.addr, bad) and _only_through(c, sa.addr, a, bad) \
+        and _only_through(c, a, sb.addr, bad) and _only_through(c, y.addr, sb.addr, bad)
+
+
+def _zoc_move_gate(c, fn: int, call: int):
+    """How control reaches a zoc_sea call inside a zoc_move body (path.cpp: `MAP* sq = mapsq(x, y); if (sq &&
+    !sq->is_base()) return zoc_sea(x, y, faction_id);`): the block holding the call is entered only by conditional
+    jumps, each right after a `test byte ptr [reg + k], imm` of what ONE earlier call returned on every path
+    (mapsq), and the zoc_sea call passes on that call's own x and y. Returns (mapsq, the sorted (jump, k, imm)
+    tests), or None when the call is not reached that way."""
+    b = c.block_start(call)
+    ps = _live_preds(c, b)
+    if not ps:
+        return None
+    tests, tiles = [], set()
+    for p in ps:
+        j = c.insn(p)
+        if not (j.mnem.startswith("j") and j.mnem != "jmp" and j.ops.startswith("0x")) or c.im.jumps.get(p):
+            return None
+        t = c.im.back(p, 1)[0]
+        m = re.fullmatch(r"byte ptr \[(e[a-z]{2}) \+ (0x[0-9a-f]+|\d+)\], (0x[0-9a-f]+|\d+)", t.ops) \
+            if t.mnem == "test" else None
+        if not m:
+            return None
+        defs, why = c.im.reaching_def(t.addr, m.group(1))
+        if why or len(defs) != 1:
+            return None
+        tiles.add(next(iter(defs)))
+        # a jump TO the block is taken as written; falling into it means the jump's condition was false
+        tests.append((j.mnem if int(j.ops, 16) == b else "not " + j.mnem, int(m.group(2), 0), int(m.group(3), 0)))
+    if len(tiles) != 1:
+        return None
+    tile = tiles.pop()
+    if c.im.img[tile] != 0xE8 or c.insn(tile).size != 5:
+        return None
+    if not (_same_arg(c, fn, tile, call, 0) and _same_arg(c, fn, tile, call, 1)):
+        return None
+    return c.im.call_target(tile), tuple(sorted(tests))
+
+
+def _zoc_move_copies(c, zm: int, sea: int) -> list[int]:
+    """The E8 calls of zoc_sea that are zoc_move bodies the compiler inlined into Thinker's own Path_move. 5.6.2's
+    path.cpp calls zoc_move(x1, y1, ..) and zoc_move(nx, ny, ..) there, in zoc_move's own translation unit, and GCC
+    inlined both: the source spells neither as a call of zoc_sea, yet each is one in the binary (and each still
+    enters zoc_sea at its entry, which is what uimod detours; an entry detour of zoc_MOVE would not see them). []
+    on a build without a Path_move of its own. Nothing is assumed about a build that has one: the source's own
+    count for Path_move, the binary's count in the installed function, the whole program's zoc_move census and the
+    shape of every copy must all agree."""
+    pm = c.port("Path_move")
+    if pm is None:
+        return []
+    mv, se = ("zoc_move", "mod_zoc_move"), ("zoc_sea", "mod_zoc_sea")
+    src_mv = max(c.source_calls_in("Path_move", n) for n in mv)
+    src_se = max(c.source_calls_in("Path_move", n) for n in se)
+    e8_mv, copies = c.calls_in(pm, zm), c.calls_in(pm, sea)
+    c.check(src_se == 0 and src_mv == len(e8_mv) + len(copies),
+            f"the release source's Path_move calls zoc_move {src_mv} time(s) and zoc_sea never; the installed "
+            f"function holds {len(e8_mv)} E8 call(s) of zoc_move and {len(copies)} of zoc_sea: {len(copies)} zoc_move "
+            "bodies inlined there", f"source zoc_move {src_mv}, zoc_sea {src_se}; binary zoc_move {len(e8_mv)}, "
+            f"zoc_sea {len(copies)}")
+    n_src, n_bin = max(c.source_calls(n) for n in mv), len(c.im.callers(zm))
+    c.check(n_src == n_bin + len(copies), f"zoc_move's own census: {n_src} call(s) in the release source outside "
+            f"asserts, {n_bin} E8 call(s) in the binary plus those {len(copies)} inlined bodies (no other copy). "
+            "This count is what backs the same-x/y proof of each copy, which does not see a write to a frame slot "
+            "through a pointer formed outside Path_move",
+            f"source {n_src}, binary {n_bin} + {len(copies)}")
+    own = c.calls_in(zm, sea)
+    ref = _zoc_move_gate(c, zm, own[0]) if len(own) == 1 else None
+    got = [_zoc_move_gate(c, pm, s) for s in copies]
+    c.check(ref is not None and all(g == ref for g in got),
+            "each inlined body has zoc_move's own shape: the zoc_sea call is entered only through the non-base tests "
+            "of the tile one mapsq call returned, and passes on that call's x and y (one defining instruction, or two "
+            "loads of one frame slot with no write, esp change or unproven call between them)" +
+            (" (" + ", ".join(f"{j} after test byte [tile+0x{k:X}], 0x{v:X}" for j, k, v in ref[1]) + ")" if ref else ""),
+            f"zoc_move {ref}; Path_move {dict(zip([_hx(s) for s in copies], got))}")
+    return copies
+
+
 @recipe("aivis.kModZocSea", "aivis")
 def _(c):
-    c.need("aivis.kModZocMove")
+    zm = c.need("aivis.kModZocMove")
     fn = c.got["_zoc_sea_from_move"]
     c.anchor("the NearbyTiles+has_pact scanner zoc_move calls")
     e = c.eng_cells(fn)
     c.check(VA_VEHS in e and VA_MULTIPLAYER in e, "it walks Vehs and reads MultiplayerActive (path.cpp zoc_sea: the "
             "stack's visibility test)")
-    c.entry_cover(fn, ("zoc_sea", "mod_zoc_sea"))
+    copies = _zoc_move_copies(c, zm, fn)
+    c.entry_cover(fn, ("zoc_sea", "mod_zoc_sea"), inlined=(
+        len(copies), "zoc_move bodies inlined into Thinker's own Path_move, each an E8 call of zoc_sea's entry (at "
+        + ", ".join("+" + _hx(s) for s in copies) + ")"))
     c.arity(fn, 3, ("zoc_sea", "mod_zoc_sea"))
     return fn
 
@@ -1355,9 +2048,18 @@ def _(c):
 def _(c):
     ov, am = c.need("fn.order_veh"), c.need("fn.mod_alien_move")
     fam = _zoc_family(c)
-    xs = [u for u, callers in fam.items() if callers == {ov, am}]
-    fn = c.one(xs, "a NearbyTiles+has_pact scanner called from exactly order_veh and mod_alien_move")
-    c.anchor("the NearbyTiles+has_pact scanner whose only callers are order_veh and mod_alien_move (zoc_veh)")
+    # 5.6.2 on: Thinker's own Path_sensors calls zoc_veh too (path.cpp). The caller set stays EXACT on every build:
+    # order_veh and mod_alien_move, plus Path_sensors where (and only where) this build installs one.
+    ps = c.port("Path_sensors")
+    who = "order_veh and mod_alien_move" if ps is None else "order_veh, mod_alien_move and Thinker's own Path_sensors"
+    xs = [u for u, callers in fam.items() if callers == {ov, am} | ({ps} if ps is not None else set())]
+    fn = c.one(xs, f"a NearbyTiles+has_pact scanner called from exactly {who}")
+    c.anchor(f"the NearbyTiles+has_pact scanner whose only callers are {who} (zoc_veh)")
+    if ps is not None:
+        n_src = max(c.source_calls_in("Path_sensors", n) for n in ("zoc_veh", "mod_zoc_veh"))
+        n_bin = len(c.calls_in(ps, fn))
+        c.check(n_src == n_bin > 0, f"the release source's Path_sensors calls zoc_veh {n_src} time(s), and the "
+                f"installed function holds {n_bin} E8 call(s) of it", f"source {n_src}, binary {n_bin}")
     e = c.eng_cells(fn)
     c.check(VA_VEHS not in e, "it never walks Vehs (zoc_veh reads the tile's veh_who only)")
     c.entry_cover(fn, ("zoc_veh", "mod_zoc_veh"))
@@ -1379,6 +2081,1305 @@ def _(c):
     c.entry_cover(fn, ("zoc_any", "mod_zoc_any"))
     c.arity(fn, 3, ("zoc_any", "mod_zoc_any"))
     return fn
+
+
+# ---- zone of control: order_veh's reveal after a refused move (group aivis.zocreveal, uimod's from 5.6.1 on) ----------
+# veh_action.cpp order_veh, after `zoc_move(veh..) && zoc_move(tgt..)` refuses a land move: for each of the target's
+# eight neighbours, `cur_id = stack_fix(veh_at(px, py))`, then a foreign, non-pact stack whose top unit the mover has
+# not seen (`!Vehs[cur_id].is_visible(veh_fc_id)`, the byte at VEH+0x27) is revealed with spot_loc(px, py, veh_fc_id).
+# uimod re-points that ONE call (aivis.cpp ZocRevealSkips: a stack of units all exempt for the mover stays unrevealed).
+@recipe("aivis.kSpotLoc", "aivis.zocreveal")
+def _(c):
+    fn = c.installed(0x5B5AD0)
+    c.arity(fn, 3, ("spot_loc",))
+    return fn
+
+
+@recipe("aivis.kSiteZocReveal", "aivis.zocreveal")
+def _(c):
+    ov, sl = c.need("fn.order_veh"), c.need("aivis.kSpotLoc")
+    c.need("aivis.kSiteZocMoveGate")
+    body = c.body(ov)
+    idx = {x.addr: i for i, x in enumerate(body)}
+
+    def before(s, n):
+        return body[max(0, idx[s] - n): idx[s]]
+
+    sites = c.calls_in(ov, sl)
+    xs = [s for s in sites if any(re.search(r"\[e[a-z]{2} \+ 0x27\]", x.ops) for x in before(s, 12))]
+    s = c.one(xs, "the spot_loc call in order_veh preceded (12 instructions) by a read of a unit's sight byte VEH+0x27")
+    c.anchor("order_veh: the one spot_loc call whose loop first tests the unit's sight byte (VEH+0x27) -- the reveal "
+             "after a zone-of-control refusal (the other spot_loc call, after veh_scoot, tests nothing)")
+    near = before(s, 40)
+    c.check(any(x.mnem == "imul" and x.ops.endswith(", 0x34") for x in near) and
+            any(re.search(r"\+ 0x18\], 1$", x.ops) for x in near),
+            "the same loop indexes Vehs by a call's result (imul .., 0x34: stack_fix(veh_at(..))) and tests "
+            "Factions[f].diplo_status[owner] & DIPLO_PACT (+0x18, 1)",
+            str([c.text(x.addr) for x in near[-14:]]))
+    return s
+
+
+# ---- order_veh's reveal after a failed partial-move roll (group aivis.rollreveal, uimod's from 5.6.1 on) ------------
+# veh_action.cpp order_veh: a human land unit loses the move roll (random(cost) >= moves left), veh_scoot plays the
+# lurch back, stack_put puts it down, and `for i < 8: px = wrap(tgt_x + BaseOffsetX[i]), py = tgt_y + BaseOffsetY[i];
+# if (on_map(px, py)) spot_loc(px, py, veh_fc_id)` reveals every stack around the target. uimod re-points that ONE call
+# (aivis.cpp RollRevealSkips: a stack of only unseen hidden-kind units, outside a base, stays unrevealed).
+@recipe("aivis.kSiteRollReveal", "aivis.rollreveal")
+def _(c):
+    ov, sl, zr = c.need("fn.order_veh"), c.need("aivis.kSpotLoc"), c.need("aivis.kSiteZocReveal")
+    body = c.body(ov)
+    idx = {x.addr: i for i, x in enumerate(body)}
+    sites = [s for s in c.calls_in(ov, sl) if s != zr]
+    s = c.one(sites, "order_veh's spot_loc call other than the zone-of-control reveal")
+    c.anchor("order_veh: its other spot_loc call -- the reveal around the target after a failed partial-move roll")
+    near = body[max(0, idx[s] - 30): idx[s] + 4]
+    c.check(not any(re.search(r"\[e[a-z]{2} \+ 0x27\]", x.ops) for x in near),
+            "its loop tests no unit's sight byte (VEH+0x27): it reveals every stack around the target",
+            str([c.text(x.addr) for x in near]))
+    c.check(any(x.mnem == "cmp" and re.fullmatch(r"e[a-z]{2}, 8", x.ops) for x in near) and
+            sum(1 for x in near if re.search(r"\[e[a-z]{2}\*4 \+ 0x[0-9a-f]+\]", x.ops)) >= 2,
+            "the loop runs over the 8 directions and reads two offset tables (BaseOffsetX/Y[i])",
+            str([c.text(x.addr) for x in near]))
+    return s
+
+
+# ---- the route-finder: Thinker's own Path_find / Path_move / Path_zoc_path (group aivis.route, uimod's from 5.6.2 on) -
+# path.cpp 5.6.2 replaces the engine's Path::find / Path::move at every engine caller (INSTALLS 0x467695 / PORTS), and
+# Path::zoc_path with them (its only engine callers sit in the engine's Path_find). uimod carries its three route rules
+# into Thinker's code (thinkeraivis.cpp InstallThinkerRoute): an entry detour on Path_zoc_path, and three stubs at the
+# inline occupancy tests -- `veh_who()` twice in Path_find (the search loop and the final direction pick) and
+# `anything_at()` once in Path_move's fallback -- each `items & bit, owner nibble, own faction, pact` with no visibility
+# test. Each stub replaces the unit-bit test with the branch it takes when the bit is clear (Path_find) or the load and
+# store of the tile's items in front of it (Path_move), and sends a tile whose stack is hidden from the pathing faction to
+# Thinker's own "no unit" target. What a stub assumes at entry is measured here: the tile register (the replayed
+# instruction), the faction (Path_find: its sixth stack argument through the argument pointer its realigned frame keeps
+# in an ebp slot; Path_move: veh.faction_id in an esp slot, with esp never moved in the body), the items slot Path_move
+# re-reads, that nothing branches into the replaced bytes, and that the "no unit" target is also where Thinker sends an
+# owner nibble of 8 or more (a second way in, so that block reads no register the stub could leave changed).
+ROUTE = "aivis.route"
+
+
+@recipe("fn.Path_find", ROUTE)
+def _(c):
+    return c.installed(0x467695)
+
+
+def _thiscall_calls(c, name: str) -> int:
+    """source_calls for a `__thiscall` function: its prototype and definition (`int __thiscall name(`, which
+    source_calls' definition pattern does not know) are not calls."""
+    decls = sum(len(re.findall(rf"\b__thiscall\s+{re.escape(name)}\s*\(", e["text"])) for _s, e in c.source_files())
+    return c.source_calls(name) - decls
+
+
+def _route_census(c, fn: int, name: str) -> None:
+    """No inlined copy of a route function bypasses the stubs inside it: the release source's calls of it are the
+    binary's E8 calls of its entry (the engine's callers reach it through patch_setup's writes, which are data)."""
+    n_src = _thiscall_calls(c, name)
+    n_bin = len(c.im.callers(fn))
+    c.check(n_src == n_bin and n_bin > 0, f"a census of {name}: {n_src} call(s) in the release source outside asserts, "
+            f"{n_bin} E8 call(s) of its entry in the binary (an inlined copy would carry the occupancy test without the "
+            "stub)", f"source {n_src}, binary {n_bin}")
+    tw = c.twins(fn)
+    c.check(not tw, f"no other function is a byte-for-byte twin of {name}", str([_hx(t) for t in tw]))
+
+
+@recipe("aivis.kThinkerPathFind", ROUTE)
+def _(c):
+    fn = c.need("fn.Path_find")
+    c.anchor("= fn.Path_find (its two occupancy tests are stubbed; uimod checks the engine's call at 0x467695 lands here)")
+    _route_census(c, fn, "Path_find")
+    return fn
+
+
+@recipe("aivis.kThinkerPathMove", ROUTE)
+def _(c):
+    fn = c.port("Path_move")
+    if fn is None:
+        raise Fail("this build installs no Path_move of its own at the engine's call sites")
+    c.anchor("Thinker's own Path_move: what patch_setup writes at the engine's Path::move call sites (its fallback's "
+             "occupancy test is stubbed; uimod checks the engine's call at 0x517B6D lands here)")
+    c.check(c.need("fn.Path_find") in c.callees(fn), "a second route: it calls the Path_find Thinker installs at engine "
+            "0x467695, as the release source's Path_move does")
+    _route_census(c, fn, "Path_move")
+    return fn
+
+
+UNIT_BIT = 2                 # MAP.items & BIT_VEH_IN_TILE (tile + 8, bit 1)
+_LOW8 = {"eax": "al", "ebx": "bl", "ecx": "cl", "edx": "dl"}
+
+
+def _reg_parts(r: str) -> tuple[str, str, str | None, str | None]:
+    """A 32-bit register's names: (itself, its low word, its low byte, its byte 1); esi, edi and ebp have no byte."""
+    low = _LOW8.get(r)
+    return r, r[1:], low, (low[0] + "h" if low else None)
+
+
+@functools.lru_cache(maxsize=1 << 15)
+def _decoded(addr: int, code: bytes) -> tuple[tuple[tuple, ...], frozenset[str], frozenset[str], int | None]:
+    """One instruction with capstone's detail, kept by its address and bytes (so every image that holds it shares it):
+      * its operands: ("reg", the 32-bit register, the register as named, read?) | ("mem", base, index, scale,
+        displacement, bytes accessed (0 for `lea`), written?) | ("imm", the value, signed);
+      * the registers it reads, as named, whether or not an operand names them; the 32-bit registers it writes;
+      * the address of its 4-byte displacement, or None."""
+    import capstone
+    X = capstone.x86
+    if not _DETAIL:
+        _DETAIL.append(capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_32))
+        _DETAIL[0].detail = True
+    d = next(_DETAIL[0].disasm(code, addr, 1))
+    name = lambda r: d.reg_name(r) if r else ""                                         # noqa: E731
+    ops: list[tuple] = []
+    for o in d.operands:
+        if o.type == X.X86_OP_REG:
+            ops.append(("reg", TI._REG32.get(name(o.reg), name(o.reg)), name(o.reg), bool(o.access & capstone.CS_AC_READ)))
+        elif o.type == X.X86_OP_MEM:
+            ops.append(("mem", name(o.mem.base), name(o.mem.index), o.mem.scale, o.mem.disp,
+                        0 if d.mnemonic == "lea" else o.size, bool(o.access & capstone.CS_AC_WRITE)))
+        else:
+            ops.append(("imm", o.imm - (1 << 32) if o.imm >= 1 << 31 else o.imm))
+    rd, wr = d.regs_access()
+    return (tuple(ops), frozenset(name(r) for r in rd), frozenset(TI._REG32[name(r)] for r in wr if name(r) in TI._REG32),
+            addr + d.encoding.disp_offset if d.encoding.disp_size == 4 else None)
+
+
+_DETAIL: list = []                       # the detail disassembler, made on first use
+
+
+def _decode(c, x):
+    return _decoded(x.addr, c.im.img[x.addr:x.addr + x.size])
+
+
+def _mem_operands(c, x) -> list[tuple[str, str, int, int]]:
+    """x's memory operands as (base, index, displacement, bytes accessed); `lea`'s operand has 0 bytes."""
+    return [(o[1], o[2], o[4], o[5]) for o in _decode(c, x)[0] if o[0] == "mem"]
+
+
+def _succs(c, x) -> list[int]:
+    if x.mnem in ("ret", "retf", "ud2", "hlt", "int3"):
+        return []
+    if x.mnem == "jmp" and not x.ops.startswith("0x"):
+        return [t for t, js in c.im.case_src.items() if x.addr in js]
+    out = [int(x.ops, 16)] if x.mnem.startswith("j") and x.ops.startswith("0x") else []
+    return out if x.mnem == "jmp" else out + [x.addr + x.size]
+
+
+def _follow_items(c, fn: int, load: int, reg: str) -> tuple[list[int], str]:
+    """Every use of the value `load` put in `reg` (a dword or byte read at [r + 8]), on every path forward, through
+    register copies and frame slots: (the instructions that test its unit bit, what the value otherwise is). Anything
+    not known to leave the unit bit alone is a Fail: a compare, arithmetic, a push, a store outside the frame, a call or
+    a jump out of the function with the value still in a register.
+
+    The one use that is not a test is as an ADDRESS, and only a pointer may be one: a value that is all four bytes of
+    a dword load (`mov r32, dword ptr [..]`, carried on only by whole-register copies and dword frame slots) and that
+    is the BASE of a memory access by what the access MEANS, not by how it is encoded. So each of these is a Fail:
+      * a byte of the value as an address: a byte is never a pointer, and a byte of items that indexes a table
+        (`movzx eax, byte [tile + 8] ; movzx eax, byte [eax + table]`) is an occupancy test by lookup;
+      * the value as the index register, scaled or not;
+      * the value as the base register of an operand whose displacement is the address of a table (_fixed_table: a
+        relocated dword, or a number inside thinker.dll's image or the engine's): `[value + table]` is the table
+        indexed by the value, whichever register the encoding calls the base;
+      * the value as the base register beside an UNSCALED index register (`[value + r]`): the encoding does not say
+        which of the two is the pointer (r may hold a table's address);
+      * an address formed from it and kept (`lea`)."""
+    hits: set[int] = set()
+    pointer = False
+    masks: set[int] = set()
+    seen: set[tuple[int, str, bool]] = set()
+    first = c.insn(load)
+    # `wide`: the location still holds all four bytes of a dword load
+    wide0 = first.mnem == "mov" and re.fullmatch(r"e[a-z]{2}, dword ptr \[[^\]]*\]", first.ops) is not None
+    todo = [(s, reg, wide0) for s in _succs(c, first)]
+    ext = c.extent(fn)
+
+    def unknown(x, loc, why: str = ""):
+        where = f"[{loc[0]} {'-' if loc[1] < 0 else '+'} {_hx(abs(loc[1]))}]" if isinstance(loc, tuple) else loc
+        raise Fail(f"+{_hx(load)}: the value read at [r + 8] is used by +{_hx(x.addr)} {c.text(x.addr)} (as {where}): "
+                   + (why + ": " if why else "") + "not a use the unit-bit census knows; a reviewer must read it")
+
+    def masked(x, m: str) -> None:
+        v = int(m, 0)
+        masks.add(v)
+        if v & UNIT_BIT:
+            hits.add(x.addr)
+
+    while todo:
+        a, loc, wide = todo.pop()
+        if (a, loc, wide) in seen:
+            continue
+        seen.add((a, loc, wide))
+        x = c.insn(a)
+        if a not in ext:
+            unknown(x, loc)
+        go = True
+        if isinstance(loc, tuple):                        # a frame slot: ("ebp", -0x4c), its displacement decoded
+            frame, sd = loc
+            over = [(d, n) for b, i, d, n in _mem_operands(c, x) if b == frame and
+                    (i or d <= sd < d + max(n, 1))]        # an indexed frame access may be the slot
+            if over:
+                m = re.fullmatch(r"(?:byte|dword) ptr \[[^\]]*\], (0x[0-9a-f]+|\d+)", x.ops)
+                r = re.fullmatch(r"(e[a-z]{2}), (?:dword|byte) ptr \[[^\]]*\]", x.ops)
+                if any(b == frame and i for b, i, _d, _n in _mem_operands(c, x)):
+                    unknown(x, loc)
+                elif x.mnem == "test" and m:
+                    masked(x, m.group(1))
+                elif x.mnem in ("mov", "movzx") and r:
+                    w = wide and x.mnem == "mov" and ", dword ptr [" in x.ops     # a byte of the slot is no pointer
+                    todo += [(s, r.group(1), w) for s in _succs(c, x)]
+                elif x.mnem == "mov" and x.ops.startswith("dword ptr [") and over[0] == (sd, 4):
+                    go = False                              # overwritten
+                else:
+                    unknown(x, loc)
+        else:
+            rd, wr = c.im.regs_rw(x)
+            if x.mnem == "call":
+                if loc in TI.CALLER_SAVED:
+                    # the call ends the value, unless it is an argument: a local (regparm) callee that reads it, or ecx
+                    # of an engine function (thiscall / fastcall; none Thinker calls takes edx or eax)
+                    t = c.im.call_target(x.addr)
+                    if (t is not None and c.live_in(t, {loc}, call_reads=False) is not None) or \
+                            (t is None and (c.im.cell_of_call(x.addr) is None or loc == "ecx")):
+                        unknown(x, loc)
+                    go = False
+            elif loc in rd or loc in wr:
+                _r, word, low, high = _reg_parts(loc)
+                names = "|".join(n for n in (loc, word, low) if n)          # (esi / edi / ebp: no byte register)
+                m = re.fullmatch(rf"(?:{names}), (0x[0-9a-f]+|\d+)", x.ops)
+                ops = _decode(c, x)[0]
+                # a store of the value, or of its low byte, to a frame slot: the slot's place from the decoder
+                st = None
+                if x.mnem == "mov" and len(ops) == 2 and ops[0][0] == "mem" and ops[0][1] in ("esp", "ebp") and \
+                        not ops[0][2] and ops[1][0] == "reg" and (ops[0][5], ops[1][2]) in ((4, loc), (1, low)):
+                    st = ((ops[0][1], ops[0][4]), ops[0][5] == 4)
+                cp = re.fullmatch(rf"(e[a-z]{{2}}), (?:{'|'.join(n for n in (loc, low) if n)})", x.ops)
+                mem = _mem_operands(c, x)
+                bare = re.sub(r"\[[^\]]*\]", "", x.ops)    # the operands outside any memory reference
+                if x.mnem.split()[-1].startswith("cmpxchg"):     # (also `lock cmpxchg`, `xacquire lock ...`)
+                    # it reads its destination though the decoder does not say so, and copies it into eax when the
+                    # compare fails: the value goes on unseen (the last review, 2026-12-21)
+                    unknown(x, loc, "cmpxchg reads its destination and may copy it into eax")
+                elif x.mnem == "test" and m:
+                    masked(x, m.group(1))
+                elif x.mnem == "and" and m:
+                    masked(x, m.group(1))
+                    go = False                              # the unit bit is gone, or counted here
+                elif x.mnem == "test" and high and re.fullmatch(rf"{high}, (0x[0-9a-f]+|\d+)", x.ops):
+                    pass                                    # bits 8..15
+                elif st:
+                    todo += [(s, st[0], wide and st[1]) for s in _succs(c, x)]
+                elif x.mnem in ("mov", "movzx") and cp and cp.group(1) != loc:
+                    w = wide and x.mnem == "mov" and x.ops.endswith(", " + loc)      # `movzx r, al`: a byte again
+                    todo += [(s, cp.group(1), w) for s in _succs(c, x)]
+                elif any(loc in (b, i) for b, i, _d, _n in mem) and \
+                        not re.search(rf"\b(?:{'|'.join(n for n in (loc, word, low, high) if n)})\b",
+                                      bare.split(", ", 1)[-1] if x.mnem in ("mov", "movzx", "movsx") else bare):
+                    # an address: `movsx r, word [value + i*2]`. Only a pointer may be one (see above).
+                    if not wide:
+                        unknown(x, loc, "a byte of the value is used as an address, and a byte is never a pointer (a "
+                                        "table indexed by it is a test by lookup)")
+                    if any(i == loc for _b, i, _d, _n in mem):
+                        unknown(x, loc, "the value is an INDEX register of the address, not its base: no pointer")
+                    if any(n == 0 for b, _i, _d, n in mem if b == loc):
+                        unknown(x, loc, "the address it forms is kept (lea), not accessed")
+                    table = [t for t in (_fixed_table(c, x, d) for b, _i, d, _n in mem if b == loc) if t]
+                    if table:
+                        unknown(x, loc, f"the address is the value plus {table[0]}: the value is an INDEX into that "
+                                        "table, not a pointer (a table indexed by it is a test by lookup)")
+                    if any(o[0] == "mem" and o[1] == loc and o[2] and o[3] == 1 for o in _decode(c, x)[0]):
+                        unknown(x, loc, "the address is the value plus an UNSCALED register: which of the two is the "
+                                        "pointer is not told by the encoding (the other may hold a table's address)")
+                    pointer = True
+                    go = not c.im.full_write(x, loc)
+                elif loc in wr and loc not in rd and c.im.full_write(x, loc):
+                    go = False                              # overwritten
+                else:
+                    unknown(x, loc)
+            if x.mnem == "ret" and loc == "eax":
+                unknown(x, loc)
+        if go:
+            todo += [(s, loc, wide) for s in _succs(c, x)]
+    if pointer and masks:
+        raise Fail(f"+{_hx(load)} {c.text(load)}: the value read at [r + 8] is both tested ({sorted(masks)}) and used "
+                   "as an address")
+    what = ("a pointer: a dword load whose every use is as the base register of a memory access (a Path table), "
+            "never tested") if pointer else \
+        "items whose tests mask " + ", ".join(f"0x{v:X}" for v in sorted(masks)) if masks else "never used"
+    return sorted(hits), what
+
+
+def _fixed_table(c, x, disp: int) -> str | None:
+    """What a memory operand's displacement names when it is the ADDRESS of something at a fixed place, else None: a
+    dword the loader rebases (an address inside thinker.dll), or a number inside thinker.dll's image or inside the
+    engine's (which Thinker addresses absolutely, with no relocation). A register added to such a displacement is an
+    index into what stands there."""
+    v = disp & 0xFFFFFFFF
+    if _decode(c, x)[3] in c.im.relocs or c.im.base <= v < c.im.base + c.im.size_of_image:
+        return f"an address of thinker.dll's own (+0x{(v - c.im.base) & 0xFFFFFFFF:X})"
+    if TI.ENGINE_LO <= v < TI.ENGINE_HI:
+        return f"an address of the engine's (0x{v:X})"
+    return None
+
+
+def _not_a_tile(c, x, base: str, index: str) -> str | None:
+    """Why the [base + 8] that x reads is no map tile, for the two shapes whose value the census cannot follow: the
+    function's own argument block, and a row of an engine table at a fixed address (the map is heap memory: a tile's
+    address is always loaded, never `row offset + constant`). None: not shown."""
+    if index:
+        return None
+    d = base
+    at = x.addr
+    for _ in range(3):
+        defs, why = c.im.reaching_def(at, d)
+        if why or len(defs) != 1:
+            return None
+        y = c.insn(next(iter(defs)))
+        if y.mnem == "lea" and y.ops == f"{d}, [esp + 8]" and y.addr - 1 in c.im.entries:
+            return "the function's own stack arguments (its realigned frame's argument pointer)"
+        m = re.fullmatch(rf"{d}, dword ptr \[0x([0-9a-f]+)\]", y.ops)
+        if y.mnem == "add" and m:
+            cell = int(m.group(1), 16) - c.im.base
+            if cell + 0 in range(len(c.im.img)) and c.im.section_of(cell) in (".data", ".rdata") and \
+                    TI.ENGINE_LO <= c.im.u32(cell) < TI.ENGINE_HI:
+                return f"a row of the engine table at 0x{c.im.u32(cell):X} (a fixed address)"
+            return None
+        m = re.fullmatch(rf"{d}, (e[a-z]{{2}})", y.ops)
+        if not (y.mnem == "mov" and m):
+            return None
+        d, at = m.group(1), y.addr
+    return None
+
+
+def _engine_arg_regs(c) -> dict[int, set[str]]:
+    """Engine address -> the registers the function there takes arguments in, from the release source: a pointer to it
+    is defined `Type name = (Type)0x<address>;`, and Type is `typedef R (__convention *Type)(...)`. A convention
+    this does not know is taken to use all three."""
+    regs = {"__cdecl": set(), "__stdcall": set(), "__thiscall": {"ecx"}, "__fastcall": {"ecx", "edx"}}
+
+    def read() -> dict[int, set[str]]:
+        text = "\n".join(e["text"] for _s, e in c.source_files())
+        types: dict[str, set[str]] = {}
+        for conv, name in re.findall(r"\btypedef\b[^;()]*\(\s*(\w*)\s*\*\s*(\w+)\s*\)\s*\(", text):
+            types[name] = types.get(name, set()) | regs.get(conv, set(TI.CALLER_SAVED))
+        out: dict[int, set[str]] = {}
+        for name, va in re.findall(r"\b(\w+)[ \t]+\w+[ \t]*=[ \t]*\(\1\)[ \t]*0[xX]([0-9A-Fa-f]+)[ \t]*;", text):
+            out[int(va, 16)] = out.get(int(va, 16), set()) | types.get(name, set(TI.CALLER_SAVED))
+        return out
+    return c.source_memo("engine_arg_regs", read)
+
+
+class _PtrFlow:
+    """What the unit-bit census knows of each register and frame slot at each instruction of fn: a value is
+    (origins, offset). An ORIGIN is a value the census did not derive (a register as fn was entered, a load, a call's
+    result, any arithmetic but the kinds below), named (address, register); the OFFSET is the constant the body has
+    added to it since, or None when that is not one constant on every path. A value is carried, with its offset, by
+
+      * `mov r, r` and `cmovcc r, r` (either value: a join);
+      * `lea r, [r + d]` with no index, and `add / sub r, d`, `inc / dec r`;
+      * the same through a frame slot: a whole dword at a constant place, reached through ebp under an ebp frame and
+        through esp otherwise, below every address the body takes or indexes (a slot at or above one is memory like
+        any other: what is loaded from it is a new origin). esp slots end when esp is written;
+      * `push` and `pop`, without the order of the pushes: a popped value is any value pushed, at no known offset.
+
+    Where two paths meet the origins are united, and the offset stays only if both paths have it. A slot written in
+    part, or by arithmetic, holds what it held at no known offset (the compiler re-uses a dead pointer's slot for a
+    byte: Path_find +0xA1C63). A callee is taken not to write its caller's slots.
+
+    walk(use) replays the body and yields (instruction, state before it); every use of a value that is NOT one of the
+    carriers above is handed to use(x, value, what, moved_only). So what is carried and what is refused are decided in
+    one place. `moved_only`: the use loses nothing for a pointer nothing was added to (it is stored, passed or returned
+    whole, and is a new origin wherever it comes back)."""
+
+    REGS = ("eax", "ebx", "ecx", "edx", "esi", "edi", "ebp")
+
+    def __init__(self, c, fn: int, ebp_frame: bool):
+        self.c, self.ext, self.fr = c, c.extent(fn), "ebp" if ebp_frame else "esp"
+        self.regs = [r for r in self.REGS if r != self.fr]
+        body = c.body(fn)
+        self.taken = min((o[4] for x in body for o in _decode(c, x)[0] if o[0] == "mem" and o[1] == self.fr
+                          and (x.mnem == "lea" or o[2]) and not self._pad(x)), default=1 << 31)
+        succs = {x.addr: [s for s in _succs(c, x) if s in self.ext] for x in body}
+        self.leaders = {fn} | {s for x in body for s in succs[x.addr] if len(succs[x.addr]) > 1 or s != x.addr + x.size}
+        self.succs = succs
+        self.into: dict[int, dict] = {fn: {r: (frozenset({(-1, r)}), 0) for r in self.regs}}
+        dirty = {fn}
+        while dirty:                                          # sweeps over the blocks in address order (mostly the
+            for a in sorted(self.leaders):                    # order of execution), until nothing changes
+                if a not in dirty:
+                    continue
+                dirty.discard(a)
+                for _x, st, nxt in self._block(a, None):
+                    pass
+                for s in nxt:
+                    if s not in self.into:
+                        self.into[s] = dict(st)
+                        dirty.add(s)
+                    elif self._join(self.into[s], st):
+                        dirty.add(s)
+
+    @staticmethod
+    def _pad(x) -> bool:
+        return x.mnem == "nop" or TI._PAD.match(f"{x.mnem} {x.ops}") is not None
+
+    @staticmethod
+    def _both(p, q):
+        """Either of two values; None (a slot one path has not written) joined with a value: that value's origins."""
+        if p is None or q is None:
+            return ((p or q)[0], None)
+        return (p[0] if q[0] <= p[0] else p[0] | q[0], p[1] if p[1] == q[1] else None)
+
+    def _join(self, a: dict, b: dict) -> bool:
+        """b joined into a: whether a changed."""
+        changed = False
+        for k in a.keys() | b.keys():
+            p, q = a.get(k), b.get(k)
+            if p is not q and p != q:
+                m = self._both(p, q)
+                if m != p:
+                    a[k], changed = m, True
+        return changed
+
+    def _block(self, a: int, use):
+        """(instruction, the state before it, the leaders after it) from the leader a on; the state object is one, and
+        is the state AFTER the last instruction once the generator ends."""
+        st = dict(self.into[a])
+        while True:
+            x = self.c.insn(a)
+            nxt = self.succs[a]
+            last = len(nxt) != 1 or nxt[0] in self.leaders
+            yield x, st, nxt if last else []
+            self._step(x, st, use)
+            if last:
+                return
+            a = nxt[0]
+
+    def walk(self, use=None):
+        for a in sorted(self.into):
+            for x, st, _n in self._block(a, use):
+                yield x, st
+
+    def slot(self, o) -> str | None:
+        """The key of the followed frame slot a memory operand is, exactly."""
+        return f"[{o[4]:+#x}]" if o[0] == "mem" and o[1] == self.fr and not o[2] and o[5] == 4 and o[4] < self.taken \
+            else None
+
+    def _covered(self, o, st: dict) -> list[str]:
+        """The slots of st a frame operand may touch."""
+        return [k for k in st if k[0] == "[" and (o[2] or o[4] < int(k[1:-1], 16) + 4 and int(k[1:-1], 16) < o[4] + o[5])]
+
+    def _leaving(self, x) -> bool:
+        """Whether x is of an epilogue: only pops and moves of esp from it to the return."""
+        while x.mnem in ("pop", "leave") or x.mnem in ("add", "mov", "lea") and x.ops.startswith("esp, "):
+            x = self.c.insn(x.addr + x.size)
+        return x.mnem == "ret"
+
+    def _reads_argument(self, x, r: str) -> bool:
+        """Whether what x transfers to (a call, or a jump out of fn) takes register r as an argument: a function of
+        thinker.dll, when it reads r, or calls anything, before writing it (a callee that passes r on to one that reads
+        it takes it as surely); an engine function called through Thinker's pointer to it,
+        when the calling convention the release source declares that pointer with says so; anything else: yes."""
+        if x.ops.startswith("0x"):
+            return self.c.live_in(int(x.ops, 16), {r}) is not None
+        cell = self.c.im.cell_of_call(x.addr)
+        return cell is None or r in _engine_arg_regs(self.c).get(self.c.im.u32(cell), TI.CALLER_SAVED)
+
+    def _step(self, x, st: dict, use) -> None:
+        if self._pad(x):
+            return
+        ops, reads, written, _d = _decode(self.c, x)
+        asked, use = use is not None, use or (lambda *_a: None)
+        fresh = lambda k: (frozenset({(x.addr, k)}), 0)                                  # noqa: E731
+        whole = lambda o: o[0] == "reg" and o[1] == o[2] and o[1] in self.regs           # noqa: E731
+        m = x.mnem
+        a, b = (ops + (("none",), ("none",)))[:2]
+
+        def moved(v, k: int):
+            return (v[0], None if v[1] is None else v[1] + k)
+
+        def value(o):                                         # what a whole register or slot operand holds
+            return st[o[1]] if whole(o) else st.get(self.slot(o)) or fresh(o[1])
+
+        for o in ops:                                         # an address the placing of the reads cannot follow: any
+            if o[0] == "mem" and o[2]:                        # with an index, but `[r + index + 8]`, r unmoved (placed)
+                at8 = m != "lea" and o[4] <= 8 < o[4] + o[5]
+                for r in (o[1], o[2]):
+                    if r in st:
+                        use(x, st[r], f"{r} is part of an address with an index", at8)
+        out = m.startswith("j") and x.ops.startswith("0x") and int(x.ops, 16) not in self.ext
+        if m == "call" or out:
+            for r in TI.CALLER_SAVED if asked else ():
+                if self._reads_argument(x, r):
+                    use(x, st[r], f"what is called reads {r}", True)
+            if self.fr == "esp":
+                for k in [k for k in st if k[0] == "["]:
+                    use(x, st[k], f"the slot [esp{k[1:]} may be an argument of what is called", True)
+            if m == "call":
+                for r in TI.CALLER_SAVED:
+                    if r in st:
+                        st[r] = fresh(r)
+            return
+        if m == "ret":
+            use(x, st["eax"], "eax is returned", True)
+            return
+        if self.fr == "esp" and "esp" in written:             # the esp slots are renamed: not followed past this
+            for k in [k for k in st if k[0] == "["]:
+                v = st.pop(k)
+                if not self._leaving(x):
+                    use(x, v, f"the slot [esp{k[1:]} is lost when esp moves", True)
+        dst = a[1] if whole(a) else self.slot(a)              # what is written whole, if one is
+        src = whole(b) or self.slot(b) is not None
+        if m == "mov" and dst and (src or b[0] == "imm" or b[0] == "mem" and b[1] != self.fr):
+            st[dst] = value(b) if src else fresh(dst)
+        elif m == "mov" and a[0] == "mem" and a[1] != self.fr and whole(b):
+            use(x, st[b[1]], f"{b[1]} is stored where the census does not follow it", True)
+        elif m.startswith("cmov") and dst and src:
+            st[dst] = self._both(st[dst], value(b))
+        elif m == "lea" and dst:
+            st[dst] = moved(st[b[1]], b[4]) if b[1] in st and not b[2] else fresh(dst)
+        elif m in ("add", "sub", "inc", "dec") and dst and (len(ops) == 1 or b[0] == "imm"):
+            st[dst] = moved(value(a), {"add": 1, "sub": -1, "inc": 1, "dec": -1}[m] * (b[1] if len(ops) == 2 else 1))
+        elif m == "push":
+            if dst:
+                use(x, value(a), "it is pushed", True)
+                st["^"] = self._both(st.get("^"), value(a))
+        elif m == "pop" and whole(a):
+            st[a[1]] = st.get("^") or fresh(a[1])
+        elif m in ("cmp", "test"):
+            pass
+        elif m in ("xor", "sub", "sbb") and a[0] == "reg" and a[:3] == b[:3]:
+            if whole(a):
+                st[a[1]] = fresh(a[1])                        # (the old value is not used; `sbb r, r` is the carry)
+        else:
+            # what x reads: its register operands read (or written in part: the rest is kept), every register the
+            # decoder says it reads that is not only a memory operand's base or index (those are placed above), and
+            # cmpxchg's destination, which it reads though the decoder does not say so
+            addr = {r for o in ops if o[0] == "mem" for r in o[1:3]}
+            read = {o[1] for o in ops if o[0] == "reg" and (o[3] or o[1] != o[2] or m.startswith("cmpxchg"))}
+            for r in sorted(read | {TI._REG32.get(r, r) for r in reads} - addr):
+                if r in st:
+                    use(x, st[r], f"{r} is used in a way the census does not follow", False)
+            for o in ops:
+                if o[0] == "mem" and o[1] == self.fr:
+                    for k in self._covered(o, st):
+                        if o[5] >= 4:
+                            use(x, st[k], f"the slot [{self.fr}{k[1:]} is used in a way the census does not follow", False)
+                        if o[6]:
+                            st[k] = (st[k][0] | fresh(k)[0], None)
+            for r in written:
+                if r in st:
+                    st[r] = fresh(r)
+
+
+#: Every string instruction, with or without a rep prefix: each reads or writes through esi / edi, which its operands
+#: do not place (`movsd xmm, ...` is SSE, not this)
+_STRING_FORM = re.compile(r"(?:rep\w* )?(?:movs|lods|stos|scas|cmps|ins|outs)[bwd]")
+
+
+def _unit_bit_tests(c, fn: int) -> tuple[list[int], list[str]]:
+    """The census of fn's reads of a tile's items (MAP + 8), fail-closed.
+
+    WHAT IS INSPECTED. Every memory operand in fn's body -- any width, any opcode, indexed or not, esp / the frame's
+    ebp aside -- is placed: its displacement plus the constants its base register (and an unscaled index register) has
+    been moved by since its origin (_PtrFlow). One that covers byte 8 past the origin is one of:
+      * a test of a constant mask: its bits are read from the instruction;
+      * a plain load: every use of the value is followed (_follow_items) and its masks are read;
+      * a listed exception, shown to be no tile (_not_a_tile);
+      * a Fail.
+    So `lea r, [tile + 4] ; test byte [r + 4], 2` and `add r, 4` twice before `test byte [r], 2` are the tests of byte 8
+    they mean. Taking the address in one step (`lea r, [r + 8]`, `add r, 8`) is a Fail, and so is every form whose
+    operands do not show what it reads: a string instruction (movs*, lods*, stos*, scas*, cmps*, ins*, outs*, with or
+    without rep), xlatb, a bit test of memory by a register (bt / bts / btr / btc reach past their operand), and a
+    register cmpxchg reads without the decoder saying so.
+
+    WHAT IS REFUSED BECAUSE IT CANNOT BE PLACED. A TILE POINTER is, here, every value with an origin that the body reads
+    byte 8 past at a constant offset (the exceptions and the indexed reads aside). Each of these is a Fail:
+      * an operand based on a register with no one constant offset, when it is a tile pointer or when the displacement
+        alone covers byte 8;
+      * a use of a tile pointer that _PtrFlow does not carry: arithmetic with a variable, a logic operation, an
+        exchange, a write of part of the register, a move to another kind of register, an address with an index;
+      * a tile pointer something was added to that is stored outside the followed slots, pushed, returned, or in a
+        register the callee reads (or an esp slot of an esp frame) at a call.
+
+    WHAT IT DOES NOT SEE. A tile pointer is known only by a read of byte 8 at a constant offset. One the body only ever
+    moves by a variable, or that it loads back from memory that is not followed, is a new origin: a sum the census
+    cannot follow starts a pointer of its own (a tile's address IS formed as one: the map's base plus an index), and
+    only its own byte 8 is looked at. Offsets are added as plain integers: constants whose sum wraps past 2**32 (`add
+    r, 0x7ffffff0` twice, then `[r + 0x28]`, which is byte 8) place the read where the sum says, not where the address
+    wraps to. A frame slot the items value is stored in is read as a whole dword at its own place: a read of it at
+    another alignment (`test dword [slot - 1], 0x200`, a dword loaded from [slot - 1]) has its mask taken as if it were
+    aligned. A frame slot reached through esp is placed by its displacement alone, with no account of the pushes, pops
+    and other moves of esp before it (`mov [esp + 4], ecx ; push 0 ; test byte [esp + 8], 2` reads the slot written,
+    and is not seen as such; Path_move's recipe checks that esp does not move in its body). In an ebp frame, a slot
+    reached through esp is not matched with the same slot reached through ebp. And
+    the items value itself (_follow_items) is followed with callee liveness, which the final review found three ways
+    past: stored to an esp-based slot of an ebp frame and passed to a call as a stack argument; spilled to a slot and
+    read back through a frame address taken below it (`lea eax, [ebp - 0x28] ; test byte [eax + 4], 2`); left in ecx
+    for a callee that does not read it but passes it on to one that does. A strict rule (the value held at any call is
+    a Fail) refuses the official 5.6.2, which keeps the items value across calls in Path_move's loop; the owner ruled
+    (2026-12-21) to leave these three as limits. What stands behind them: a test of an EXISTING occupancy check hidden
+    this way leaves the count short of the source's, which fails the group; a NEW one needs a change to the source
+    ROUTE_SOURCE names (the route functions, the same-file functions inlined into them, and the inline MAP members
+    they read the items byte with), which the stopping rule puts in front of a person.
+
+    STOPPING RULE. The census is not extended further (owner, 2026-12-21). A change since the previous pin to the source
+    it rests on (ROUTE_SOURCE) is listed in the report's changes in kind for a person to read.
+
+    Returns (every instruction that tests the unit bit, the other reads and what each is: they go into the report)."""
+    ebp_frame = any(x.mnem == "mov" and x.ops == "ebp, esp" for x in c.im.walk(fn, 12))
+    frame = {"esp"} | ({"ebp"} if ebp_frame else set())
+    flow = _PtrFlow(c, fn, ebp_frame)
+    hits: set[int] = set()
+    other: list[str] = []
+    tiles: set[tuple] = set()                 # the origins byte 8 is read past
+    unplaced: list[tuple] = []                # (instruction, value of its base or index): at no one offset
+    state = {x.addr: dict(st) for x, st in flow.walk()}
+    for x in c.body(fn):
+        if _STRING_FORM.fullmatch(x.mnem) and "xmm" not in x.ops:
+            raise Fail(f"+{_hx(x.addr)} {c.text(x.addr)}: a string instruction (what it reads is not followed)")
+        if x.mnem == "xlatb":
+            raise Fail(f"+{_hx(x.addr)} {c.text(x.addr)}: reads [ebx + al], an address its operands do not show")
+        ops = _decode(c, x)[0]
+        if x.mnem in ("bt", "bts", "btr", "btc") and ops[0][0] == "mem" and ops[1][0] == "reg":
+            raise Fail(f"+{_hx(x.addr)} {c.text(x.addr)}: a bit test of memory by a register, which reaches past its "
+                       "operand (the bit offset is not bounded by it)")
+        if re.fullmatch(r"e[a-z]{2}, 8", x.ops) and x.mnem == "add" and not x.ops.startswith("esp") or \
+                re.fullmatch(r"e[a-z]{2}, -8", x.ops) and x.mnem == "sub":
+            raise Fail(f"+{_hx(x.addr)} {c.text(x.addr)}: may take the address of a tile's items")
+        if TI._PAD.match(f"{x.mnem} {x.ops}") or x.mnem == "nop":
+            continue
+        st = state.get(x.addr)
+        if st is None:
+            raise Fail(f"+{_hx(x.addr)} {c.text(x.addr)}: the census's walk from the entry does not reach it")
+        for _m, base, index, scale, disp, size, _w in (o for o in _decode(c, x)[0] if o[0] == "mem"):
+            if not base and not index or base in frame:
+                continue
+            if x.mnem == "lea":
+                if disp == 8:
+                    raise Fail(f"+{_hx(x.addr)} {c.text(x.addr)}: may take the address of a tile's items")
+                continue
+            parts = [st[r] for r in ((base, index) if scale == 1 else (base,)) if r in st]
+            if any(v[1] is None for v in parts):
+                if disp <= 8 < disp + size:
+                    raise Fail(f"+{_hx(x.addr)} {c.text(x.addr)}: its displacement covers byte 8 past a pointer that is "
+                               "not at one constant offset on every path here: the read cannot be placed")
+                unplaced += [(x, v) for v in parts]
+                continue
+            at = disp + sum(v[1] for v in parts)              # where the operand starts, past the origin
+            if not at <= 8 < at + size:
+                continue
+            why = _not_a_tile(c, x, base, index) if at == disp else None
+            if why:
+                other.append(f"+{_hx(x.addr)} `{c.text(x.addr)}`: {why}")
+                continue
+            if not index:
+                tiles |= parts[0][0]
+            m = re.fullmatch(r"(?:byte|word|dword) ptr \[[^\]]*\], (0x[0-9a-f]+|\d+)", x.ops)
+            ld = re.fullmatch(r"([a-d]l|e[a-z]{2}), (?:byte|dword) ptr \[[^\]]*\]", x.ops)
+            if x.mnem == "test" and m and at == 8:
+                if int(m.group(1), 0) & UNIT_BIT:
+                    hits.add(x.addr)
+                else:
+                    other.append(f"+{_hx(x.addr)} `{c.text(x.addr)}`: other bits")
+            elif x.mnem in ("mov", "movzx") and ld and at == 8:
+                r = ld.group(1)
+                h, what = _follow_items(c, fn, x.addr, r if r.startswith("e") else f"e{r[0]}x")
+                hits |= set(h)
+                if not h:
+                    other.append(f"+{_hx(x.addr)} `{c.text(x.addr)}`: {what}")
+            else:
+                raise Fail(f"+{_hx(x.addr)} {c.text(x.addr)}: reads byte 8 past a pointer in a form the unit-bit census "
+                           "does not know, and the pointer is not shown to be no tile; a reviewer must read it")
+
+    def use(x, v, what: str, moved_only: bool) -> None:
+        if v[0] & tiles and not (moved_only and v[1] == 0):
+            at = "at no one constant offset" if v[1] is None else f"at offset {v[1]:#x}"
+            raise Fail(f"+{_hx(x.addr)} {c.text(x.addr)}: a tile pointer ({at}) is not followed past this: {what}. A "
+                       "reviewer must read it")
+    for x, v in unplaced:
+        use(x, v, "the address is not at one constant offset on every path here", False)
+    for _ in flow.walk(use):
+        pass
+    return sorted(hits), other
+
+
+def _owner_nibble_jump(c, after: int, tile: str | tuple[str, int]) -> tuple[int, int]:
+    """The owner-nibble test right after an occupancy branch: `movzx r, byte [tile + 2] ; test rl, 8 ; jne T` (veh_owner()
+    answers -1 for an owner of 8 or more). (address of the movzx, T). `tile` is the register holding the tile, or the
+    frame slot it was loaded from, (frame register, displacement) as decoded, which the fall-through may reload into
+    another register first."""
+    run = c.im.walk(after, 4)
+    k = 0
+    if isinstance(tile, tuple):
+        ops = _decode(c, run[0])[0] if run[0].mnem == "mov" else ()
+        if len(ops) == 2 and ops[0][0] == "reg" and ops[0][1] == ops[0][2] and ops[1][0] == "mem" and \
+                not ops[1][2] and ops[1][5] == 4 and (ops[1][1], ops[1][4]) == tile and "s:[" not in run[0].ops:
+            tile, k = ops[0][1], 1
+    mz, ts, jn = run[k], run[k + 1], run[k + 2]
+    m = re.fullmatch(r"(e[a-z]{2}), byte ptr \[(e[a-z]{2}) \+ 2\]", mz.ops) if mz.mnem == "movzx" else None
+    ok = bool(m) and m.group(2) == tile and ts.mnem == "test" and ts.ops == f"{m.group(1)[1]}l, 8" and jn.mnem == "jne"
+    if not ok:
+        raise Fail(f"no owner-nibble test of the same tile after +{_hx(after)}: "
+                   + " / ".join(c.text(x.addr) for x in run))
+    return mz.addr, int(jn.ops, 16)
+
+
+#: STOPPING RULE (owner, 2026-12-21). The census above counts the binary's occupancy tests against the number the release
+#: source spells; it does not read what each test means, and it gets no further extensions. So any change, since the
+#: previous pin, to the source the route group rests on is a change a person must read (diff_kind): Thinker's own
+#: Path_find and Path_move (the occupancy tests uimod's stubs replace), Path_zoc_path (the one function Path_find alone
+#: calls that tests the unit bit itself), zoc_move (path.cpp, inlined twice into 5.6.2's Path_move) and zoc_sea (path.cpp,
+#: which zoc_move calls and which tests the unit bit through veh_who: it may be inlined too), the MAP members those
+#: tests are spelled with, the inline MAP members these functions call that read the items byte (base_who, is_base,
+#: is_fungus), and the bits the route code tests (the unit and base bits; BIT_FUNGUS through is_fungus, BIT_AIRBASE in
+#: Path_move). A body inlined from another translation unit cannot reach these functions (no LTO).
+ROUTE_SOURCE = {"function": ("Path_find", "Path_move", "Path_zoc_path", "zoc_move", "zoc_sea"),
+                "MAP member": ("veh_who", "anything_at", "veh_owner", "base_who", "is_base", "is_fungus"),
+                "enumerator": ("BIT_VEH_IN_TILE", "BIT_BASE_IN_TILE", "BIT_FUNGUS", "BIT_AIRBASE")}
+#: route_source() of each pinned build whose pin holds the route group (GROUP_SINCE): a re-pin records its build here.
+ROUTE_SOURCE_PINNED = {
+    "v5.6.2": {"Path_find": "406bd60f963e754d", "Path_move": "e5182380fee55c25", "Path_zoc_path": "3e46303b23dcebca",
+               "zoc_move": "9b103ec55dd94bce", "zoc_sea": "db79f35afb106a74",
+               "veh_who": "5322947f5062a48d", "anything_at": "1055d23081f92800", "veh_owner": "76549119daed3ac2",
+               "base_who": "4ab25a976a840739", "is_base": "fa638e9f11f89700", "is_fungus": "23ea219c47487456",
+               "BIT_VEH_IN_TILE": "5f6f0f3ebb5eb25c", "BIT_BASE_IN_TILE": "a03279d346f55099",
+               "BIT_FUNGUS": "a766b7b336b982ec", "BIT_AIRBASE": "144341c2372d3eee"},
+}
+
+
+# ---- per-group source guards ---------------------------------------------------------------------------------------
+# What a hooked group's correctness rests on in the release source, beyond what its recipes measure. Each guard is a
+# pair of module tables, <NAME> (the bodies it reads, by kind) and <NAME>_PINNED (their digests per pinned build that
+# holds the guard's group), and a field of Run (the digests the run read). A body that is not the previous pin's is a
+# change in kind, listed in the report and printed as READ BEFORE PINNING: a person reads the release's diff of it.
+#   ROUTE_SOURCE  the route-finder's occupancy census (aivis.route; the stopping rule, owner 2026-12-21)
+#   ARTY_SOURCE   the counter-battery hooks of fixes 2 and 3 from 5.6.2 (aivis.fix2 / aivis.fix3): Thinker's scan
+#                 must still mean "a negative stack_fix = the next tile", the duel's battle must still open the way
+#                 fix 3 relies on, and the scan's offsets must still be the tables uimod carries
+# Kinds: "function" (a release function's body), "MAP member" (an inline `name() { ... }` in a header), "enumerator"
+# (`NAME = value`), "opening" (a function's body from its start to the end of the statement a marker opens:
+# GUARD_OPENINGS) and "constant" (a header's `const int NAME ... ;`).
+ARTY = "aivis.fix2 / aivis.fix3"
+ARTY_SOURCE = {"function": ("action_destroy", "allow_defend_arty", "stack_fix", "veh_skip", "at_war", "veh_wake",
+                            "veh_top", "mod_battle_fight"),
+               "opening": ("mod_battle_fight_2:opening",),
+               "constant": ("TableOffsetX", "TableOffsetY", "TableRange", "MaxTableRange")}
+#: an "opening" entry -> (the function, a regex that ends it at the end of its statement): mod_battle_fight_2 up to its
+#: attacker reveal -- the `!(*VehAttackFlags & 2)` return, HAS_MOVED on both units, the hasty penalty and the reveal
+GUARD_OPENINGS = {"mod_battle_fight_2:opening": ("mod_battle_fight_2", r"visibility\s*\|=\s*\(\s*1\s*<<\s*faction_id_def\s*\)")}
+#: arty_source() of each pinned build whose pin holds the guarded hooks (from 5.6.2): a re-pin records its build here.
+ARTY_SOURCE_PINNED = {
+    "v5.6.2": {"action_destroy": "c5609177683316c0", "allow_defend_arty": "b7efb9c88d7106a0",
+               "stack_fix": "743adfd60568d9a9", "veh_skip": "4bd89f3fd98ddbeb", "at_war": "6d777e6cfe0d33b1",
+               "veh_wake": "a648f1989a57ba5b", "veh_top": "40ccb071989d6cee",
+               "mod_battle_fight": "efbca9107f545340",
+               "mod_battle_fight_2:opening": "59ed1456fd294e3d",
+               "TableOffsetX": "d414a81ac6213e52", "TableOffsetY": "efa57f0add961a5c", "TableRange": "6907447e1e6518af",
+               "MaxTableRange": "880d63b758a45fc6"},
+}
+#: guard -> (its table's module name, the Run field, the first version whose pin holds its group, what the census or
+#: hook does not read: the line's reason)
+SOURCE_GUARDS = {
+    ROUTE: ("ROUTE_SOURCE", "route_source", None,
+            "the census counts the occupancy tests, it does not read what each one means"),
+    ARTY: ("ARTY_SOURCE", "arty_source", "v5.6.2",
+           "the hooks rely on what this code means: a negative stack_fix answer takes the scan to the next tile, the "
+           "battle opens as fix 3 expects, the offsets are the tables uimod carries"),
+}
+
+
+def _guard_text(bodies: dict, heads: str, kind: str, name: str) -> list[str]:
+    if kind == "function":
+        return [bodies[name]] if name in bodies else []
+    if kind == "enumerator":
+        return re.findall(rf"\b{name}\s*=\s*([^,}}\n]+)", heads)
+    if kind == "opening":
+        fn, marker = GUARD_OPENINGS[name]
+        body = bodies.get(fn, "")
+        m = re.search(marker + r"[^;]*;", body)
+        return [body[:m.end()]] if m else []
+    if kind == "constant":
+        return re.findall(rf"\bconst\s+int\s+{name}\b[^;]*;", heads)
+    texts = []                                            # "MAP member": an inline `int name() { ... }` in a header
+    for m in re.finditer(rf"\b{name}\s*\(\s*\)\s*(?:const\s*)?\{{", heads):
+        depth, i = 1, m.end()
+        while depth and i < len(heads):
+            depth += {"{": 1, "}": -1}.get(heads[i], 0)
+            i += 1
+        texts.append(heads[m.end():i - 1])
+    return texts
+
+
+def guard_source(c, guard: str) -> dict[str, str]:
+    """name -> a digest (16 hex digits) of the release-build text of each body the guard names (comments, string
+    literals, asserts and debug blocks removed, white space collapsed: a change there is no change), or "absent"."""
+    table = globals()[SOURCE_GUARDS[guard][0]]
+
+    def read() -> dict[str, str]:
+        bodies = c.source_fn_bodies()
+        heads = "\n".join(e["text"] for suffix, e in c.source_files() if suffix == ".h")
+        out = {}
+        for kind, names in table.items():
+            for name in names:
+                texts = _guard_text(bodies, heads, kind, name)
+                text = " ".join(re.sub(r"\s+", " ", t).strip() for t in texts)
+                out[name] = hashlib.sha256(text.encode()).hexdigest()[:16] if texts else "absent"
+        return out
+    return c.source_memo(("guard_source", guard, repr(table)), read)
+
+
+def route_source(c) -> dict[str, str]:
+    """The route guard's digests (ROUTE_SOURCE): guard_source of the route-finder's bodies."""
+    return guard_source(c, ROUTE)
+
+
+def arty_source(c) -> dict[str, str]:
+    """The counter-battery guard's digests (ARTY_SOURCE)."""
+    return guard_source(c, ARTY)
+
+
+def _route_sites(c, fn: int, name: str, src_name: str, src_calls: tuple[str, ...]) -> list[int]:
+    sites, other = _unit_bit_tests(c, fn)
+    body = c.source_fn_bodies().get(src_name, "")
+    n_src = sum(len(re.findall(rf"(?<![\w]){n}\s*\(", body)) for n in src_calls)
+    c.check(len(sites) == n_src, f"a census: {name}'s release source calls {'/'.join(src_calls)} {n_src} time(s) (the "
+            f"occupancy tests); its binary body tests a tile's unit bit {len(sites)} time(s). Every read of byte 8 past a "
+            "pointer in the body is counted there, or is one of these: " + "; ".join(other),
+            f"source {n_src}, binary {[_hx(s) for s in sites]}")
+    return sites
+
+
+def _pf_args_slot(c, pf: int) -> int:
+    """The ebp slot where Path_find's realigned frame keeps the pointer to its stack arguments: GCC's DRAP opens
+    `push edi ; lea edi, [esp + 8]`, and the one store of edi into an ebp slot before edi is written again is it."""
+    run = c.im.walk(pf, 20)
+    ok = run[0].mnem == "push" and run[1].mnem == "lea" and re.fullmatch(r"(e[a-z]{2}), \[esp \+ 8\]", run[1].ops)
+    if not ok:
+        raise Fail("Path_find does not open with a realigned frame (`push r ; lea r, [esp + 8]`)")
+    reg = run[1].ops.split(",")[0]
+    st = None
+    for x in run[2:]:
+        if x.mnem == "mov" and re.fullmatch(rf"dword ptr \[ebp - 0x[0-9a-f]+\], {reg}", x.ops):
+            st = x
+            break
+        if reg in c.im.regs_written(x):
+            break
+    if st is None:
+        raise Fail(f"Path_find's entry stores no copy of {reg} (its argument pointer) in an ebp slot")
+    slot = _ops_disp(st.ops)
+    writes = [x.addr for x in c.body(pf) if _ops_disp(x.ops) == slot and x.ops.startswith(f"dword ptr [ebp - 0x{-slot:x}],")
+              and x.mnem not in ("cmp", "test")]
+    lea = [x.addr for x in c.body(pf) if x.mnem == "lea" and _ops_disp(x.ops) == slot]
+    ebp_w = [x.addr for x in c.body(pf) if "ebp" in c.im.regs_written(x) and not (x.mnem == "mov" and x.ops == "ebp, esp")
+             and x.mnem != "pop"]
+    c.check(writes == [st.addr] and not lea and not ebp_w,
+            f"Path_find's argument pointer ({reg} = the incoming esp + 4, its first stack argument) is stored once, at "
+            f"its entry, in {_operand('ebp', slot)}: no other write of that slot, its address never taken, ebp never "
+            "written in the body but by the frame's own `mov ebp, esp` / `pop ebp`",
+            f"writes {[_hx(w) for w in writes]}, lea {[_hx(a) for a in lea]}, ebp writes {[_hx(a) for a in ebp_w]}")
+    c.got["_pf_args_store"] = st.addr
+    return slot
+
+
+def _pf_faction_index(c) -> int:
+    """faction_id's index among Path_find's STACK parameters, from the release source's definition (`This` is ecx)."""
+    m = re.search(r"\bint\s+__thiscall\s+Path_find\s*\(([^)]*)\)", "\n".join(e["text"] for _s, e in c.source_files()))
+    if not m:
+        raise Fail("the release source defines no `int __thiscall Path_find(...)`")
+    ps = [p.strip().split()[-1].lstrip("*") for p in m.group(1).split(",")]
+    if "faction_id" not in ps or ps.index("faction_id") < 1:
+        raise Fail(f"Path_find's parameters {ps}: no faction_id after This")
+    return ps.index("faction_id") - 1
+
+
+@recipe("_pf_sites", ROUTE)
+def _(c):
+    """Path_find's two occupancy sites, `test byte [tile + 8], 2 ; je <no unit>`, in address order: {'first', 'second'}."""
+    pf = c.need("aivis.kThinkerPathFind")
+    c.anchor("Path_find's two unit-bit tests (source veh_who() x2), each `test byte [tile + 8], 2 ; je <no unit>`")
+    sites = _route_sites(c, pf, "Path_find", "Path_find", ("veh_who",))
+    if len(sites) != 2:
+        raise Fail(f"Path_find: {len(sites)} occupancy tests, not 2")
+    slot = _pf_args_slot(c, pf)
+    k = _pf_faction_index(c)
+    out = {}
+    for s in sites:
+        x, j = c.insn(s), c.nxt(s, 1)
+        m = re.fullmatch(r"byte ptr \[(e[a-z]{2}) \+ 8\], 2", x.ops)
+        if not (m and x.mnem == "test" and j.mnem == "je" and c.im.img[j.addr] == 0x0F):
+            raise Fail(f"Path_find +{_hx(s)}: not `test byte [r+8], 2 ; je rel32` ({c.text(s)} / {c.text(j.addr)})")
+        tile = m.group(1)
+        empty = int(j.ops, 16)
+        n = x.size + j.size
+        resume = s + n
+        # the fall-through reads the same tile's owner nibble, and jumps to the same "no unit" block for owner >= 8
+        tdefs, _why = c.im.reaching_def(s, tile)
+        src = c.insn(next(iter(tdefs))) if len(tdefs) == 1 else None
+        sops = _decode(c, src)[0] if src is not None and src.mnem == "mov" else ()
+        same = (sops[1][1], sops[1][4]) if len(sops) == 2 and sops[0][0] == "reg" and sops[0][1] == tile and \
+            sops[1][0] == "mem" and sops[1][1] == "ebp" and not sops[1][2] and sops[1][5] == 4 and "s:[" not in src.ops \
+            else tile
+        nib, t2 = _owner_nibble_jump(c, resume, same)
+        c.check(t2 == empty, f"+{_hx(s)}: its `je` target is also where the owner-nibble test (owner >= 8: veh_owner() "
+                "answers -1) jumps -- both -1 answers of veh_who() go to one block, so it reads no register the "
+                "two ways in leave different", f"je {_hx(empty)}, owner >= 8 {_hx(t2)}")
+        # the owner compare reads the faction through the argument pointer: [slot] + 4k
+        cmpx = next((y for y in c.im.walk(nib, 10) if y.mnem == "cmp" and re.fullmatch(r"e[a-z]{2}, e[a-z]{2}", y.ops)),
+                    None)
+        if cmpx is None:
+            raise Fail(f"+{_hx(s)}: no owner / faction compare after the owner-nibble test")
+        fa = [r for r in cmpx.ops.split(", ") if r != c.insn(nib).ops.split(",")[0]]
+        fdef = c.reg_def(cmpx.addr, fa[0]) if fa else None
+        pdef = c.reg_def(fdef.addr, re.search(r"\[(e[a-z]{2}) \+", fdef.ops).group(1)) \
+            if fdef is not None and re.fullmatch(r"e[a-z]{2}, dword ptr \[e[a-z]{2} \+ 0x[0-9a-f]+\]", fdef.ops) else None
+        c.check(fdef is not None and pdef is not None and _ops_disp(fdef.ops, fdef.ops.split("[")[1].split()[0]) == 4 * k
+                and pdef.mnem == "mov" and _ops_disp(pdef.ops) == slot,
+                f"+{_hx(s)}: a second route to the faction: Thinker's own owner compare reads faction_id (stack "
+                f"parameter {k}, the release source's) at [{_operand('ebp', slot)}] + 0x{4 * k:X}, where the stub reads it",
+                f"{c.text(cmpx.addr)} / {c.text(fdef.addr) if fdef else None} / {c.text(pdef.addr) if pdef else None}")
+        defs, why = c.slot_defs(s, slot)
+        c.check(not why and defs == {c.got["_pf_args_store"]}, f"+{_hx(s)}: the argument-pointer slot was last written "
+                "by the entry's store, on every path", why or str([_hx(d) for d in defs]))
+        c.check(not c.interior_targets(s, n), f"+{_hx(s)}: nothing branches into the {n} replaced bytes",
+                str([_hx(t) for t in c.interior_targets(s, n)]))
+        c.no_relocs(s, n, "an occupancy stub's replaced bytes")
+        out[s] = {"site": s, "n": n, "resume": resume, "empty": empty, "tile": tile, "slot": slot, "k": k}
+    if 4 * k != 0x14:
+        raise Fail(f"faction_id is Path_find's stack parameter {k}: the stubs read it at [args + 0x14] (a change in "
+                   "kind: the stub's asm changes)")
+    # in address order: each stub is written for its site's tile register, which its replay key names, so a build that
+    # swaps them changes both keys and the stubs are rewritten (5.6.2: the first is the final direction pick, the second
+    # the search loop)
+    first, second = sorted(out)
+    return {"first": out[first], "second": out[second]}
+
+
+def _pf_site(c, which: str) -> dict:
+    c.derived("_pf_sites")
+    return c.need("_pf_sites")[which]
+
+
+def _pf_recipes(which: str, tag: str):
+    @recipe(f"aivis.kPathFind{tag}Site", ROUTE)
+    def _site(c):
+        r = _pf_site(c, which)
+        c.anchor(f"the {which} (by address) of Path_find's two occupancy tests: `test byte [tile + 8], 2 ; je <no unit>`")
+        return r["site"]
+
+    @recipe(f"aivis.len.kPathFind{tag}Site", ROUTE)
+    def _len(c):
+        r = _pf_site(c, which)
+        c.lens[f"aivis.len.kPathFind{tag}Site"] = [r["n"]]
+        c.anchor("the test and its je, which the stub replaces")
+        return r["n"]
+
+    @recipe(f"aivis.kPathFind{tag}Resume", ROUTE)
+    def _res(c):
+        r = _pf_site(c, which)
+        c.anchor("the instruction after the je: Thinker's code for a tile with a unit (the stub replays the test first, "
+                 "so the flags there are the original's)")
+        return r["resume"]
+
+    @recipe(f"aivis.kPathFind{tag}Empty", ROUTE)
+    def _emp(c):
+        r = _pf_site(c, which)
+        c.anchor("the je's target: Thinker's code for a tile with no unit (the stub arrives there with ZF set, as the je "
+                 "does)")
+        return r["empty"]
+
+    @recipe(f"aivis.replay.kPathFind{tag}Site", ROUTE)
+    def _rep(c):
+        r = _pf_site(c, which)
+        c.anchor("the unit-bit test the stub makes and replays (it names the tile's register)")
+        return _norm(c.text(r["site"]))
+
+    @recipe(f"aivis.StubPathFind{tag}T", ROUTE)
+    def _ops(c):
+        r = _pf_site(c, which)
+        c.anchor("the frame operand the stub reads: Path_find's argument-pointer slot")
+        return [_operand("ebp", r["slot"])]
+
+    @recipe(f"w.pathFind{tag}", ROUTE)
+    def _w(c):
+        r = _pf_site(c, which)
+        c.anchor("the replaced test and je, and the opcode bytes of the instruction after them")
+        return {"rva": r["site"], "bytes": c.span(r["site"], 2, 2)}
+
+
+_pf_recipes("first", "Occ1")
+_pf_recipes("second", "Occ2")
+
+
+def _esp_constant_body(c, fn: int, frame: int) -> None:
+    """fn moves esp only in its prologue (pushes + `sub esp, frame`) and its epilogues (`add esp, frame`, pops, `ret`):
+    every other esp write is a `sub esp, n` right after a call of a callee that returns `ret n`, and every call is a
+    direct call of a DLL function that returns with a plain `ret` or that `ret n` one. So [esp + d] names the same slot
+    everywhere in the body."""
+    bad = []
+    pro = set()
+    for x in c.im.walk(fn, 12):
+        pro.add(x.addr)
+        if x.mnem == "sub" and x.ops == f"esp, 0x{frame:x}":
+            break
+    for x in c.body(fn):
+        if x.addr in pro or x.mnem == "ret":
+            continue
+        if x.mnem == "call":
+            t = c.im.call_target(x.addr) if c.im.img[x.addr] == 0xE8 else None
+            if t is None:
+                bad.append(f"+{_hx(x.addr)} {c.text(x.addr)} (not a direct call)")
+                continue
+            if _keeps_esp(c, x):
+                continue
+            rets = {c.insn(q).ops for q in c.extent(t) if c.insn(q).mnem == "ret"}
+            nx = c.nxt(x.addr, 1)
+            if not (len(rets) == 1 and next(iter(rets)) and nx.mnem == "sub" and nx.ops == f"esp, {next(iter(rets))}"):
+                bad.append(f"+{_hx(x.addr)} {c.text(x.addr)} (returns {sorted(rets)}, then {c.text(nx.addr)})")
+            continue
+        if x.mnem in ("push", "pushal", "pushfd", "pop", "popal", "popfd", "leave", "enter"):
+            prev_ok = x.mnem == "pop" and all(y.mnem == "pop" or (y.mnem == "add" and y.ops == f"esp, 0x{frame:x}")
+                                              for y in c.im.back(x.addr, 1))
+            if not prev_ok:
+                bad.append(f"+{_hx(x.addr)} {c.text(x.addr)}")
+            continue
+        if "esp" in c.im.regs_written(x):
+            if x.mnem == "add" and x.ops == f"esp, 0x{frame:x}":
+                run = c.im.walk(x.addr, 6)[1:]
+                if all(y.mnem == "pop" for y in run[:4]) and any(y.mnem == "ret" for y in run):
+                    continue
+            if x.mnem == "sub" and any(c.im.img[p] == 0xE8 for p in (c.im.preds(x.addr) or [])):
+                continue                                    # judged with its call above
+            bad.append(f"+{_hx(x.addr)} {c.text(x.addr)}")
+    c.check(not bad, f"esp is never moved in the body (prologue sub esp, 0x{frame:X}; each callee-pop call followed by "
+            "its own sub; no push / pop but the epilogues'): an [esp + d] slot is one slot everywhere", str(bad[:6]))
+
+
+@recipe("_pm_site", ROUTE)
+def _(c):
+    pm = c.need("aivis.kThinkerPathMove")
+    sites = _route_sites(c, pm, "Path_move", "Path_move", ("anything_at",))
+    if len(sites) != 1:
+        raise Fail(f"Path_move: {len(sites)} occupancy tests, not 1")
+    t = sites[0]
+    tx, je = c.insn(t), c.nxt(t, 1)
+    m = re.fullmatch(r"([a-d])l, 3", tx.ops)
+    if not (m and tx.mnem == "test" and je.mnem == "je"):
+        raise Fail(f"Path_move +{_hx(t)}: not `test al, 3 ; je` ({c.text(t)} / {c.text(je.addr)})")
+    r32 = f"e{m.group(1)}x"
+    st, ld = c.im.back(t, 2)                           # (nearest first)
+    ml = re.fullmatch(rf"{r32}, dword ptr \[(e[a-z]{{2}}) \+ 8\]", ld.ops) if ld.mnem == "mov" else None
+    ms = re.fullmatch(rf"dword ptr \[esp \+ (0x[0-9a-f]+)\], {r32}", st.ops) if st.mnem == "mov" else None
+    if not (ml and ms and c.im.preds(st.addr) == [ld.addr] and c.im.preds(t) == [st.addr]):
+        raise Fail(f"Path_move: the test is not preceded by `mov {r32}, [tile + 8] ; mov [esp + d], {r32}` in one straight "
+                   f"run ({c.text(ld.addr)} / {c.text(st.addr)})")
+    tile, items = ml.group(1), int(ms.group(1), 16)
+    site, n = ld.addr, ld.size + st.size
+    empty = int(je.ops, 16)
+    nib, t2 = _owner_nibble_jump(c, je.addr + je.size, tile)
+    c.check(t2 == empty, "its `je` target is also where the owner-nibble test (owner >= 8: anything_at() answers -1) "
+            "jumps: one block for both -1 answers", f"je {_hx(empty)}, owner >= 8 {_hx(t2)}")
+    # the faction: Thinker's own owner compare reads it from an esp slot written once, from the unit's faction byte
+    cmpx = next((y for y in c.im.walk(nib, 6) if y.mnem == "cmp" and re.fullmatch(r"dword ptr \[esp \+ 0x[0-9a-f]+\], e[a-z]{2}",
+                                                                                   y.ops)), None)
+    if cmpx is None:
+        raise Fail("Path_move: no compare of the owner with an esp slot after the owner-nibble test")
+    fslot = _ops_disp(cmpx.ops, "esp")
+    wr = [x for x in c.body(pm) if x.ops.startswith((f"dword ptr [esp + 0x{fslot:x}],", f"byte ptr [esp + 0x{fslot:x}]",
+                                                     f"word ptr [esp + 0x{fslot:x}]")) and x.mnem not in ("cmp", "test")]
+    lea = [x.addr for x in c.body(pm) if x.mnem == "lea" and _ops_disp(x.ops, "esp") in (fslot, items)]
+    src = c.reg_def(wr[0].addr, wr[0].ops.split(", ")[1]) if len(wr) == 1 and re.fullmatch(r"dword ptr \[esp \+ 0x[0-9a-f]+\], e[a-z]{2}", wr[0].ops) else None
+    c.check(src is not None and src.mnem == "movzx" and re.fullmatch(rf"e[a-z]{{2}}, byte ptr \[e[a-z]{{2}} \+ 0x{VEH_FACTION:x}\]", src.ops)
+            and not lea, f"a second route to the faction: Thinker's own owner compare reads {_operand('esp', fslot)}, written "
+            f"once in the body, from a unit's faction byte (VEH+0x{VEH_FACTION:X}: veh.faction_id); neither slot's address "
+            "is taken", f"writes {[c.text(x.addr) for x in wr]}, from {c.text(src.addr) if src else None}, lea {lea}")
+    frame = next((int(x.ops.split(", ")[1], 16) for x in c.im.walk(pm, 12) if x.mnem == "sub" and x.ops.startswith("esp, 0x")), None)
+    if frame is None:
+        raise Fail("Path_move: no `sub esp, frame` in its prologue")
+    _esp_constant_body(c, pm, frame)
+    c.check(not c.interior_targets(site, n), "nothing branches into the replaced load and store",
+            str([_hx(a) for a in c.interior_targets(site, n)]))
+    c.no_relocs(site, n, "Path_move's occupancy stub's replaced bytes")
+    c.anchor("Path_move's one unit-bit test (`test al, 3`; source anything_at() x1) and the load and store of the items "
+             "in front of it")
+    return {"site": site, "n": n, "resume": t, "empty": empty, "tile": tile, "items": items, "fslot": fslot,
+            "load": ld.addr, "store": st.addr}
+
+
+@recipe("aivis.kPathMoveOccSite", ROUTE)
+def _(c):
+    c.anchor("the load of the tile's items in front of Path_move's `test al, 3` (the stub replaces it and the store)")
+    c.derived("_pm_site")
+    return c.need("_pm_site")["site"]
+
+
+@recipe("aivis.len.kPathMoveOccSite", ROUTE)
+def _(c):
+    r = c.need("_pm_site")
+    c.lens["aivis.len.kPathMoveOccSite"] = [r["n"]]
+    c.anchor("the load and the store the stub replaces")
+    c.derived("_pm_site")
+    return r["n"]
+
+
+@recipe("aivis.kPathMoveOccResume", ROUTE)
+def _(c):
+    c.anchor("Thinker's own `test al, 3 ; je` (the stub resumes there after replaying the load and store)")
+    c.derived("_pm_site")
+    return c.need("_pm_site")["resume"]
+
+
+@recipe("aivis.kPathMoveOccEmpty", ROUTE)
+def _(c):
+    c.anchor("that je's target: Thinker's code for a tile with nothing in the way (reached with ZF set)")
+    c.derived("_pm_site")
+    return c.need("_pm_site")["empty"]
+
+
+@recipe("aivis.replay.kPathMoveOccSite", ROUTE)
+def _(c):
+    r = c.need("_pm_site")
+    c.anchor("the two instructions the stub replays on both its ways out (the tile register; the items slot)")
+    c.derived("_pm_site")
+    return _norm(c.text(r["load"]) + " ; " + c.text(r["store"]))   # (one spelling of the joined pair, as the C++'s is read)
+
+
+@recipe("aivis.StubPathMoveOccT", ROUTE)
+def _(c):
+    r = c.need("_pm_site")
+    c.anchor("the frame operands the stub reads: the faction slot after its pushad (+0x20), then the items slot twice "
+             "(the replayed store, on each way out)")
+    c.derived("_pm_site")
+    return [_operand("esp", r["fslot"] + 0x20), _operand("esp", r["items"]), _operand("esp", r["items"])]
+
+
+@recipe("w.pathMoveOcc", ROUTE)
+def _(c):
+    r = c.need("_pm_site")
+    c.anchor("the replaced load and store and Thinker's `test al, 3 ; je` after them (the je's target included)")
+    c.derived("_pm_site")
+    return {"rva": r["site"], "bytes": c.span(r["site"], 4)}
+
+
+def _zero_tested(c, fn: int, call: int) -> str | None:
+    """None when the answer of the call at `call` is only ever compared with zero: by a test of the register it lands in
+    (or a copy of it) within a few instructions, or stored to one ebp slot whose every load in fn is followed by such a
+    test. Else why not."""
+    held, slot = {"eax"}, None
+    for y in c.im.walk(call, 7)[1:]:
+        rd, wr = c.im.regs_rw(y)
+        if y.mnem == "test" and re.fullmatch(r"(e[a-z]{2}), \1", y.ops) and y.ops.split(",")[0] in held:
+            return None
+        if y.mnem == "mov" and re.fullmatch(r"e[a-z]{2}, e[a-z]{2}", y.ops) and y.ops.split(", ")[1] in held:
+            held.add(y.ops.split(",")[0])
+            continue
+        if y.mnem == "mov" and re.fullmatch(r"dword ptr \[ebp - 0x[0-9a-f]+\], (e[a-z]{2})", y.ops) and y.ops.split(", ")[1] in held:
+            slot = _ops_disp(y.ops)
+            break
+        if held & rd and not (y.mnem == "sub" and y.ops.startswith("esp,")):
+            return f"+{_hx(y.addr)} {c.text(y.addr)} reads the answer"
+        held -= wr
+        if not held:
+            return f"the answer of +{_hx(call)} is overwritten untested"
+        if y.mnem.startswith("j") or y.mnem == "ret":
+            return f"a branch at +{_hx(y.addr)} before the answer is tested"
+    if slot is None:
+        return f"no test of the answer of +{_hx(call)}"
+    for x in c.body(fn):
+        if x.mnem == "mov" and _ops_disp(x.ops) == slot and re.fullmatch(r"e[a-z]{2}, dword ptr \[ebp - 0x[0-9a-f]+\]", x.ops):
+            r = x.ops.split(",")[0]
+            nxt = c.im.walk(x.addr, 4)[1:]
+            hit = next((i for i, y in enumerate(nxt) if y.mnem == "test" and y.ops == f"{r}, {r}"), None)
+            if hit is None or any(r in c.im.regs_rw(y)[0] | c.im.regs_rw(y)[1] for y in nxt[:hit]):
+                return f"the slot {_operand('ebp', slot)} is loaded at +{_hx(x.addr)} for more than a zero test"
+        elif _ops_disp(x.ops) == slot and x.mnem not in ("mov",) and "[ebp" in x.ops:
+            return f"+{_hx(x.addr)} {c.text(x.addr)} uses the slot {_operand('ebp', slot)} otherwise"
+    return None
+
+
+@recipe("aivis.kThinkerZocPath", ROUTE)
+def _(c):
+    pf = c.need("fn.Path_find")
+    names = ("Path_zoc_path",)
+    n_src = _thiscall_calls(c, "Path_zoc_path")
+    n_src_pf = c.source_calls_in("Path_find", "Path_zoc_path")
+    cands = []
+    for t in sorted(c.callees(pf)):
+        callers = c.im.callers(t)
+        if len(callers) < max(n_src, 1) or not all(c.im.func_of(a)[0] == c.im.func_of(pf)[0] or a in c.extent(pf)
+                                                     for a in callers):
+            continue
+        rets = {c.insn(q).ops for q in c.extent(t) if c.insn(q).mnem == "ret"}
+        if rets == {"0xc"}:
+            cands.append(t)
+    fn = c.one(cands, "a function every E8 call of which lies in Path_find, called at least as often as the source "
+                      "calls Path_zoc_path, returning `ret 0xc` everywhere")
+    c.anchor("call graph: Path_find's callee that only Path_find calls and that returns `ret 0xc` (Path_zoc_path: "
+             "thiscall, x / y / faction_id on the stack)")
+    c.check(n_src == n_src_pf > 0 and len(c.im.callers(fn)) >= n_src,
+            f"the release source calls Path_zoc_path {n_src} time(s), all inside Path_find; the binary's "
+            f"{len(c.im.callers(fn))} E8 calls are all inside Path_find (GCC duplicates calls on its tails, never "
+            "fewer)", f"source {n_src} (in Path_find {n_src_pf}), binary {len(c.im.callers(fn))}")
+    m = re.search(r"\bint\s+__thiscall\s+Path_zoc_path\s*\(([^)]*)\)", "\n".join(e["text"] for _s, e in c.source_files()))
+    ps = [p.strip() for p in m.group(1).split(",")] if m else []
+    c.check(len(ps) == 4 and ps[0].startswith("Path"), "the release source's prototype: `Path*` (ecx) and three stack "
+            "parameters, as `ret 0xc` pops", str(ps))
+    # where each binary call comes from: the source's `zoc_here = .. Path_zoc_path(..)` (its answer kept in an ebp slot),
+    # and its `if (Path_zoc_path(..)) { cost += 1000; if (zoc_here) cost += 2000; }`, which GCC compiles twice (one copy
+    # per zoc_here, adding 1000 or 3000): 2 + 2 x 2 calls for 4 in the source, and no room for an inlined copy
+    body_pf = c.source_fn_bodies().get("Path_find", "")
+    src_zh = len(re.findall(r"zoc_here\s*=\s*[^;]*\bPath_zoc_path\s*\(", body_pf))
+    src_cost = n_src_pf - src_zh
+    kinds = {}
+    for a in c.im.callers(fn):
+        after = c.im.walk(a, 12)[1:]
+        if any(y.mnem == "mov" and re.fullmatch(r"dword ptr \[ebp - 0x[0-9a-f]+\], eax", y.ops) for y in after[:3]):
+            kinds[a] = "zoc_here"
+            continue
+        adds = {int(m.group(1), 16) for y in after for m in [re.search(r"(?:\+ |, )(0x3e8|0xbb8)\]?$", y.ops)]
+                if m and y.mnem in ("lea", "add")}
+        kinds[a] = adds.pop() if len(adds) == 1 else None
+    vals = list(kinds.values())
+    c.check(vals.count("zoc_here") == src_zh and vals.count(1000) == vals.count(3000) == src_cost and None not in vals,
+            f"a census of the calls: the source's Path_find keeps Path_zoc_path's answer in zoc_here {src_zh} time(s) and "
+            f"adds its cost {src_cost} time(s); the binary stores the answer {vals.count('zoc_here')} time(s) and holds "
+            f"{vals.count(1000)} +1000 and {vals.count(3000)} +3000 copies of the cost add (GCC's two copies per source "
+            "call): every call accounted for, no inlined body", str({_hx(a): k for a, k in kinds.items()}))
+    c.check(any(x.mnem == "test" and x.ops.endswith(", 0x11") for x in c.body(fn)),
+            "it tests DIPLO_PACT|DIPLO_VENDETTA (0x11) of a neighbour's owner, as path.cpp's Path_zoc_path does")
+    tw = c.twins(fn)
+    c.check(not tw, "no other function is a byte-for-byte twin of Path_zoc_path", str([_hx(t) for t in tw]))
+    c.cdecl_entry(fn, "Path_zoc_path")                     # ecx (This) is never read: nothing rides in a register
+    c.not_installed(fn, "Path_zoc_path")
+    bad = {_hx(a): w for a in c.im.callers(fn) if (w := _zero_tested(c, pf, a)) is not None}
+    c.check(not bad, "every caller only compares its answer with zero (uimod's hook answers 0 or an owner + 1 that may "
+            "differ from Thinker's), directly or through one ebp slot whose every load is zero-tested", str(bad))
+    return fn
+
+
+@recipe("aivis.len.kThinkerZocPath", ROUTE)
+def _(c):
+    fn = c.need("aivis.kThinkerZocPath")
+    lens = c.detour_lens(fn, esp_args=3)
+    c.lens["aivis.len.kThinkerZocPath"] = lens
+    c.anchor(f"Path_zoc_path's entry: the shortest run of whole, movable instructions of at least {MIN_DETOUR} bytes")
+    c.derived("aivis.kThinkerZocPath")
+    return _pick(lens, "Path_zoc_path")
+
+
+@recipe("aivis.kZocPathHead", ROUTE)
+def _(c):
+    fn = c.need("aivis.kThinkerZocPath")
+    n = c.need("aivis.len.kThinkerZocPath")
+    c.anchor("Path_zoc_path's entry bytes, which uimod checks and copies")
+    rel = [r for r in range(fn - 3, fn + n) if r in c.im.relocs and r + 4 > fn]
+    c.check(not rel, "nothing relocated in the copied bytes", str([_hx(r) for r in rel]))
+    return c.im.bytes_at(fn, n).hex(" ").upper()
+
+
+@recipe("aivis.kZocPathCalls", ROUTE)
+def _(c):
+    fn = c.need("aivis.kThinkerZocPath")
+    c.anchor("every E8 call of Path_zoc_path (all in Path_find): uimod checks each still calls its entry")
+    c.derived("aivis.kThinkerZocPath")
+    return sorted(c.im.callers(fn))
+
 
 
 def _head(key, fnkey, imm_expected: bool):
@@ -1815,6 +3816,525 @@ def _(c):
     return c.got["_airdrop_pat"]
 
 
+# ---- the single-player attack flags under Thinker (group aivis.attackflags; owner 2026-12-24) ----------------------
+# Thinker's mod_enemy_veh (veh_turn.cpp) replaces the engine's enemy_veh and keeps its network-only store
+# `if (*MultiplayerActive) *VehAttackFlags = 3;`: after a load in a fresh process the flags are 0, so the first
+# automated attack is not fought (mod_battle_fight_2's `!(*VehAttackFlags & 2)` return) and the unit loses its turn
+# (harness run 2026-12-24). uimod's entry detour stores the 3 in single player too, as
+# its base-game fix (patches.yaml enemy_veh_attack_flags) does for the engine's enemy_veh.
+@recipe("fn.mod_enemy_veh", "aivis.attackflags")
+def _(c):
+    return c.installed(0x579703, also=(0x513F08,))
+
+
+def _enemy_veh_net_store(c, fn: int) -> int:
+    """The address of mod_enemy_veh's `mov dword ptr [r], 3` through the VehAttackFlags cell, checked to be reached
+    only past a `je` on the value read through the MultiplayerActive cell (the release source's network-only store)."""
+    vaf, mpa = c.need("cell.VehAttackFlags"), c.need("cell.MultiplayerActive")
+    ins = list(c.body(fn))
+    stores = []
+    for i, x in enumerate(ins):
+        m = re.fullmatch(r"dword ptr \[(e[a-z]{2})\], 3", x.ops) if x.mnem == "mov" else None
+        if m:
+            d = c.reg_def(x.addr, m.group(1))
+            if c.text(d.addr) == f"mov {m.group(1)}, dword ptr [0x{c.im.base + vaf:x}]":
+                stores.append(x.addr)
+    st = c.one(stores, "stores of 3 through the VehAttackFlags cell in mod_enemy_veh")
+    # the guard: a `je` past the store, whose flags come from `test r, r` on the MultiplayerActive value
+    guard = None
+    for i, x in enumerate(ins):
+        if x.addr >= st:
+            break
+        if x.mnem == "je" and x.ops.startswith("0x") and int(x.ops, 16) > st and i >= 2:
+            t, ld = ins[i - 1], None
+            if t.mnem == "test":
+                r = t.ops.split(", ")[0]
+                d = c.reg_def(t.addr, r)
+                if re.fullmatch(rf"{r}, dword ptr \[e[a-z]{{2}}\]", d.ops) and d.mnem == "mov":
+                    p = c.reg_def(d.addr, re.search(r"\[(e[a-z]{2})\]", d.ops).group(1))
+                    ld = c.text(p.addr)
+            if ld == f"mov {ld.split(',')[0].split()[1]}, dword ptr [0x{c.im.base + mpa:x}]" if ld else False:
+                guard = x.addr
+    c.check(guard is not None, "the store is skipped by a `je` on *MultiplayerActive (`test r, r` on the value read "
+            "through its cell): mod_enemy_veh sets the flags in a network game only, the bug uimod's detour completes")
+    return st
+
+
+#: Engine functions holding a call of battle_fight / battle_fight_2 that runs under Thinker outside mod_enemy_veh, each
+#: with why the detour need not come first there (the attack flags' engine census, _attack_cover).
+ATTACK_ENGINE_NAMED = {
+    0x534400: ("NetDaemon_process_message", "a network game's message handler, which runs a peer's fight: a network "
+               "game only, where Thinker's own mod_enemy_veh store has the flags at 3"),
+    0x511BB0: ("Console_give_hints", "the hint query enemy_move(-1 - veh) of the unit's order loop (Thinker's own "
+               "Console_veh_turn calls it as the engine's did). A static walk of the clean exe's enemy_move (round-9 "
+               "review): a negative id sets the query flag [ebp-0x6C] (0x56B5F5-0x56B604), and every query path "
+               "leaves before any battle_fight, air_power or action_destroy call; the one fight-capable call it can "
+               "reach, alien_move at 0x56B65E, comes before the flag test and only for a faction-0 native unit that is "
+               "not network-local, and hints are for the human's own units, never faction 0"),
+}
+#: Thinker functions outside mod_enemy_veh's coverage that call mod_battle_fight / mod_battle_fight_2, each with the
+#: release source's fact that makes the flags theirs (the attack flags' DLL census, _attack_cover).
+ATTACK_DLL_NAMED = {
+    "order_veh": ("fn.order_veh", r"\*VehAttackFlags\s*=\s*flag\s*;", "sets the flags from its argument "
+                  "(`*VehAttackFlags = flag;`)"),
+    "action_arty": ("fn.action_arty", r"\*VehAttackFlags\s*=\s*3\s*;", "sets 3 before its fight "
+                    "(`*VehAttackFlags = 3;`)"),
+    "action_destroy": ("fn.action_destroy", None, "its one fight is fix 3's counter-battery duel, which uimod's "
+                       "WrapDuelFightT runs with the flags at 2"),
+    "mod_battle_fight": ("fn.mod_battle_fight", None, "mod_battle_fight_2's one caller is mod_battle_fight, whose "
+                         "own callers are this census"),
+}
+
+
+#: padding the engine census skips at a chunk's end (`lea esi, [esi]` and the like)
+_PAD_LITE = re.compile(r"^(lea (e[a-z]{2}), \[\2(?: \+ 0)?\]|mov (e[a-z]{2}), \3|xchg ax, ax)$")
+
+
+def _install_store(c, a: int, g: int) -> int | None:
+    """The engine site when the instruction at a is the function argument of one of patch_setup's install pairs that
+    installs g (`mov dword ptr [esp + 4], g` with `mov dword ptr [esp], <site>` within eight instructions), else None."""
+    x = c.im.insn_at(a)
+    if x is None or x.mnem != "mov" or x.ops != f"dword ptr [esp + 4], 0x{c.im.base + g:x}":
+        return None
+    i = c.im.index_of(a)
+    for y in c.im.insns[max(0, i - 8):i + 9]:
+        m = re.fullmatch(r"dword ptr \[esp\], (0x[0-9a-f]+)", y.ops) if y.mnem == "mov" else None
+        if m and g in {f for f, _k in c.im.install_list.get(int(m.group(1), 16), [])}:
+            return int(m.group(1), 16)
+    return None
+
+
+def _addr_refs(c, g: int) -> list[int]:
+    """Every place thinker.dll holds g's address: relocated dwords in code (the instruction) and in data (the dword)."""
+    if not hasattr(c, "_data_ptrs"):
+        c._data_ptrs = collections.defaultdict(list)
+        for r in c.im.relocs:
+            if not c.im.in_text(r):
+                c._data_ptrs[c.im.u32(r) - c.im.base].append(r)
+    return sorted(set(c.im.dll_refs.get(g, [])) | set(c._data_ptrs.get(g, [])))
+
+
+def _engine_fight_census(c, inside) -> list[str]:
+    """The engine's calls of battle_fight / battle_fight_2 that can run under this release outside mod_enemy_veh:
+    what no rule accounts for ([] when everything does). NOT part of the re-pin (a pinned build resolves without
+    reading the game folder, and its table file says so): test_thinker_resolve.py runs it on the clean exe for the
+    pinned build (test_the_pins_engine_fights_are_accounted_for). `inside(rva)`: thinker.dll code inside
+    mod_enemy_veh's coverage."""
+    return _engine_verdict(c, _engine_graph(c), inside)
+
+
+#: chunks the graph does not walk past (their own facts are recorded): ATTACK_ENGINE_NAMED as written, fixed at import so
+#: one cached graph serves a verdict with any name list
+_ENGINE_WALK_STOP = frozenset(ATTACK_ENGINE_NAMED)
+_ENGINE_GRAPH: dict = {}
+_EXE_CODE_REFS: dict = {}
+
+
+def _direct_target(mn: str, op: str) -> int | None:
+    """The target of a direct call / jmp / jcc (capstone text), else None."""
+    if (mn == "call" or mn.startswith("j")) and op.startswith("0x") and "[" not in op:
+        return int(op, 16)
+    return None
+
+
+def _exe_decode(code, keep: bool = True) -> dict:
+    """The exe's .text decoded in step: a linear sweep, then a restart at every direct call / jump target whose own
+    site is an instruction of the decode and that the sweep did not land on (a sweep out of step after data or
+    padding), each run until it meets the decode again, every sweep instruction it overlaps dropped (with the targets
+    those gave). From the result: `calls` / `jumps` (target -> sites of the E8 calls / the direct jmp and jcc, every
+    form), `starts` (the E8 targets, sorted: the census's chunk starts -- an E8 byte that is no instruction of the
+    decode starts nothing), `refs` (every number an instruction holds as an operand but a direct target: value ->
+    [(insn, text)], `rkeys` sorted), `size` (offset from .text -> the length of the instruction starting there, 0
+    if none), `restarts` (how many). One decode per exe (~3 s, kept; `keep=False`: a test's changed copy, not
+    kept)."""
+    import capstone
+    key = id(code)
+    if keep and key in _EXE_CODE_REFS:
+        return _EXE_CODE_REFS[key][1]
+    md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_32)
+    buf, lo, hi = code.code, code.lo, code.hi
+    size = bytearray(len(buf))
+    info: dict[int, tuple[str, str]] = {}
+
+    def put(a, sz, mn, op):
+        size[a - lo] = sz
+        if "0x" in op:
+            info[a] = (mn, op)
+
+    def drop(a):
+        size[a - lo] = 0
+        info.pop(a, None)
+
+    pos = 0
+    while pos < len(buf):
+        last = pos
+        for a, sz, mn, op in md.disasm_lite(buf[pos:], lo + pos):
+            put(a, sz, mn, op)
+            last = a - lo + sz
+        pos = last + 1 if last == pos else last
+    # switch tables (`jmp dword ptr [reg*4 + T]`): their dwords are data -- the sweep's instructions in them dropped
+    # (with the targets those gave) -- and their entries are code targets to restart at
+    tables = []
+    for a, (mn, op) in list(info.items()):
+        m = re.fullmatch(r"dword ptr \[e[a-z]{2}\*4 \+ (0x[0-9a-f]+)\]", op) if mn == "jmp" else None
+        if m and lo <= int(m.group(1), 16) < hi and size[a - lo]:
+            t0 = int(m.group(1), 16)
+            k = 0
+            while k < 256 and t0 + 4 * k + 4 <= hi and lo <= struct.unpack_from("<I", buf, t0 + 4 * k - lo)[0] < hi:
+                k += 1
+            if k:
+                tables.append((t0, t0 + 4 * k, a))
+    for t0, t1, _a in tables:
+        for q in range(max(lo, t0 - 15), t1):
+            if size[q - lo] and q + size[q - lo] > t0:
+                drop(q)
+    data = bytearray(len(buf))
+    for t0, t1, _a in tables:
+        data[t0 - lo:t1 - lo] = b"\x01" * (t1 - t0)
+    todo = [(t, a) for a, (mn, op) in info.items() if (t := _direct_target(mn, op)) is not None and lo <= t < hi]
+    todo += [(struct.unpack_from("<I", buf, q - lo)[0], a) for t0, t1, a in tables for q in range(t0, t1, 4)]
+    restarts = 0
+    while todo:
+        t, src = todo.pop()
+        if not size[src - lo] or size[t - lo] or data[t - lo]:
+            continue
+        restarts += 1
+        p = t
+        while p < hi and not data[p - lo] and (p == t or not size[p - lo]):
+            x = next(md.disasm_lite(buf[p - lo:p - lo + 16], p, 1), None)
+            if x is None:
+                break
+            a, sz, mn, op = x
+            for q in range(max(lo, p - 15), p):
+                if size[q - lo] and q + size[q - lo] > p:
+                    drop(q)
+            for q in range(p + 1, min(hi, p + sz)):
+                if size[q - lo]:
+                    drop(q)
+            put(a, sz, mn, op)
+            t2 = _direct_target(mn, op)
+            if t2 is not None and lo <= t2 < hi:
+                todo.append((t2, a))
+            p += sz
+    calls: dict[int, list[int]] = collections.defaultdict(list)
+    jumps: dict[int, list[int]] = collections.defaultdict(list)
+    refs: dict[int, list[tuple[int, str]]] = collections.defaultdict(list)
+    for a, (mn, op) in info.items():
+        t = _direct_target(mn, op)
+        if t is not None:
+            if lo <= t < hi:
+                (calls if mn == "call" and buf[a - lo] == 0xE8 else jumps)[t].append(a)
+            continue
+        for h in re.findall(r"0x[0-9a-f]+", op):
+            v = int(h, 16)
+            if lo <= v < hi:
+                refs[v].append((a, f"{mn} {op}"))
+    d = {"calls": calls, "jumps": jumps, "starts": sorted(calls), "refs": refs, "rkeys": sorted(refs), "size": size,
+         "restarts": restarts}
+    if keep:
+        _EXE_CODE_REFS[key] = (code, d)     # (the index held, so its id is never another object's)
+    return d
+
+
+def _engine_graph(c, code=None) -> dict:
+    """The engine side of the attack flags' census, from the clean exe and the release source alone (no thinker.dll
+    fact: one graph per exe and source, kept). From each call of battle_fight / battle_fight_2, upward: a call in a
+    body this release replaces is dead (engine_dead_sites) and ends there; otherwise its chunk -- from the nearest E8
+    target at or before it to the next, E8 calls being instructions of the exe decoded in step (_exe_decode: a stray
+    E8 byte inside another instruction or in data starts no chunk) -- is recorded with every way into it: its calls,
+    the direct jumps (every form) into it from outside it, and falling through from the instruction that ends where
+    it starts; each is walked the same way (a chunk in _ENGINE_WALK_STOP is recorded, its entries not walked). With
+    each chunk: every dword in the file equal to its first byte, and every decoded code operand anywhere in .text
+    that holds an address inside it (any byte), but its own switch table's `jmp [reg*4 + table]`. `code`: another
+    exe's code index of the same layout (a test's changed copy; not kept)."""
+    import bisect
+    import capstone
+    c.engine_dead_sites(())
+    md5 = next(e["md5"] for e in c.game_files if e["what"] == "the clean engine exe")
+    pracx = next(e["md5"] for e in c.game_files if e["what"] == "PRACX's clean DLL")
+    key = (tuple(e["key"] for _s, e in c.source_files()), md5, pracx)
+    if code is None and key in _ENGINE_GRAPH:
+        return _ENGINE_GRAPH[key]
+    keep = code is None
+    code = _ENGINE[md5][1] if code is None else code
+    dec = _exe_decode(code, keep)
+    starts, calls, jumps, size = dec["starts"], dec["calls"], dec["jumps"], dec["size"]
+    jts = sorted(jumps)
+    rkeys, refs = dec["rkeys"], dec["refs"]
+    md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_32)
+
+    def chunk(va):
+        k = bisect.bisect_right(starts, va) - 1
+        return (starts[k] if k >= 0 else code.lo), (starts[k + 1] if k + 1 < len(starts) else code.hi)
+
+    def falls_into(lo):
+        # the decoded instruction that ends at lo (padding stepped over); None when it cannot fall through
+        end = lo
+        while True:
+            q = next((q for q in range(end - 1, max(code.lo, end - 16) - 1, -1)
+                      if size[q - code.lo] and q + size[q - code.lo] == end), None)
+            if q is None:
+                return None
+            x = next(md.disasm_lite(code.code[q - code.lo:end - code.lo], q, 1))
+            if x[2] in ("int3", "nop") or _PAD_LITE.match(f"{x[2]} {x[3]}"):
+                end = q
+                continue
+            return None if x[2] in ("ret", "jmp") else q
+
+    g = {"sinks": [], "chunks": {}, "dead": {}, "bad": [], "restarts": dec["restarts"]}
+
+    def site(s: int) -> None:
+        d = c.engine_dead_sites((s,))
+        if d:
+            g["dead"][s] = d[s]
+            return
+        lo, hi = chunk(s)
+        if lo in g["chunks"]:
+            return
+        ent = [(t, "call") for t in calls.get(lo, [])]
+        for t in jts[bisect.bisect_left(jts, lo):bisect.bisect_left(jts, hi)]:
+            ent += [(s2, "jump") for s2 in jumps[t] if not lo <= s2 < hi]
+        f = falls_into(lo)
+        ent += [(f, "fall-through")] if f is not None else []
+        own = []
+        for v in rkeys[bisect.bisect_left(rkeys, lo):bisect.bisect_left(rkeys, hi)]:
+            for a, text in refs[v]:
+                m = re.search(r"\[e[a-z]{2}\*4 \+ (0x[0-9a-f]+)\]", text)
+                if not (text.startswith("jmp ") and m and lo <= a < hi and int(m.group(1), 16) == v):
+                    own.append((a, text))
+        g["chunks"][lo] = {"hi": hi, "entries": sorted(set(ent)), "start_abs": code.abs_refs(lo), "code_refs": own}
+        if lo in _ENGINE_WALK_STOP:
+            return
+        for s2, _k in g["chunks"][lo]["entries"]:
+            site(s2)
+
+    for target in (VA_BATTLE_FIGHT, VA_BATTLE_FIGHT_2):
+        if code.abs_refs(target) or jumps.get(target):
+            g["bad"].append(f"engine 0x{target:X} is jumped to or address-taken")
+        for s in sorted(calls.get(target, [])):
+            g["sinks"].append(s)
+            site(s)
+    if keep:
+        _ENGINE_GRAPH[key] = g
+    return g
+
+
+def _thinker_engine_refs(c) -> tuple[list[int], dict[int, list[int]]]:
+    """thinker.dll's dwords outside code that hold an engine code address (cells, tables): value -> [dword], sorted."""
+    if not hasattr(c, "_eng_cells"):
+        cells: dict[int, list[int]] = collections.defaultdict(list)
+        for n, lo, hi in c.im.sections:
+            if n in (".text", ".reloc", ".eh_fram", ".edata", ".idata"):
+                continue
+            for a in range(lo, hi - 3, 4):
+                v = c.im.u32(a)
+                if ENGINE_TEXT_LO <= v < ENGINE_TEXT_HI:
+                    cells[v].append(a)
+        c._eng_cells = (sorted(cells), cells)
+    return c._eng_cells
+
+
+def _patch_helpers(c) -> set[int]:
+    """thinker.dll's patch helpers, measured: every function an install pair calls (write_call / write_jump) and every
+    function those call (exit_fail, which the inlined write_bytes / write_byte paths report a failed compare to)."""
+    if not hasattr(c, "_patch_helpers_set"):
+        hs = set()
+        for i, x in enumerate(c.im.insns):
+            m = re.fullmatch(r"dword ptr \[esp\], (0x[0-9a-f]+)", x.ops) if x.mnem == "mov" else None
+            if m and int(m.group(1), 16) in c.im.install_list:
+                h = _next_call(c, i)
+                if h is not None:
+                    hs.add(h)
+        c._patch_helpers_set = hs | {t for h in hs for t in c.callees(h)}
+    return c._patch_helpers_set
+
+
+def _next_call(c, i: int) -> int | None:
+    """The target of the first E8 call within the eight instructions after insns[i], before any jump, return or other
+    call; else None."""
+    for y in c.im.insns[i + 1:i + 9]:
+        if y.mnem == "call":
+            return c.im.call_target(y.addr) if c.im.img[y.addr] == 0xE8 and y.size == 5 else None
+        if y.mnem.startswith("j") or y.mnem == "ret":
+            return None
+    return None
+
+
+def _patch_store(c, a: int) -> bool:
+    """The instruction at a is a patch helper's site argument: `mov dword ptr [esp], <engine address>` followed,
+    before any jump, return or other call, by an E8 call of a measured patch helper (_patch_helpers) -- a write to
+    the engine (or its failure report), not a way into it."""
+    x = c.im.insn_at(a)
+    if x is None or x.mnem != "mov" or not re.fullmatch(r"dword ptr \[esp\], 0x[0-9a-f]+", x.ops):
+        return False
+    return _next_call(c, c.im.index_of(a)) in _patch_helpers(c)
+
+
+def _engine_verdict(c, g: dict, inside) -> list[str]:
+    """The graph judged for this thinker.dll: from each fight call, a dead call ends; an entry Thinker re-points (an
+    install pair at that call) no longer enters its chunk (a fight call it re-points goes to Thinker's own function,
+    which the DLL census counts); a chunk named in ATTACK_ENGINE_NAMED ends with its reason. Every other reached chunk
+    must hold: no dword in the exe equal to its first byte, no decoded code operand holding an address inside it (any
+    byte; a data dword inside it is not decidable without relocations, which terranx.exe has none of: on 5.6.2 the
+    dwords equal to such addresses are strings and palette entries), and every reference thinker.dll makes to an
+    address inside it -- a cell or table dword holding one, used in any form (`call [cell]`, `mov reg, [cell]`, an
+    indexed read), or the address as an immediate -- from inside mod_enemy_veh's coverage, but a patch helper's site
+    argument. A reached chunk the graph did not record (walked past a name the list no longer has) refuses."""
+    import bisect
+    bad = list(g["bad"])
+    ckeys, cells = _thinker_engine_refs(c)
+    ekeys = sorted(c.im.eng_refs)
+    seen: set[int] = set()
+    todo = [(s, True) for s in g["sinks"]]
+    los = sorted(g["chunks"])
+    while todo:
+        s, sink = todo.pop()
+        if not sink and s in c.im.install_list:
+            continue
+        if s in g["dead"]:
+            continue
+        k = bisect.bisect_right(los, s) - 1
+        if k < 0 or not los[k] <= s < g["chunks"][los[k]]["hi"]:
+            bad.append(f"engine 0x{s:X}: its chunk was not walked")
+            continue
+        lo = los[k]
+        ch = g["chunks"][lo]
+        if lo in ATTACK_ENGINE_NAMED or lo in seen:
+            continue
+        seen.add(lo)
+        if ch["start_abs"]:
+            bad.append(f"engine 0x{lo:X} is address-taken: dwords equal to it at {[_hx(a) for a in ch['start_abs']]}")
+        if ch["code_refs"]:
+            bad.append(f"engine 0x{lo:X}..0x{ch['hi']:X}: code takes an address inside it at "
+                       f"{[f'0x{a:X} ({t})' for a, t in ch['code_refs'][:4]]}")
+        use = []
+        for v in ckeys[bisect.bisect_left(ckeys, lo):bisect.bisect_left(ckeys, ch["hi"])]:
+            for cell in cells[v]:
+                use += [(x, f"cell +{_hx(cell)} = 0x{v:X}") for x in c.im.dll_refs.get(cell, []) if not inside(x)]
+        for v in ekeys[bisect.bisect_left(ekeys, lo):bisect.bisect_left(ekeys, ch["hi"])]:
+            use += [(x, f"immediate 0x{v:X}") for x in c.im.eng_refs[v] if not inside(x) and not _patch_store(c, x)]
+        if use:
+            bad.append(f"thinker.dll refers to engine 0x{lo:X}..0x{ch['hi']:X} from outside the coverage: "
+                       f"{[f'+{_hx(x)} ({w})' for x, w in use[:4]]}")
+        todo += [(s2, False) for s2, _k in ch["entries"]]
+    return bad
+
+
+def _attack_sets(c, fn: int):
+    """(mod_enemy_move's entry, mod_battle_fight, mod_battle_fight_2, mod_enemy_move's body functions, its fighting
+    callees, the code that enters them -- mod_enemy_veh and the body --, the whole coverage), each function by its
+    extent (_attack_cover)."""
+    me, bf, bf2 = c.need("fn.mod_enemy_move"), c.need("fn.mod_battle_fight"), c.need("fn.mod_battle_fight_2")
+    body_fns = {me} | {c.im.call_target(a) for a in c.extent(me) if c.im.img[a] == 0xE8 and c.insn(a).size == 5}
+    # (callees by extent: a call in a .cold part of the body counts, and nothing in another function's range does)
+    called = {c.im.call_target(a) for b in body_fns for a in c.extent(b) if c.im.img[a] == 0xE8 and c.insn(a).size == 5}
+    cms = sorted({f for f in called if f is not None and c.im.in_text(f) and c.calls_in_extent(f, bf)})
+    enter = set(c.extent(fn)).union(*(c.extent(b) for b in body_fns))
+    cover = enter.union(*(c.extent(f) for f in cms))
+    return me, bf, bf2, body_fns, cms, enter, cover
+
+
+def _attack_cover(c, fn: int) -> None:
+    """mod_enemy_veh's entry comes before every automated fight in thinker.dll, and every other fight sets its own
+    flags. Each rule is its own check (the mutation tests name which one fired)."""
+    bodies = c.source_fn_bodies()
+    # source: the engine fallback (enemy_move -> battle_fight) and Thinker's own combat_move (its artillery branch
+    # calls mod_battle_fight from inside thinker.dll; harness 2026-12-24) both run inside mod_enemy_move, which only
+    # mod_enemy_veh calls
+    calls_of = {f: sorted(k for k, v in bodies.items() if re.search(rf"\b{f}\s*\(", v)) for f in ("mod_enemy_move", "combat_move")}
+    c.check(calls_of == {"mod_enemy_move": ["mod_enemy_veh"], "combat_move": ["mod_enemy_move"]},
+            "the release source: only mod_enemy_veh calls mod_enemy_move, and only mod_enemy_move calls combat_move",
+            str(calls_of))
+    fighters = sorted(k for k in bodies if re.search(rf"\b{k}\s*\(", bodies.get("mod_enemy_move", "")) and
+                      re.search(r"\bmod_battle_fight\s*\(", bodies[k]))
+    c.check("combat_move" in fighters, "the release source: combat_move is one of mod_enemy_move's callees that "
+            "call mod_battle_fight", str(fighters))
+    # the binary. GCC splits mod_enemy_move: its installed entry (engine 0x579362, in enemy_veh, whose two callers
+    # Thinker re-points to mod_enemy_veh) calls a body that mod_enemy_veh also calls directly. Its body B = the entry
+    # and the functions it calls; the fighters = the functions called from B that call mod_battle_fight directly, as
+    # many as the source's (combat_move, and mod_alien_move, whose engine install 0x56B65E is in engine enemy_move,
+    # reached only through mod_enemy_move's fallback cell or the hint query: the engine census). Every function is
+    # its extent: by control flow from its entry, .cold parts included.
+    me, bf, bf2, body_fns, cms, enter, cover = _attack_sets(c, fn)
+    c.check(not c.im.callers(me), "the binary: nothing calls mod_enemy_move's entry (its engine install alone reaches "
+            "it)", str([_hx(s) for s in c.im.callers(me)]))
+    c.check(len(cms) == len(fighters), f"the binary: as many functions called from mod_enemy_move's body call "
+            f"mod_battle_fight as the source's {len(fighters)} ({', '.join(fighters)})", str([_hx(f) for f in cms]))
+    stray = {_hx(f): [_hx(s) for s in c.im.callers(f) if s not in enter] for f in sorted(body_fns) + cms}
+    c.check(not any(stray.values()), "the binary: every call of mod_enemy_move's body and of its fighting callees "
+            "comes from mod_enemy_veh or that body", str(stray))
+    guarded = sorted({fn} | body_fns | set(cms))
+    jumps = {_hx(g): [_hx(s) for s in c.im.jumps.get(g, []) if s not in c.extent(g)] for g in guarded}
+    c.check(not any(jumps.values()), "the binary: no jump reaches mod_enemy_veh, mod_enemy_move's entry or body or "
+            "its fighting callees from outside their own code (a tail call would bypass the entry)", str(jumps))
+    taken = {_hx(g): [_hx(a) for a in _addr_refs(c, g) if _install_store(c, a, g) is None] for g in guarded}
+    c.check(not any(taken.values()), "the binary: no address of mod_enemy_veh, mod_enemy_move's entry or body or its "
+            "fighting callees is held anywhere in thinker.dll but patch_setup's install pairs", str(taken))
+    # every other fight in thinker.dll sets its own flags
+    named = {}
+    for nm, (key, rx, why) in ATTACK_DLL_NAMED.items():
+        f = c.need(key)
+        if rx is not None:
+            c.check(re.search(rx, bodies.get(nm, "")) is not None, f"the release source: {nm} {why}")
+        named[nm] = set(c.extent(f))
+    ad_calls = c.calls_in_extent(c.need("fn.action_destroy"), bf)
+    c.check(len(re.findall(r"\bmod_battle_fight\s*\(", bodies.get("action_destroy", ""))) == 1 and len(ad_calls) == 1,
+            "action_destroy makes one mod_battle_fight call, in the release source and in the binary (fix 3's duel)",
+            str([_hx(a) for a in ad_calls]))
+    unknown = []
+    for sink, ok in ((bf, ATTACK_DLL_NAMED.keys() - {"mod_battle_fight"}), (bf2, {"mod_battle_fight"})):
+        for s in sorted(set(c.im.callers(sink)) | set(c.im.jumps.get(sink, []))):
+            if s not in cover and not any(s in named[n] for n in ok):
+                unknown.append(_hx(s))
+        unknown += [f"address at {_hx(a)}" for a in _addr_refs(c, sink) if _install_store(c, a, sink) is None]
+    c.check(not unknown, "the binary: every call of mod_battle_fight and mod_battle_fight_2 in thinker.dll is inside "
+            "mod_enemy_veh's coverage or in a function that sets its own flags (" +
+            "; ".join(f"{n}: {w}" for n, (_k, _r, w) in ATTACK_DLL_NAMED.items()) + ")", str(unknown))
+    # the engine's own battle_fight / battle_fight_2 calls are not measured here: that needs the clean exe, and a
+    # pinned build resolves without reading the game folder. _engine_fight_census walks them (a test runs it).
+    c.checks.append("the engine's own battle_fight / battle_fight_2 calls are not measured by the re-pin (it reads no "
+                    "game file): test_the_pins_engine_fights_are_accounted_for walks them on the clean exe for the pinned build "
+                    "(_engine_fight_census; named: " + "; ".join(n for n, _w in ATTACK_ENGINE_NAMED.values()) + ")")
+
+
+@recipe("aivis.kModEnemyVeh", "aivis.attackflags")
+def _(c):
+    fn = c.need("fn.mod_enemy_veh")
+    body = c.source_fn_bodies().get("mod_enemy_veh", "")
+    c.anchor("= fn.mod_enemy_veh, entry-detoured; the release source stores VehAttackFlags = 3 in a network game only")
+    c.check(re.search(r"if\s*\(\s*\*MultiplayerActive\s*\)\s*\{\s*\*VehAttackFlags\s*=\s*3\s*;\s*\}", body)
+            is not None and len(re.findall(r"\*VehAttackFlags\s*=", body)) == 1,
+            "the release source: mod_enemy_veh's one VehAttackFlags store is `if (*MultiplayerActive) { "
+            "*VehAttackFlags = 3; }`")
+    _enemy_veh_net_store(c, fn)
+    _attack_cover(c, fn)
+    c.entry_cover(fn, ("mod_enemy_veh",), installed_at=(0x579703, 0x513F08))
+    c.arity(fn, 1, ("mod_enemy_veh",))
+    return fn
+
+
+@recipe("aivis.kModEnemyVehDetourLen", "aivis.attackflags")
+def _(c):
+    fn = c.need("aivis.kModEnemyVeh")
+    n, pat = c.detour(fn)
+    c.lens["aivis.kModEnemyVehDetourLen"] = c.detour_lens(fn)
+    c.anchor(f"mod_enemy_veh's entry: the shortest run of whole, movable instructions of at least {MIN_DETOUR} bytes")
+    c.derived("aivis.kModEnemyVeh")
+    c.got["_enemy_veh_pat"] = pat
+    rel = [r for r in range(fn - 3, fn + n) if r in c.im.relocs and r + 4 > fn]
+    c.check(not rel, "no relocated operand in the copied bytes (the trampoline copies them as they are)",
+            str([_hx(r) for r in rel]))
+    return n
+
+
+@recipe("aivis.kModEnemyVehPrologue", "aivis.attackflags")
+def _(c):
+    c.need("aivis.kModEnemyVehDetourLen")
+    c.anchor("the detoured bytes plus the next instruction (relocated bytes as ??)")
+    c.derived("aivis.kModEnemyVehDetourLen")
+    return c.got["_enemy_veh_pat"]
+
+
 # ---- mod_enemy_move / mod_battle_fight ---------------------------------------------------------------------------
 @recipe("aivis.kModEnemyMove", "aivis")
 def _(c):
@@ -2049,18 +4569,18 @@ def _frame_arg0(c, fn: int) -> int:
     raise Fail(f"+{_hx(fn)}: not a frameless push/sub prologue")
 
 
-@recipe("aivis.kSitePillageFight", "aivis")
+@recipe("aivis.kSitePillageFight", "aivis.pillage")
 def _(c):
     ad, bf = c.need("fn.action_destroy"), c.need("fn.mod_battle_fight")
     s = c.one(c.calls_in_extent(ad, bf), "mod_battle_fight calls in action_destroy (by control flow, cold parts too)")
-    c.anchor("action_destroy's one mod_battle_fight call (the bombardment after pillaging)")
+    c.anchor("action_destroy's one mod_battle_fight call (the counter-battery duel of a bombardment)")
     a2, a3 = c.arg_def(s, 2), c.arg_def(s, 3)
     c.check(a2.ops.endswith(", 1") and a3.ops.endswith(", 1"), "arguments 2 and 3 are the constants 1, 1 "
             "(veh_action.cpp mod_battle_fight(veh_id, i, 1, 1, 0))")
     return s
 
 
-@recipe("aivis.kPillageWitness", "aivis")
+@recipe("aivis.kPillageWitness", "aivis.pillage")
 def _(c):
     s, ad = c.need("aivis.kSitePillageFight"), c.need("fn.action_destroy")
     d = c.arg_value_def(s, 0)
@@ -2071,7 +4591,7 @@ def _(c):
     return d.addr
 
 
-@recipe("aivis.kPillageWitnessBytes", "aivis")
+@recipe("aivis.kPillageWitnessBytes", "aivis.pillage")
 def _(c):
     w = c.need("aivis.kPillageWitness")
     c.anchor("the witness's bytes")
@@ -2080,9 +4600,17 @@ def _(c):
 
 
 # ---- fix 2: the bombard scan ------------------------------------------------------------------------------------
-@recipe("aivis.kBombScanCall", "aivis.fix2")
-def _(c):
-    ad = c.need("fn.action_destroy")
+# Up to 5.6 action_destroy's counter-battery scan asks stack_check(stack, 15, owner, -1, -1) of every stack it finds,
+# and fix 2 re-points that call. Thinker 5.6.1 replaced it with its own allow_defend_arty (veh_action.cpp, inlined into
+# action_destroy), so from then on fix 2 re-points the scan's stack_fix call instead (aivis.kBombDefendCall, below):
+# each build has exactly one of the two hooks, and the other's items are Absent, each by the release source AND the
+# binary agreeing.
+def _defend_scan(c) -> bool:
+    """Is action_destroy's counter-battery scan 5.6.1's: allow_defend_arty decides (the release source)?"""
+    return c.source_calls_in("action_destroy", "allow_defend_arty") > 0
+
+
+def _type15_calls(c, ad: int) -> list[int]:
     out = []
     for x in c.body(ad):
         if c.im.img[x.addr] == 0xE8:
@@ -2092,7 +4620,27 @@ def _(c):
                 continue
             if a1.ops == "dword ptr [esp + 4], 0xf":
                 out.append(x.addr)
-    s = c.one(out, "calls in action_destroy whose 2nd argument is the constant 15")
+    return out
+
+
+def _scan_call_absent(c) -> None:
+    """Absent on a build whose scan is allow_defend_arty's: the source says so and the binary has no type-15 call."""
+    if not _defend_scan(c):
+        return
+    ad = c.need("fn.action_destroy")
+    n = _type15_calls(c, ad)
+    c.anchor("the release source's action_destroy calls allow_defend_arty")
+    c.check(not n, "the binary agrees: action_destroy makes no call whose 2nd argument is the constant 15",
+            str([_hx(a) for a in n]))
+    raise Absent("action_destroy's scan is allow_defend_arty's (5.6.1 on): no stack_check(.., 15, ..) call to "
+                 "re-point; fix 2 re-points the scan's stack_fix call (aivis.kBombDefendCall)")
+
+
+@recipe("aivis.kBombScanCall", "aivis.fix2")
+def _(c):
+    _scan_call_absent(c)
+    ad = c.need("fn.action_destroy")
+    s = c.one(_type15_calls(c, ad), "calls in action_destroy whose 2nd argument is the constant 15")
     c.anchor("action_destroy's call with 2nd argument 15 (stack_check(stack, 15, owner, -1, -1))")
     a3, a4 = c.arg_def(s, 3), c.arg_def(s, 4)
     c.check(a3.ops.endswith(", 0xffffffff") and a4.ops.endswith(", 0xffffffff"), "arguments 4 and 5 are -1, -1")
@@ -2101,6 +4649,7 @@ def _(c):
 
 @recipe("aivis.kModStackCheck", "aivis.fix2")
 def _(c):
+    _scan_call_absent(c)
     s = c.need("aivis.kBombScanCall")
     fn = c.im.call_target(s)
     c.anchor("the callee of the bombard scan call (veh.cpp stack_check)")
@@ -2111,6 +4660,7 @@ def _(c):
 
 @recipe("w.bombScanArgs", "aivis.fix2")
 def _(c):
+    _scan_call_absent(c)
     s = c.need("aivis.kBombScanCall")
     first = c.arg_def(s, 2)            # mov [esp+8], edi -- whose edi load opens the run
     d = c.reg_def(first.addr, first.ops.split(", ")[1])
@@ -2123,11 +4673,22 @@ def _(c):
 
 @recipe("aivis.StubBombardStackCheckT", "aivis.fix2")
 def _(c):
+    _scan_call_absent(c)
     ad = c.need("fn.action_destroy")
     off = _frame_arg0(c, ad)
     c.anchor("action_destroy's veh_id parameter seen from inside the stub (+4 for the return address)")
     w = c.need("aivis.kPillageWitness")
     c.check(c.text(w).endswith(f"[esp + 0x{off:x}]"), "the pillage witness loads the same slot")
+    _destroy_esp_constant(c, ad, off)
+    sc = c.need("aivis.kBombScanCall")
+    n_args = len([k for k in range(8) if _arg_or_none(c, sc, k)])
+    c.check(n_args == 5, "the scan call passes exactly five arguments (the stub forwards five)", str(n_args))
+    return [f"esp+0x{off + 4:X}"] + ["esp+0x18"] * 5
+
+
+def _destroy_esp_constant(c, ad: int, off: int) -> None:
+    """A stub called in action_destroy's frame reads its veh_id at a fixed esp offset: esp is constant across the
+    body and nothing writes [esp+off]."""
     body = c.body(ad)
     bad = []
     for i, x in enumerate(body):
@@ -2156,14 +4717,327 @@ def _(c):
     c.check(not bad, f"esp is constant across action_destroy's body (pushes / pops only in the epilogue, every other "
             f"esp change re-balances a callee-clean call) and nothing writes [esp+0x{off:X}]",
             str([f"{_hx(b)} {c.text(b)}" for b in bad[:4]]))
-    sc = c.need("aivis.kBombScanCall")
-    n_args = len([k for k in range(8) if _arg_or_none(c, sc, k)])
-    c.check(n_args == 5, "the scan call passes exactly five arguments (the stub forwards five)", str(n_args))
-    return [f"esp+0x{off + 4:X}"] + ["esp+0x18"] * 5
 
+
+# ---- fix 2 from Thinker 5.6.1 on: the scan's stack_fix call (design: matikij's PR 18) ---------------------------
+# veh_action.cpp action_destroy, 5.6.1 / 5.6.2:
+#     int stack_id = stack_fix(veh_at(px, py));
+#     if (stack_id >= 0 && allow_defend_arty(veh_id, stack_id, owner)) { mod_battle_fight(veh_id, i, 1, 1, 0); return; }
+# The stack_fix call is re-pointed to a stub (thinkeraivis.cpp StubBombDefendT): Thinker's own stack_fix answers
+# first, and a stack the firer must pass by answers -1, which Thinker's own `js` takes to the next tile. The stub
+# forwards the call's one argument, the firer ([esp+arg0], action_destroy's veh_id) and the territory owner the scan
+# compares each unit with (the frame slot whose_territory's answer is stored in).
+def _defend_absent(c) -> None:
+    """Absent on a build whose scan asks stack_check(.., 15, ..): the source's action_destroy calls no
+    allow_defend_arty, and the binary has the type-15 call (aivis.kBombScanCall finds it)."""
+    if _defend_scan(c):
+        return
+    c.need("aivis.kBombScanCall")
+    c.anchor("the release source's action_destroy calls no allow_defend_arty")
+    c.check(True, "the binary agrees: action_destroy's stack_check(.., 15, ..) call is there (aivis.kBombScanCall)")
+    raise Absent("action_destroy's scan asks stack_check(.., 15, ..) of each stack (up to 5.6): fix 2 re-points that "
+                 "call (aivis.kBombScanCall), not stack_fix")
+
+
+@recipe("fn.stack_fix", "aivis.fix2")
+def _(c):
+    _defend_absent(c)
+    return c.installed(0x5B8E10)
+
+
+@recipe("aivis.kThinkerStackFix", "aivis.fix2")
+def _(c):
+    _defend_absent(c)
+    c.anchor("= fn.stack_fix")
+    c.derived("fn.stack_fix")
+    return c.need("fn.stack_fix")
+
+
+@recipe("aivis.kBombDefendCall", "aivis.fix2")
+def _(c):
+    _defend_absent(c)
+    ad, sf, aw = c.need("fn.action_destroy"), c.need("fn.stack_fix"), c.need("aivis.kAtWar")
+    s = c.one(c.calls_in_extent(ad, sf), "stack_fix calls in action_destroy (by control flow, cold parts too)")
+    c.anchor("action_destroy's one stack_fix call: the counter-battery scan's stack_fix(veh_at(px, py))")
+    c.check(c.source_calls_in("action_destroy", "stack_fix") == 1 and
+            c.source_calls_in("allow_defend_arty", "at_war") == 1,
+            "the release source: action_destroy calls stack_fix once, allow_defend_arty calls at_war once")
+    c.check(c.source_arity(("stack_fix",)) == 1, "stack_fix takes one argument (the release header): the stub forwards "
+            "exactly one")
+    d = c.arg_def(s, 0)
+    c.check(c.text(d.addr) == "mov dword ptr [esp], eax" and c.nxt(d.addr, 1).addr == s,
+            "its one argument, veh_at's answer, is stored at [esp] from eax right before the call", c.text(d.addr))
+    t1, t2 = c.nxt(s, 1), c.nxt(s, 2)
+    c.check(t1.mnem == "test" and t1.ops == "eax, eax" and t2.mnem == "js" and t2.ops.startswith("0x"),
+            "its answer's sign is tested at once: `test eax, eax ; js` (the source's `stack_id >= 0`)",
+            f"{c.text(t1.addr)} ; {c.text(t2.addr)}")
+    nxt_tile = int(t2.ops, 16)
+    _next_tile(c, ad, nxt_tile)
+    w = c.one(c.calls_in_extent(ad, aw), "at_war calls in action_destroy (allow_defend_arty's, inlined)")
+    tw, jw = c.nxt(w, 1), c.nxt(w, 2)
+    c.check(tw.mnem == "test" and tw.ops == "al, al" and jw.mnem == "je" and jw.ops.startswith("0x"),
+            "at_war's answer is tested: `test al, al ; je` (allow_defend_arty's `return false`)",
+            f"{c.text(tw.addr)} ; {c.text(jw.addr)}")
+    tail = c.im.walk(int(jw.ops, 16), 6)
+    j = next((x for x in tail if x.mnem.startswith("j") or x.mnem in ("call", "ret")), None)
+    c.check(j is not None and j.mnem == "jmp" and j.ops.startswith("0x") and int(j.ops, 16) == nxt_tile and
+            all(x.mnem == "mov" for x in tail[:tail.index(j)]),
+            f"a second route: a stack with a unit not at war leaves the scan's unit loop by restoring registers (moves "
+            f"only) and jumping to the same next tile, +{_hx(nxt_tile)}, as a negative stack_fix",
+            " ; ".join(f"{_hx(x.addr)} {c.text(x.addr)}" for x in tail))
+    return s
+
+
+def _next_tile(c, ad: int, nt: int) -> str:
+    """The `js` target of the scan's stack_fix test is the scan's next-tile step: `add r, 1`, then r compared with the
+    count, and r indexes a dword table in action_destroy (the offset tables). Fix 2's -1 relies on it (the stub's
+    answer must move the scan on, not stop it), and fix 3 reads r as the duel's offset. Returns r."""
+    x = c.im.insn_at(nt)
+    m = re.fullmatch(r"(e[a-z]{2}), 1", x.ops) if x.mnem == "add" else None
+    r = m.group(1) if m else None
+    y = c.nxt(nt, 1)
+    ok = r is not None and y.mnem == "cmp" and r in y.ops.split(", ") and \
+        any(rr == r for uses in _indexed_tables(c, ad).values() for _a, rr in uses)
+    c.check(ok, "the `js` lands on the scan's next-tile step: `add r, 1` then a compare of r with the count, r "
+            "indexing action_destroy's offset tables (a negative answer moves the scan on)",
+            f"{c.text(nt)} ; {c.text(y.addr)}")
+    return r
+
+
+@recipe("w.bombDefendArg", "aivis.fix2")
+def _(c):
+    _defend_absent(c)
+    s = c.need("aivis.kBombDefendCall")
+    d = c.arg_def(s, 0)
+    c.anchor("the store of the call's one argument, right before it")
+    c.derived("aivis.kBombDefendCall")
+    return {"rva": d.addr, "bytes": c.span(d.addr, 1)}
+
+
+@recipe("w.bombDefendTest", "aivis.fix2")
+def _(c):
+    _defend_absent(c)
+    s = c.need("aivis.kBombDefendCall")
+    t = c.nxt(s, 1)
+    c.anchor("the call's sign test and its jump to the next tile: `test eax, eax ; js` (the stub's -1 takes it)")
+    c.derived("aivis.kBombDefendCall")
+    return {"rva": t.addr, "bytes": c.span(t.addr, 2)}
+
+
+_ESP_MEM = re.compile(r"\[esp(?: \+ (0x[0-9a-f]+|\d+))?\]")
+_ESP_ANY = re.compile(r"\[esp\b[^\]]*\]")
+#: stores _stack_fx cannot bound -- a bit offset from a register, or a whole FPU / SSE state -- named apart so the
+#: count fails closed on them whatever _stack_fx's tables say
+_UNBOUNDED_STORES = frozenset("bts btr btc fnsave fsave fnstenv fstenv fxsave fxsave64 xsave xsaveopt xsavec "
+                              "xsaves".split())
+
+
+def _esp_operand_slots(op: str, what: str) -> set[int] | None:
+    """The dword slots an `[esp + d]` operand covers over its full width (_PTR_WIDTH: a qword is 2 slots, an xword /
+    tbyte 3, an xmmword 4); None when it is no esp operand. Fails on an esp operand with an index register or with no
+    width this table knows: its extent cannot be bounded."""
+    if not _ESP_ANY.search(op):
+        return None
+    m = re.fullmatch(r"(?:(\w+) ptr )?\[esp(?: \+ (0x[0-9a-f]+|\d+))?\]", op)
+    if not m:
+        why = ("addresses below esp" if re.search(r"\[esp - ", op) else
+               "addresses the frame through a segment override" if re.search(r"\w+:\[esp", op) else
+               "addresses the frame through an index register" if re.search(r"\[esp \+ e[a-z]{2}", op) else
+               "addresses the frame in a form this count does not read")
+        raise Fail(f"the stack arguments cannot be counted: `{what}` {why}")
+    size = _PTR_WIDTH.get(m.group(1) or "")
+    if size is None:
+        raise Fail(f"the stack arguments cannot be counted: `{what}` writes or reads the frame with no known width")
+    d = int(m.group(2) or "0", 0)
+    return set(range(d & ~3, d + size, 4))
+
+
+def _in_epilogue(c, x) -> bool:
+    """x is in a return run: from it to the next `ret`, nothing but instructions that move esp (add esp / lea esp /
+    pop / leave) -- the function's own way out."""
+    for y in c.im.walk(x.addr, 12):
+        if y.mnem == "ret":
+            return True
+        fx = _stack_fx(c, y)
+        if y.mnem == "call" or not (isinstance(fx, tuple) and fx[0] == "esp"):
+            return False
+    return False
+
+
+def _most_stack_args(c, fn: int) -> int:
+    """A conservative count of the stack arguments any call in fn is given (a callee may write its own argument
+    slots). An outgoing argument slot is one fn stores at [esp+d] and never reads back from that slot (a local is
+    read back), so the count is the highest such slot + 1 -- whatever branch the store was hoisted above and whatever
+    slots in between are unused -- and at least each call's run of `mov [esp + 4k]` stores right before it.
+
+    The stores are _stack_fx's (any opcode, over the operand's full width: `fstp qword ptr [esp+0xc]` fills two
+    slots). A read hides a stored slot only where it starts: a wide read over a stored slot above it (`fld qword ptr
+    [esp+0x10]` over [esp+0x14]) leaves that slot counted -- the safe direction. Fails closed when the count cannot be
+    established: an instruction _stack_fx does not clear (or a store it cannot bound: bts, fnsave, fxsave ...), an
+    esp operand with an index register or with no known width, anything but a call moving esp outside the prologue
+    (only callee-saved pushes of ebx / esi / edi / ebp, `mov ebp, esp` and the frame's `sub esp, N`, at the entry)
+    and the return runs (push, pop, sub esp, pushfd, leave ...; the `sub esp, N` that re-balances a callee-clean call
+    right after it is allowed: _rebalance_ok), or an address of the frame taken (lea of esp, esp as a source operand)."""
+    prologue = set()                                     # callee-saved pushes, `mov ebp, esp`, the frame's sub esp
+    for x in c.im.walk(fn, 8):
+        if (x.mnem == "push" and x.ops in ("ebx", "esi", "edi", "ebp")) or (x.mnem, x.ops) == ("mov", "ebp, esp"):
+            prologue.add(x.addr)
+            continue
+        if x.mnem == "sub" and re.fullmatch(r"esp, (0x[0-9a-f]+|\d+)", x.ops):
+            prologue.add(x.addr)
+        break
+    stored, read, most = set(), set(), 0
+    for x in c.body(fn):
+        if x.addr in prologue:
+            continue
+        what = f"{c.text(x.addr)}` at +{_hx(x.addr)} in fn +{_hx(fn)}"
+        if x.mnem in _UNBOUNDED_STORES:
+            raise Fail(f"the stack arguments cannot be counted: `{what} is a store with no bound")
+        fx = _stack_fx(c, x)
+        if isinstance(fx, tuple):
+            if fx[0] == "unknown":
+                raise Fail(f"the stack arguments cannot be counted: `{what} ({fx[1]})")
+            prev = c.im.back(x.addr, 1)[0] if x.mnem == "sub" else None
+            rebalance = prev is not None and prev.mnem == "call" and _rebalance_ok(c, prev, x) and \
+                c.im.preds(x.addr) == [prev.addr]       # a callee-clean call's re-balance, reached only from it
+            if x.mnem != "call" and not rebalance and not _in_epilogue(c, x):
+                raise Fail(f"the stack arguments cannot be counted: `{what} moves esp inside the body")
+        if _takes_frame_address(c, x, 0x7FFFFFFF):
+            raise Fail(f"the stack arguments cannot be counted: `{what} takes an address of the frame")
+        stores = fx if isinstance(fx, list) else []
+        st_esp = [s for s in stores if s[0] == "esp" or s[1] == "esp"]
+        parts = x.ops.split(", ") if x.ops else []
+        # (lea reads no memory: `lea esp, [esp + N]` in a return run is checked as an esp move above. Skipping lea
+        # here is safe only because _takes_frame_address, earlier in this loop, already refused every lea that forms
+        # an esp address into another register.)
+        esp_ops = [] if x.mnem == "lea" else [(k, op) for k, op in enumerate(parts) if _ESP_ANY.search(op)]
+        for k, op in esp_ops:
+            slots = _esp_operand_slots(op, what)
+            stored_here = any(s[0] == "esp" and not s[1] and s[2] == int(re.search(r"\[esp(?: \+ (0x[0-9a-f]+|\d+))?\]",
+                                                                               op).group(1) or "0", 0) for s in st_esp)
+            if stored_here:
+                stored |= slots
+            else:
+                read.add(min(slots))
+        if any(s[1] for s in st_esp):
+            raise Fail(f"the stack arguments cannot be counted: `{what} stores through an index register")
+        if x.mnem == "call":
+            ks = set()
+            for y in c.im.back(x.addr, 24):
+                if y.mnem == "call" or y.mnem.startswith("j") or y.mnem == "ret":
+                    break
+                m = re.match(r"dword ptr \[esp(?: \+ (0x[0-9a-f]+|\d+))?\], ", y.ops) if y.mnem == "mov" else None
+                if m:
+                    ks.add(int(m.group(1) or "0", 0))
+            n = 0
+            while 4 * n in ks:
+                n += 1
+            most = max(most, n)
+    args = stored - read
+    return max(most, max(args) // 4 + 1 if args else 0)
+
+
+def _esp_slot_defs(c, fn: int, ats: tuple[int, ...], slot: int) -> list[set[int]]:
+    """For each of `ats`, the stores that reach it on every control-flow path for the frame slot [esp+slot] of a frameless function
+    whose esp is constant across its body (_destroy_esp_constant): any store overlapping the slot, in any width. A
+    store through another register cannot reach the slot when the function never takes an address of its frame at
+    or below it, and a call writes at most its own argument slots (checked: the slot lies above the most stack
+    arguments any call in the function is given, _most_stack_args)."""
+    taken = [x.addr for x in c.body(fn) if _takes_frame_address(c, x, slot)]
+    c.check(not taken, f"the function never takes an address of its frame at or below [esp+0x{slot:X}] (no store through "
+            "another register can reach the slot)", str([f"{_hx(a)} {c.text(a)}" for a in taken[:4]]))
+    most = _most_stack_args(c, fn)
+    c.check(slot >= 4 * most, f"the slot lies above every call's stack arguments: [esp+0x{slot:X}] >= 4 x {most}, the "
+            "most argument stores any call in the function is given (a callee may write its own argument slots)")
+
+    out = []
+    for at in ats:
+        def is_def(x, at=at):
+            fx = _stack_fx(c, x)
+            if isinstance(fx, list) and any(s[0] == "esp" and s[1] for s in fx):
+                return True                                # an esp-with-index store may hit the slot: a def
+            k = _stack_write(c, x, slot, 4, at)
+            return k is not None and k[0] not in ("esp", "alias")
+        defs, why = c.im.reaching(at, is_def)
+        if why:
+            raise Fail(f"[esp+0x{slot:X}] before +{_hx(at)}: {why}")
+        out.append(defs)
+    return out
+
+
+@recipe("w.bombDefendOwner", "aivis.fix2")
+def _(c):
+    _defend_absent(c)
+    ad, s = c.need("fn.action_destroy"), c.need("aivis.kBombDefendCall")
+    off = _frame_arg0(c, ad)
+    _destroy_esp_constant(c, ad, off)
+    # the scan's unit loop compares each unit's faction byte (VEH+0xE) with the owner it loaded from the frame
+    reads = []
+    for x in c.body(ad):
+        m = re.fullmatch(r"(e[a-z]{2}), byte ptr \[e[a-z]{2} \+ 0xe\]", x.ops) if x.mnem == "movzx" else None
+        y = c.nxt(x.addr, 1) if m else None
+        if not m or y.mnem != "cmp" or x.addr < s:
+            continue
+        ops = y.ops.split(", ")
+        other = ops[0] if ops[1] == m.group(1) else ops[1] if ops[0] == m.group(1) else None
+        if other is None or not re.fullmatch(r"e[a-z]{2}", other):
+            continue
+        try:
+            d = c.reg_def(y.addr, other)
+        except Fail:
+            continue
+        mm = re.fullmatch(rf"{other}, dword ptr \[esp \+ (0x[0-9a-f]+)\]", d.ops) if d.mnem == "mov" else None
+        if mm:
+            reads.append((d.addr, int(mm.group(1), 16)))
+    ld = c.one([r[0] for r in reads], "loads of a frame slot that the scan's unit loop compares a unit's faction with "
+               "(allow_defend_arty's `Vehs[i].faction_id == owner_id`)")
+    slot = dict(reads)[ld]
+    defs_call, defs_read = _esp_slot_defs(c, ad, (s, ld), slot)
+    st = c.one(defs_call, f"stores to [esp+0x{slot:X}] that reach the stack_fix call")
+    c.check(defs_read == {st}, f"the same one store reaches the loop's read of the slot (+{_hx(ld)}): the stub reads at "
+            "the call what the loop compares with", str([_hx(a) for a in sorted(defs_read)]))
+    c.check(c.text(st) == f"mov dword ptr [esp + 0x{slot:x}], eax", "it stores eax", c.text(st))
+    every = sorted(x.addr for x in c.body(ad) if (k := _stack_write(c, x, slot, 4, s)) and k[0] == "slot")
+    prev = c.im.back(st, 1)[0]
+    wt = c.install(0x4E3EF0)
+    c.check(prev.mnem == "call" and c.im.call_target(prev.addr) == wt, "a second route: it stores the answer of the call "
+            "right before it, to the function Thinker installs at engine 0x4E3EF0 (whose_territory: `owner = "
+            "whose_territory(faction_id, tx, ty, 0, 0)`)", c.text(prev.addr))
+    c.source_names(0x4E3EF0)
+    c.anchor(f"the one store of the owner slot [esp+0x{slot:X}] that reaches the scan (the function stores the slot at "
+             f"{', '.join('+' + _hx(a) for a in every)}; the others reach neither the stack_fix call nor the loop's read)")
+    return {"rva": st, "bytes": c.span(st, 1)}
+
+
+@recipe("w.bombDefendFirer", "aivis.fix2")
+def _(c):
+    _defend_absent(c)
+    ad, bf = c.need("fn.action_destroy"), c.need("fn.mod_battle_fight")
+    s = c.one(c.calls_in_extent(ad, bf), "mod_battle_fight calls in action_destroy (by control flow, cold parts too)")
+    d = c.arg_value_def(s, 0)
+    off = _frame_arg0(c, ad)
+    c.anchor("the reaching definition of the counter-battery call's 1st argument (the firer)")
+    c.check(c.text(d.addr) == f"mov eax, dword ptr [esp + 0x{off:x}]",
+            f"it loads action_destroy's own veh_id parameter ([esp+0x{off:X}] in its frameless frame)", c.text(d.addr))
+    return {"rva": d.addr, "bytes": c.span(d.addr, 1)}
+
+
+@recipe("aivis.StubBombDefendT", "aivis.fix2")
+def _(c):
+    _defend_absent(c)
+    ad = c.need("fn.action_destroy")
+    off = _frame_arg0(c, ad)
+    owner = _ops_disp(c.text(c.need("w.bombDefendOwner")["rva"]), "esp")
+    c.check(c.text(c.need("w.bombDefendFirer")["rva"]).endswith(f"[esp + 0x{off:x}]"),
+            "the firer witness loads action_destroy's veh_id slot")
+    _destroy_esp_constant(c, ad, off)
+    c.anchor("inside the stub: the owner slot (+4, the call's return address), then action_destroy's veh_id (+4 more, "
+             "after the stub's first push), then the call's own argument (at [esp] in action_destroy: +4 and two pushes)")
+    c.derived("w.bombDefendOwner, w.bombDefendFirer and aivis.kBombDefendCall")
+    return [f"esp+0x{owner + 4:X}", f"esp+0x{off + 8:X}", "esp+0xC"]
 
 # ---- fix 3: the duel --------------------------------------------------------------------------------------------
-@recipe("aivis.kThinkerDestroy", "aivis.fix3")
+@recipe("aivis.kThinkerDestroy", "aivis")
 def _(c):
     c.anchor("= fn.action_destroy")
     c.derived("fn.action_destroy")
@@ -2177,8 +5051,35 @@ def _(c):
     return c.need("fn.veh_skip")
 
 
+def _destroy_zeroes_flags(c) -> bool:
+    """Does the release source's action_destroy open with `veh_skip(veh_id); *VehAttackFlags = 0;` (up to 5.6)?
+    5.6.1 removed both (Thinker commit 6610dae): veh_skip runs after the scan, and the flags are never written.
+    The opening only: the statements before the function's first control statement (a `*VehAttackFlags = 0` later
+    in the body is no entry record)."""
+    body = re.sub(r"//[^\n]*|/\*.*?\*/", "", c.source_fn_bodies().get("action_destroy", ""), flags=re.S)
+    m = re.search(r"\b(?:if|for|while|switch|do)\b\s*[({]", body)
+    opening = body[:m.start()] if m else body
+    return re.search(r"\bveh_skip\s*\(\s*veh_id\s*\)\s*;\s*\*VehAttackFlags\s*=\s*0\s*;", opening) is not None
+
+
+def _entry_record_absent(c) -> None:
+    """Absent on a build whose action_destroy writes no VehAttackFlags: the source says so and so does the binary."""
+    if _destroy_zeroes_flags(c):
+        return
+    ad, vaf = c.need("fn.action_destroy"), c.need("cell.VehAttackFlags")
+    refs = c.refs_in(ad, vaf)
+    c.anchor("the release source's action_destroy does not open with `veh_skip(veh_id); *VehAttackFlags = 0;`")
+    c.check(not refs, "the binary agrees: action_destroy does not reference VehAttackFlags at all (if it does, the "
+            "source and the binary disagree about the entry record: read both before pinning)",
+            str([_hx(a) for a in refs]))
+    raise Absent("action_destroy no longer skips the firer and zeroes VehAttackFlags at its entry (5.6.1 on: its "
+                 "veh_skip runs after the scan, and the duel path never reaches it); fix 3 records the duel at the "
+                 "combat call (aivis.kDuelCall)")
+
+
 @recipe("aivis.kDestroySkipCall", "aivis.fix3")
 def _(c):
+    _entry_record_absent(c)
     ad, vs, vaf = c.need("fn.action_destroy"), c.need("fn.veh_skip"), c.need("cell.VehAttackFlags")
     out = []
     for s in c.calls_in(ad, vs):
@@ -2195,6 +5096,7 @@ def _(c):
 
 @recipe("w.destroySkipArgs", "aivis.fix3")
 def _(c):
+    _entry_record_absent(c)
     s = c.need("aivis.kDestroySkipCall")
     d = c.arg_value_def(s, 0)
     c.anchor("the veh_id load and its store, right before the call")
@@ -2204,6 +5106,7 @@ def _(c):
 
 @recipe("w.destroyZeroFlags", "aivis.fix3")
 def _(c):
+    _entry_record_absent(c)
     s = c.need("aivis.kDestroySkipCall")
     a = c.nxt(s, 2).addr
     c.anchor("the `mov dword [eax], 0` after the call")
@@ -2325,6 +5228,287 @@ def _(c):
     c.derived("aivis.kNerveSite")
     return [_operand("ebp", _ops_disp(c.text(s)))]
 
+
+# ---- fix 3 from Thinker 5.6.1 on: the duel at the counter-battery call (design: matikij's PR 18) ----------------
+# 5.6.1 has no entry veh_skip: the firer's moves are its own when the scan reaches mod_battle_fight, so uimod wraps
+# that one call (thinkeraivis.cpp WrapDuelFightT) for the repaired duel only -- a fair duel or BLOCK, VehAttackFlags = 2
+# around the battle. (The 1.0.0 refusal at the same call, aivis.pillage, stays stood down: the wrapper has no refusal.)
+@recipe("aivis.kDuelCall", "aivis.fix3")
+def _(c):
+    if _destroy_zeroes_flags(c):
+        c.need("aivis.kDestroySkipCall")
+        c.anchor("the release source's action_destroy skips the firer and zeroes VehAttackFlags at its entry")
+        c.check(True, "the binary agrees: that entry veh_skip call is there (aivis.kDestroySkipCall)")
+        raise Absent("up to 5.6 the duel rides the counter-battery call's 1.0.0 wrapper (aivis.kSitePillageFight), with "
+                     "the firer's moves recorded at the entry veh_skip (aivis.kDestroySkipCall)")
+    ad, bf, s_fix = c.need("fn.action_destroy"), c.need("fn.mod_battle_fight"), c.need("aivis.kBombDefendCall")
+    s = c.one(c.calls_in_extent(ad, bf), "mod_battle_fight calls in action_destroy (by control flow, cold parts too)")
+    c.anchor("action_destroy's one mod_battle_fight call (the counter-battery duel of a bombardment)")
+    a2, a3 = c.arg_def(s, 2), c.arg_def(s, 3)
+    c.check(a2.ops.endswith(", 1") and a3.ops.endswith(", 1"), "arguments 2 and 3 are the constants 1, 1 "
+            "(veh_action.cpp mod_battle_fight(veh_id, i, 1, 1, 0))")
+    c.check(all(_arg_or_none(c, s, k) is not None for k in range(5)), "it stores five stack arguments (the wrapper, "
+            "called in its place, takes mod_battle_fight's five)")
+    acc = c.nxt(s_fix, 3).addr
+    reach = c.reach_avoiding(ad, acc)
+    c.check(s not in reach, f"a second route, by control flow: every path from action_destroy's entry to this call passes "
+            f"+{_hx(acc)}, the scan's accepted-stack branch after stack_fix's `js` -- the duel is fought only against "
+            "a stack fix 2's stub let through")
+    a1 = c.arg_def(s, 1)
+    reg = a1.ops.split(", ")[1]
+    nt = int(c.nxt(s_fix, 2).ops, 16)
+    step = _next_tile(c, ad, nt)
+    c.check(re.fullmatch(r"e[a-z]{2}", reg) is not None and reg == step,
+            f"its offset argument is the scan's index: {reg}, which the scan's next-tile step increments",
+            f"{c.text(a1.addr)} / {c.text(nt)}")
+    return s
+
+
+# The offsets the scan walks: Thinker's own tables (path.h), TableRange[clamp(Rules->artillery_max_rng, 1,
+# MaxTableRange)] of them, up to 289 (radius 8). uimod's duel rules read the firer's target square from the same
+# offset, so under Thinker they carry these tables; the values are the release source's, checked against the bytes
+# the scan itself reads in the DLL. Before 5.6.1 the scan stopped at the constant 25 (the engine's 25-entry offsets
+# covered it).
+_PATH_H_TABLES = ("TableOffsetX", "TableOffsetY", "TableRange")
+
+
+def _path_h(c) -> dict:
+    def read() -> dict:
+        t = re.sub(r"//[^\n]*", "", (Path(c.src) / "path.h").read_text(encoding="utf-8", errors="replace"))
+        out = {}
+        for n in _PATH_H_TABLES:
+            m = re.search(rf"\bconst\s+int\s+{n}\s*\[\s*\]\s*=\s*\{{([^}}]*)\}};", t)
+            out[n] = [int(v) for v in re.findall(r"-?\d+", m.group(1))] if m else None
+        m = re.search(r"\bconst\s+int\s+MaxTableRange\s*=\s*(\d+)\s*;", t)
+        out["MaxTableRange"] = int(m.group(1)) if m else None
+        return out
+    if c.src is None:
+        raise Fail("no --src: the scan's offset tables are read from the release source's path.h")
+    return c.source_memo("path_h_tables", read)
+
+
+def _one_index_value(c, reads: list[tuple[int, str]], arg1: int) -> bool:
+    """Every one of `reads` (instruction, index register) indexes with one register and one value of it: the same
+    definition reaches each read site of both tables, and it loads the function's own 2nd argument [esp+arg1]."""
+    regs = {r for _a, r in reads}
+    if len(regs) != 1 or not reads:
+        return False
+    r = next(iter(regs))
+    defs = {c.reg_def(a, r).addr for a, _r in reads}
+    return len(defs) == 1 and c.text(next(iter(defs))) == f"mov {r}, dword ptr [esp + 0x{arg1:x}]"
+
+
+def _largest_disp(c, fn: int) -> int:
+    """The largest displacement (by magnitude, under 64 KB) any register-based memory operand of fn carries, frame
+    operands left out: an [esp + d] is a local or an argument, never a biased table base. An [ebp + d] is left out
+    only when _ebp_frame proves fn keeps an ebp frame; in a frameless function ebp is one more register (Thinker's
+    mod_battle_fight loads its 3rd argument into it), so [ebp + d] dereferences a pointer or adds d to an index."""
+    most = ebp = 0
+    for x in c.body(fn):
+        for m in re.finditer(r"\[(e[a-z]{2})(?: \+ e[a-z]{2}(?:\*\d)?)? [+-] (0x[0-9a-f]+|\d+)\]", x.ops):
+            v = int(m.group(2), 0)
+            if m.group(1) == "esp" or v >= 0x10000:
+                continue
+            if m.group(1) == "ebp":
+                ebp = max(ebp, v)
+            else:
+                most = max(most, v)
+    if ebp > most and _ebp_frame(c, fn) is None:
+        most = ebp
+    return most
+
+
+#: the least reach the fight-table check accepts, in bytes either side of a copy (inclusive): an index adjusted by a
+#: constant folds into the displacement (TableOffsetX[i - 1] is `[i*4 + table - 4]`), so a reference 4 to 16 bytes
+#: off a copy is TableOffsetX[i -/+ 1..4], and nothing a static read can tell from a neighbour's read is closer. It is
+#: kept below 0x1C, the tightest spacing the 5.6.1 / 5.6.2 linker leaves between two of these tables (the Y copy's end
+#: to the X copy's start, 32-byte alignment), so a legitimate neighbour laid out as tightly as the copies still passes.
+_FIGHT_REACH_MIN = 0x10
+
+
+def _numbers(ops: str) -> list[int]:
+    """Every hex number (displacement or immediate) in an operand string, a `- 0x..` displacement as its 32-bit
+    two's complement (so it lands where the CPU would put it, far from any table address)."""
+    return [(-int(h, 16) if neg else int(h, 16)) & 0xFFFFFFFF for neg, h in re.findall(r"(- )?(0x[0-9a-f]+)", ops)]
+
+
+def _copy_distance(v: int, copies: list[tuple[str, int, int]]) -> tuple[int, str, str]:
+    """(distance, copy, side) of address v from the nearest of `copies` (name, va, size): the bytes before its start
+    (side "before") or past its end ("past", 0 = the end itself); (-1, copy, "inside") when v lies in one."""
+    best = None
+    for n, va, size in copies:
+        if va <= v < va + size:
+            return (-1, n, "inside")
+        d, side = (va - v, "before") if v < va else (v - (va + size), "past")
+        if best is None or d < best[0]:
+            best = (d, n, side)
+    return best
+
+
+def _fight_refs(c, fn: int, copies: list[tuple[str, int, int]], skip: set[int]) -> list[tuple[int, int, str, str, int]]:
+    """(distance, instruction, copy, side, number) of every number (displacement or immediate) an instruction of fn
+    other than `skip` holds, measured from the nearest of `copies` (_copy_distance), nearest first."""
+    out = []
+    for x in c.body(fn):
+        if x.addr in skip:
+            continue
+        for v in _numbers(x.ops):
+            d, n, side = _copy_distance(v, copies)
+            out.append((d, x.addr, n, side, v))
+    return sorted(out)
+
+
+def _indexed_tables(c, fn: int) -> dict[int, list[tuple[int, str]]]:
+    """rva -> [(instruction, index register)] of every `[reg*4 + disp]` operand in fn's body (a dword table read)."""
+    idx: dict[int, list[tuple[int, str]]] = {}
+    for x in c.body(fn):
+        m = re.search(r"\[(e[a-z]{2})\*4 \+ (0x[0-9a-f]+)\]", x.ops)
+        if m:
+            idx.setdefault(int(m.group(2), 16) - c.im.base, []).append((x.addr, m.group(1)))
+    return idx
+
+
+def _arty_tables(c) -> dict:
+    """The scan's tables, measured: the source's values, each found as the one table action_destroy indexes whose
+    bytes are those values, and the clamp's bound as the immediate before the TableRange load. path.h's tables are
+    `const int` arrays, so each translation unit holds its own copy: mod_battle_fight (veh_combat.cpp), which turns
+    the duel's offset into its target square, indexes copies of TableOffsetX / Y of its own, measured the same way."""
+    if "TableRange[" not in c.source_fn_bodies().get("action_destroy", ""):
+        ad = c.need("fn.action_destroy")
+        idx = _indexed_tables(c, ad)
+        n25 = []
+        for x in c.body(ad):
+            m = re.fullmatch(r"(e[a-z]{2}), 0x19", x.ops) if x.mnem == "cmp" else None
+            if m and c.im.back(x.addr, 1)[0].mnem == "add" and c.im.back(x.addr, 1)[0].ops == f"{m.group(1)}, 1" and \
+                    any(r == m.group(1) for uses in idx.values() for _a, r in uses):
+                n25.append(x.addr)
+        c.anchor("the release source's action_destroy scans no TableRange")
+        c.check(len(n25) == 1, "the binary agrees: the scan's index steps `add r, 1 ; cmp r, 0x19` (it stops at the "
+                "constant 25) and indexes a dword table", str([_hx(a) for a in n25]))
+        raise Absent("the scan stops at offset 24 (up to 5.6): the engine's own 25-entry offsets cover it")
+    if "_arty_tables" in c.got:
+        return c.got["_arty_tables"]
+    src = _path_h(c)
+    c.check(all(src[n] for n in _PATH_H_TABLES) and src["MaxTableRange"] and
+            len(src["TableOffsetX"]) == len(src["TableOffsetY"]) == src["TableRange"][-1] and
+            len(src["TableRange"]) == src["MaxTableRange"] + 1, "path.h: TableOffsetX / Y hold TableRange's last count "
+            "of entries, TableRange holds MaxTableRange + 1", str({k: (len(v) if isinstance(v, list) else v)
+                                                                  for k, v in src.items()}))
+    ad = c.need("fn.action_destroy")
+
+    def find(fn, what, names):
+        idx = _indexed_tables(c, fn)
+        out = {}
+        for n in names:
+            v = src[n]
+            hits = [a for a in idx if c.im.section_of(a) in (".rdata", ".data") and
+                    list(struct.unpack_from(f"<{len(v)}i", c.im.img, a)) == v]
+            out[n] = c.one(hits, f"tables {what} indexes whose {len(v)} dwords are path.h's {n}")
+        return out, idx
+    at, idx = find(ad, "action_destroy", _PATH_H_TABLES)
+    load = c.one([a for a, _r in idx[at["TableRange"]]], "action_destroy's loads of TableRange")
+    reg = dict(idx[at["TableRange"]])[load]
+    before = c.im.back(load, 8)                         # nearest first
+
+    def imm_of(r, upto):
+        """The immediate `mov r, imm` sets among `before` past index `upto` (the nearest such move), else None."""
+        for x in before[upto + 1:]:
+            if x.mnem == "mov" and x.ops.startswith(f"{r}, "):
+                m = re.fullmatch(rf"{r}, (0x[0-9a-f]+|\d+)", x.ops)
+                return int(m.group(1), 0) if m else None
+        return None
+    gi = next((i for i, x in enumerate(before) if x.mnem == "cmovg" and x.ops.startswith(f"{reg}, ")), None)
+    li = next((i for i, x in enumerate(before) if x.mnem == "cmovle" and x.ops.startswith(f"{reg}, ")), None)
+    hi_imm = imm_of(before[gi].ops.split(", ")[1], gi) if gi is not None else None
+    lo_imm = imm_of(before[li].ops.split(", ")[1], li) if li is not None else None
+    c.check(gi is not None and li is not None and li < gi and hi_imm == src["MaxTableRange"] and lo_imm == 1,
+            f"the TableRange load's index {reg} is clamped right before it: `cmovg {reg}, r` with r = "
+            f"{src['MaxTableRange']} (MaxTableRange), then `cmovle {reg}, r'` with r' = 1 (clamp(Rules->artillery_max_rng, "
+            "1, MaxTableRange))", " ; ".join(c.text(x.addr) for x in reversed(before)))
+    # mod_battle_fight's own copies: the duel's target square is wrap(x + TableOffsetX[offset]), y + TableOffsetY[offset]
+    bf = c.need("fn.mod_battle_fight")
+    body = c.source_fn_bodies().get("mod_battle_fight", "")
+    c.check(re.search(r"TableOffsetX\s*\[\s*offset\s*\]", body) is not None and
+            re.search(r"TableOffsetY\s*\[\s*offset\s*\]", body) is not None,
+            "the release source: mod_battle_fight reads TableOffsetX[offset] and TableOffsetY[offset]")
+    fight, fidx = find(bf, "mod_battle_fight", ("TableOffsetX", "TableOffsetY"))
+    regs = {r for n in fight for _a, r in fidx[fight[n]]}
+    arg1 = _frame_arg0(c, bf) + 4
+    reads = [u for n in ("TableOffsetX", "TableOffsetY") for u in fidx[fight[n]]]
+    ok = _one_index_value(c, reads, arg1)
+    # ... and those are its only references to the copies: no other displacement or immediate lies inside one (a
+    # base + index read, a register loaded with the table's address) or near one. Near: a reference k bytes off a
+    # copy reads it when the k comes back at run time -- from an operand (`mov eax, table-k` ; `[eax + ecx*4 + k]`)
+    # or from the index itself (TableOffsetX[i - 1] is `[i*4 + table - 4]`, and `add r, 4` / `inc r` count no
+    # displacement). A static read cannot tell such a reference from a neighbouring table's, so the reach is sized
+    # from the function's own references: R is the distance of the nearest number it holds outside the copies, apart
+    # from the known reads (0x5C on 5.6.1 and 5.6.2: the next table it indexes, past the X copy's end), and the build
+    # is refused unless R exceeds the reach a biased reference needs -- _FIGHT_REACH_MIN, or the largest non-frame
+    # displacement (_largest_disp) if that is more. Every reference within that need, or inside a copy, is named.
+    # LIMIT: a copy's address that never appears as a number -- read from a pointer in memory, returned by a callee,
+    # or a register stepped by more than the need from a reference that passed -- is not seen.
+    copies = [(n, c.im.base + fight[n], 4 * len(src[n])) for n in ("TableOffsetX", "TableOffsetY")]
+    need = max(_FIGHT_REACH_MIN, _largest_disp(c, bf))
+    refs = _fight_refs(c, bf, copies, {a for a, _r in reads})
+    near = [r for r in refs if r[0] <= need]
+    reach = ("no other number" if not refs else "a number inside a copy" if refs[0][0] < 0 else
+             f"R = 0x{refs[0][0]:X}: its nearest other reference, "
+             f"{_hx(refs[0][4]) if refs[0][4] < c.im.base else '+' + _hx(refs[0][4] - c.im.base)}, lies 0x{refs[0][0]:X} "
+             f"{refs[0][3]} the {refs[0][2]} copy's {'start' if refs[0][3] == 'before' else 'end'}")
+    c.check(not near, "mod_battle_fight refers to its TableOffsetX / Y copies only at those indexed reads: no other "
+            f"number it holds lies inside a copy or within 0x{need:X} bytes of either side of one, the larger of "
+            f"0x{_FIGHT_REACH_MIN:X} and its largest non-frame displacement ({reach})",
+            str([f"{_hx(a)} {c.text(a)} ({'inside' if d < 0 else f'0x{d:X} {side}'} the {n} copy)"
+                 for d, a, n, side, _v in near[:4]]))
+    c.check(ok, "a second route: mod_battle_fight reads both of its copies with one index register and one value of it, loaded from its "
+            f"own 2nd argument ([esp+0x{arg1:X}], the duel's offset) -- the values match the scan's tables, so uimod's "
+            "one copy names the square the battle is fought on", str(sorted(regs)))
+    out = {"src": src, "at": at, "fight": fight}
+    c.got["_arty_tables"] = out
+    return out
+
+
+def _table_recipe(key, name):
+    @recipe(key, "aivis.fix3")
+    def _(c):
+        t = _arty_tables(c)
+        c.anchor(f"path.h's {name} (the release source)")
+        c.check(True, f"a second route: the DLL's .rdata holds the same {len(t['src'][name])} values at "
+                f"+{_hx(t['at'][name])}, the table action_destroy's scan indexes")
+        return " ".join(str(v) for v in t["src"][name])
+    return _
+
+
+_table_recipe("aivis.kTableOffsetX", "TableOffsetX")
+_table_recipe("aivis.kTableOffsetY", "TableOffsetY")
+_table_recipe("aivis.kTableRange", "TableRange")
+
+
+def _table_at_recipe(key, part, name, who):
+    @recipe(key, "aivis.fix3")
+    def _(c):
+        t = _arty_tables(c)
+        c.anchor(f"the one .rdata table {who} indexes whose dwords are path.h's {name}")
+        c.derived(f"aivis.k{name}")
+        return t[part][name]
+    return _
+
+
+# uimod compares its own tables with these at install (thinkeraivis.cpp): a later build that moved or changed one
+# leaves the duel group out instead of fighting on the wrong square
+_table_at_recipe("aivis.kTableOffsetXAt", "at", "TableOffsetX", "action_destroy's scan")
+_table_at_recipe("aivis.kTableOffsetYAt", "at", "TableOffsetY", "action_destroy's scan")
+_table_at_recipe("aivis.kTableRangeAt", "at", "TableRange", "action_destroy's scan")
+_table_at_recipe("aivis.kFightOffsetXAt", "fight", "TableOffsetX", "mod_battle_fight")
+_table_at_recipe("aivis.kFightOffsetYAt", "fight", "TableOffsetY", "mod_battle_fight")
+
+
+@recipe("aivis.kMaxTableRange", "aivis.fix3")
+def _(c):
+    t = _arty_tables(c)
+    c.anchor("path.h's MaxTableRange (the release source)")
+    c.check(True, "a second route: the scan clamps its TableRange index to it (the immediate before the load)")
+    return t["src"]["MaxTableRange"]
 
 # ---- fix 4: the hasty ask ---------------------------------------------------------------------------------------
 def _arty_call(c, flags: int) -> int:
@@ -3422,6 +6606,320 @@ def _(c):
     return ["esp+0x8", "esp+0x4", _operand("ebp", slot)]
 
 
+# ==== Thinker's own ports of engine functions (uimod's thinkerport.cpp; the "ports" groups) ==========================
+# >>> BEGIN the ports region. Everything this region needs is declared inside it (its INSTALLS / INSTALL_PROPS /
+# >>> GROUP_SINCE entries are added here, not in the tables at the top of the file), so it merges beside any other
+# >>> recipe work without touching it.
+#
+# From 5.6.2 Thinker replaces whole engine functions with its own C++ (patch.cpp: a write_jump at the engine entry,
+# or the engine's vtable slot rewritten) and CALLS ITS OWN COPIES DIRECTLY, so a hook of uimod's at, or inside, the
+# engine original runs for the engine's callers only, or never. uimod therefore hooks the ENTRY of Thinker's port:
+# every caller passes it, Thinker's direct E8 calls and the engine's callers that arrive through the entry's jump.
+#   ports.console   Console_human_turn (the update prompt's turn-begin signal; hudsync (a)) and Console_veh_turn
+#                   (hudsync (b))
+#   ports.mapwin    MapWin_set_center (Modern Control Set: the camera options at its entry; the hover line by an
+#                   entry + exit pair that hides the dest-line global from the port's one read of it)
+#   ports.rails     Thinker's BaseWin_on_status makes the base screen's one slide_show / slide_hide call each
+#                   through its own pointers: uimod points both at the exe's rail thunks
+# What each hook assumes about the port is a second check here, so a later build that breaks it fails the run.
+VA_CONSOLE_HUMAN_TURN, VA_CONSOLE_VEH_TURN, VA_MAPWIN_SET_CENTER = 0x514050, 0x513B90, 0x46B1F0
+VA_BASEWIN_ON_STATUS, VA_BASEWIN_IFACE_VTBL = 0x41DAD0, 0x66A3B8
+VA_SLIDE_SHOW, VA_SLIDE_HIDE = 0x45D440, 0x45D970
+VA_WORLDWIN_SET_WORLD_MAP, VA_CONTROL_TURN_MOVE, VA_GAME_STATE = 0x4C3990, 0x9B2070, 0x9A64C0
+VA_DEST_LINE_VEH, VA_DRAW_MY_DEST, VA_GRAPHICWIN_FILL = 0x6874C4, 0x4B4BF0, 0x5D5250
+CONSOLE_MOVE_MODE, CONSOLE_VEH_ID = 0x23BD8, 0x23BDC    # Console (MapWin 0x9156B0) +: InVehMode, VehID
+
+INSTALLS.update({
+    VA_CONSOLE_HUMAN_TURN: ("jump", "Console_human_turn"), VA_CONSOLE_VEH_TURN: ("jump", "Console_veh_turn"),
+    VA_MAPWIN_SET_CENTER: ("jump", "MapWin_set_center"),
+})
+INSTALL_PROPS.update({
+    "Console_human_turn": ("calls", VA_CONSOLE_VEH_TURN),            # gamewin.cpp: `waited |= Console_veh_turn(This)`
+    "Console_veh_turn": ("engcall", (0x532570, "NetDaemon_action")),  # gamewin.cpp: `NetDaemon_action(NetState, ..)`
+    "MapWin_set_center": ("engcall", (VA_DRAW_MY_DEST, "draw_my_dest")),   # mapwin.cpp: `draw_my_dest(dest_veh_id)`
+})
+GROUP_SINCE["ports"] = "v5.6.2"
+
+
+def _thiscall(c, fn: int, name: str, n_stack: int) -> None:
+    """fn is `__thiscall name(This, n_stack stack arguments)`: the hook reads ecx as This and the stack arguments at
+    [esp+4..]; the release header declares it so, the body reads ecx before writing it and never eax / edx, and every
+    return pops exactly the stack arguments."""
+    decl = None
+    for f in sorted(Path(c.src).glob("*.h")):
+        t = re.sub(r"//[^\n]*", "", f.read_text(encoding="utf-8", errors="replace"))
+        m = re.search(rf"\b__thiscall\s+{re.escape(name)}\s*\(([^()]*)\)\s*;", t)
+        if m:
+            decl = [x for x in m.group(1).split(",") if x.strip() and x.strip() != "void"]
+            break
+    c.check(decl is not None and len(decl) == n_stack + 1, f"the release header declares `__thiscall {name}` with This "
+            f"and {n_stack} stack parameter(s)", f"declaration {decl}")
+    c.check(c.live_in(fn, {"ecx"}, call_reads=False) is not None and c.live_in(fn, {"eax", "edx"}, call_reads=False) is None,
+            f"{name} reads ecx before writing it (This) and neither eax nor edx (no other register argument)")
+    rets = [x for x in c.body(fn) if x.mnem in ("ret", "retf")]
+    want = "" if n_stack == 0 else _disp(4 * n_stack)
+    c.check(bool(rets) and all(x.mnem == "ret" and x.ops == want for x in rets),
+            f"every return of {name} is `ret{' ' + want if want else ''}` (the callee pops its {n_stack} stack "
+            "argument(s))", str([f"{_hx(x.addr)} {x.mnem} {x.ops}" for x in rets]))
+
+
+def _own_exits(c, fn: int, name: str) -> None:
+    """Nothing but fn's own `ret` leaves fn. uimod's leave hook swaps a call's return address and waits for the port
+    ITSELF to return through it, popping the port's own stack arguments; a jump out of the body -- a tail call,
+    direct, conditional or through a table -- would hand that return to another function's epilogue, with another
+    count of arguments popped. (Ctx.extent stops at another function's entry without a word: the check is here.)"""
+    ext = c.extent(fn)
+    out = []
+    for x in c.body(fn):
+        if not x.mnem.startswith(("j", "loop")):
+            continue
+        if x.ops.startswith("0x"):
+            targets = [int(x.ops, 16)]
+        else:
+            targets = c._switch_targets().get(x.addr)
+            if not targets:
+                out.append(f"+{_hx(x.addr)} {x.mnem} {x.ops} (indirect)")
+                continue
+        out += [f"+{_hx(x.addr)} {x.mnem} -> +{_hx(t)}" for t in targets if t not in ext or t == fn]
+    c.check(not out, f"no jump leaves {name}'s body or re-enters its entry: its only way out is its own `ret` (a leave "
+            "hook returns through the port's own return)", str(out))
+
+
+def _port_source_calls(c, name: str) -> int:
+    """Calls of a __thiscall port in the release source's .cpp files (comments, strings and asserts removed), its own
+    definition aside. (Ctx.source_calls recognises a definition by a plain or __cdecl signature only.)"""
+    return c.source_memo(("port_calls", name), lambda: sum(
+        len(re.findall(rf"(?<![\w.>])(?<!__thiscall ){re.escape(name)}\s*\(", e["text"]))
+        for suffix, e in c.source_files() if suffix == ".cpp"))
+
+
+def _port_source_defs(c, name: str) -> int:
+    return c.source_memo(("port_defs", name), lambda: sum(
+        len(re.findall(rf"\b__thiscall {re.escape(name)}\s*\(", e["text"]))
+        for suffix, e in c.source_files() if suffix == ".cpp"))
+
+
+def _port_entry(key: str, fnkey: str, group: str, site: int, name: str, n_stack: int, marker):
+    """One entry-hooked port: `fnkey` = the function patch_setup jumps the engine's `site` to; `key` = the same
+    address with everything the entry hook stands on; `key + "Head"` = the bytes the hook's jump displaces.
+    `marker` = (kind, engine VA, what): an operand the release source uses in this function only -- every code
+    reference to it in the whole DLL must lie in this one body (an inlined copy of the port would carry it too)."""
+    @recipe(fnkey, group)
+    def _fn(c):
+        return c.installed(site)
+
+    @recipe(key, group)
+    def _(c):
+        fn = c.need(fnkey)
+        c.anchor(f"= {fnkey}, entry-hooked: Thinker's own {name}, which patch_setup jumps the engine's 0x{site:X} to")
+        tw = c.twins(fn)
+        c.check(not tw, f"no other function is a byte-for-byte twin of {name}", str([_hx(t) for t in tw]))
+        c.not_installed(fn, name, (site,))
+        c.caller_fn_census(fn, name)
+        n_src, n_def, n_bin = _port_source_calls(c, name), _port_source_defs(c, name), len(c.im.callers(fn))
+        c.check(n_def == 1, f"the release source defines `__thiscall {name}` once", f"{n_def} definitions")
+        c.check(n_bin >= n_src > 0, f"the binary holds no fewer E8 calls of {name} than the release source spells "
+                f"({n_bin} against {n_src}: a call the compiler duplicated shows as more, an inlined copy as fewer)",
+                f"source {n_src}, binary {n_bin}")
+        kind, va, what = marker
+        ext = c.extent(fn)
+        if kind == "direct":
+            refs = list(c.im.eng_refs.get(va, []))
+        else:
+            refs = list(c.im.dll_refs.get(c.cell(va), []))
+        c.check(bool(refs) and all(r in ext for r in refs), f"every code reference in the DLL to {what} (0x{va:X}, "
+                f"used by {name} alone in the release source) lies in this one body: no inlined or cloned copy of "
+                "the port exists", str([_hx(r) for r in refs if r not in ext]))
+        uses = {f for f, body in c.source_fn_bodies().items() if re.search(rf"(?<![\w.>]){re.escape(what)}\b", body)}
+        c.check(uses == {name}, f"the release source uses {what} in {name} only", str(sorted(uses)))
+        _thiscall(c, fn, name, n_stack)
+        _own_exits(c, fn, name)
+        c.check(any(c.im.cell_of_call(x.addr) is not None for x in c.body(fn)), f"{name} calls engine functions "
+                "through pointers, so its callers treat every call-clobbered register as lost across it (GCC's "
+                "-fipa-ra cannot narrow that for a function with an indirect call)")
+        if n_stack:
+            c.stack_args(c.im.callers(fn), n_stack, name)
+        return fn
+
+    @recipe(key + "Head", group)
+    def _head(c):
+        fn = c.need(key)
+        lens = c.detour_lens(fn, esp_args=n_stack or None)
+        n = _pick(lens, name)
+        c.anchor(f"{name}'s entry: the shortest run of whole, movable instructions of at least {MIN_DETOUR} bytes "
+                 "(uimod compares it whole, copies it to its trampoline and writes its jump over it)")
+        rel = [r for r in range(fn - 3, fn + n) if r in c.im.relocs and r + 4 > fn]
+        c.check(not rel, "nothing relocated in the copied bytes (uimod compares and copies them as they are)",
+                str([_hx(r) for r in rel]))
+        c.derived(key)
+        return c.im.bytes_at(fn, n).hex(" ").upper()
+    return _
+
+
+_port_entry("ports.kHumanTurn", "fn.Console_human_turn", "ports.console", VA_CONSOLE_HUMAN_TURN, "Console_human_turn",
+            0, ("direct", 0x90D930, "dword_90D930"))
+_port_entry("ports.kVehTurn", "fn.Console_veh_turn", "ports.console", VA_CONSOLE_VEH_TURN, "Console_veh_turn",
+            0, ("direct", 0x93F664, "dword_93F664"))
+_port_entry("ports.kSetCenter", "fn.MapWin_set_center", "ports.mapwin", VA_MAPWIN_SET_CENTER, "MapWin_set_center",
+            3, ("cell", VA_DRAW_MY_DEST, "draw_my_dest"))
+
+
+def _stores(c, addrs) -> list[str]:
+    """The memory-writing instructions among `addrs` (stack pushes and compares aside), registers spelled `r`."""
+    out = []
+    for a in sorted(addrs):
+        x = c.insn(a)
+        if x.mnem in ("cmp", "test", "push", "pop", "call", "lea", "nop") or x.mnem.startswith("j") or "[" not in x.ops:
+            continue
+        dst = x.ops.split(", ")[0]
+        if "[" in dst:
+            out.append(re.sub(r"\be[a-ds][xipl]\b", "r", f"{x.mnem} {x.ops}"))
+    return out
+
+
+@recipe("at.humanTurnModeRead", "ports.console")
+def _(c):
+    """hudsync (a) runs at the port's ENTRY; the engine's stub ran after the function's opening block, right before
+    its move-mode test. The two are the same only while that opening block neither reads nor writes what the fix
+    reads and writes (MapWin->InVehMode, This->VehID, MultiplayerActive, GameState bit 0x80, ControlTurnMove) --
+    measured here: the block's one call and its every store."""
+    fn = c.need("ports.kHumanTurn")
+    ext = c.extent(fn)
+    ctm = c.cell(VA_CONTROL_TURN_MOVE)
+    reads = sorted(a for a in c.im.dll_refs.get(ctm, []) if a in ext)
+    if not reads:
+        raise Fail("Console_human_turn never reads ControlTurnMove")
+    first = reads[0]
+    c.anchor("the port's first read of ControlTurnMove (its `if (*ControlTurnMove)`), then its load of "
+             "MapWin->InVehMode: where the engine's own hudsync stub sat")
+    before = c.region(fn, first)
+    c.check(all(r >= first for r in reads) and c.reach_avoiding(fn, first) == before,
+            "everything the port runs before that read is one block that always arrives at it")
+    calls = [a for a in sorted(before) if c.insn(a).mnem == "call"]
+    c.check(len(calls) == 1 and c.im.cell_of_call(calls[0]) == c.cell(VA_WORLDWIN_SET_WORLD_MAP),
+            "the block's one call is WorldWin_set_world_map, through Thinker's pointer to the engine's (the engine's "
+            "own function made the same call first)", str([f"{_hx(a)} {c.text(a)}" for a in calls]))
+    want = sorted(["mov dword ptr [0x90d930], 0", "and dword ptr [r], 0xfffffbff", "mov dword ptr [r], 1",
+                   "mov dword ptr [r + 0x23d1c], 0", "and dword ptr [r], 0xf7ffffff"])
+    got = sorted(_stores(c, before))
+    c.check(got == want, "the block's stores are exactly the engine's own five (dword_90D930 = 0, GameState &= ~0x400, "
+            "dword_93A940 = 1, This->field_23D1C = 0, each unit's state &= ~0x8000000): nothing the fix reads is "
+            "written before the port's move-mode test", str(got))
+    touched = [a for a in sorted(before) for x in [c.insn(a)]
+               if re.search(rf"\+ 0x({CONSOLE_MOVE_MODE:x}|{CONSOLE_VEH_ID:x})\]", x.ops)]
+    cells = {c.cell(VA_MULTIPLAYER)} | set(c.im.cells_holding(VA_MAPWIN, (".data", ".rdata")))
+    touched += [a for a in sorted(before) if any(a in c.im.dll_refs.get(k, []) for k in cells)]
+    c.check(not touched, "the block reads neither MapWin->InVehMode, This->VehID nor MultiplayerActive",
+            str([f"{_hx(a)} {c.text(a)}" for a in touched]))
+    # ... and right after the ControlTurnMove test the port loads MapWin->InVehMode to choose set_move / set_view
+    mode = None
+    for x in c.im.walk(first, 8)[1:]:
+        m = re.fullmatch(rf"(e[a-z]{{2}}), dword ptr \[(e[a-z]{{2}}) \+ 0x{CONSOLE_MOVE_MODE:x}\]", x.ops) if x.mnem == "mov" else None
+        if m:
+            d = c.reg_def(x.addr, m.group(2))
+            cm = re.fullmatch(r"e[a-z]{2}, dword ptr \[(0x[0-9a-f]+)\]", d.ops) if d.mnem == "mov" else None
+            if cm and c.im.u32(int(cm.group(1), 16) - c.im.base) == VA_MAPWIN:
+                mode = x.addr
+                break
+    if mode is None:
+        raise Fail("no load of MapWin->InVehMode right after the port's ControlTurnMove test")
+    return mode
+
+
+@recipe("at.setCenterDestRead", "ports.mapwin")
+def _(c):
+    """The hover line's entry + exit pair hides the dest-line unit (dword_6874C4) from the port for the length of one
+    call. That equals skipping the port's overlay fill and its draw_my_dest call only while the port reads the global
+    ONCE, before both, and both hang on that one value -- and while nothing else in the DLL reads it at all."""
+    fn = c.need("ports.kSetCenter")
+    ext = c.extent(fn)
+    refs = list(c.im.eng_refs.get(VA_DEST_LINE_VEH, []))
+    c.anchor("the one instruction in the whole DLL that references the engine's dest-line unit (0x6874C4): "
+             "MapWin_set_center's load of it")
+    at = c.one(refs, "code reference to engine 0x6874C4")
+    x = c.insn(at)
+    m = re.fullmatch(r"(e[a-z]{2}), dword ptr \[0x6874c4\]", x.ops) if x.mnem == "mov" else None
+    c.check(at in ext and bool(m), "it is a load, inside the port", f"{_hx(at)} {x.mnem} {x.ops}")
+    fill, dest = c.cell(VA_GRAPHICWIN_FILL), c.cell(VA_DRAW_MY_DEST)
+    fills, dests = c.cell_calls_in(fn, fill), c.cell_calls_in(fn, dest)
+    c.check(len(fills) == 1 and len(dests) == 1 and c.im.dll_refs.get(dest, []) == dests,
+            "the port makes one call through its GraphicWin_fill pointer and the DLL's only call through its "
+            "draw_my_dest pointer", f"fill {[_hx(a) for a in fills]}, draw_my_dest {[_hx(a) for a in dests]}")
+    for what, call in (("the overlay fill", fills[0]), ("draw_my_dest", dests[0])):
+        c.check(call not in c.reach_avoiding(fn, at), f"{what} is reached only through that load",
+                f"+{_hx(call)} is reachable without passing +{_hx(at)}")
+    body = c.source_fn_bodies().get("MapWin_set_center", "")
+    c.check(len(re.findall(r"\bdword_6874C4\b", body)) == 1 and
+            re.search(r"dest_veh_id\s*=\s*\*dword_6874C4\s*;\s*if\s*\(\s*dest_veh_id\s*>=\s*0", body) is not None and
+            re.search(r"if\s*\(\s*dest_veh_id\s*>=\s*0\s*\)\s*\{\s*draw_my_dest\(dest_veh_id\)", body) is not None and
+            sum(len(re.findall(r"\bdword_6874C4\b", b)) for b in c.source_fn_bodies().values()) == 1,
+            "the release source reads dword_6874C4 once, in MapWin_set_center, and makes both the overlay fill and "
+            "draw_my_dest conditional on `dest_veh_id >= 0` (a negative value skips both)")
+    return at
+
+
+@recipe("ports.kBaseWinOnStatus", "ports.rails")
+def _(c):
+    """Thinker's BaseWin_on_status: not a write_jump (so no install pair) but a rewrite of the engine's BaseWin
+    interface vtable slot, compiled inline into patch_setup -- `cmp eax, 0x41DAD0` (the slot must hold the engine's
+    handler or Thinker's) and then the store of Thinker's function into the slot."""
+    cmps = [a for a in c.im.eng_refs.get(VA_BASEWIN_ON_STATUS, [])
+            if c.insn(a).mnem == "cmp" and c.insn(a).ops.endswith(f", 0x{VA_BASEWIN_ON_STATUS:x}")]
+    c.anchor("the function patch_setup stores into the engine's BaseWin interface vtable slot 0x66A3B8, right after "
+             "its check that the slot holds the engine's BaseWin_on_status (0x41DAD0)")
+    at = c.one(cmps, "compare of a value with the engine's BaseWin_on_status address")
+    fns = []
+    for x in c.im.walk(at, 8)[1:]:
+        m = re.fullmatch(r"dword ptr \[(e[a-z]{2})\], (0x[0-9a-f]+)", x.ops) if x.mnem == "mov" else None
+        if m and (x.addr + x.size - 4) in c.im.relocs and c.im.in_text(int(m.group(2), 16) - c.im.base):
+            d = c.reg_def(x.addr, m.group(1))
+            slot = re.fullmatch(rf"{m.group(1)}, (0x[0-9a-f]+)", d.ops) if d.mnem == "mov" else None
+            cell = re.fullmatch(rf"{m.group(1)}, dword ptr \[(0x[0-9a-f]+)\]", d.ops) if d.mnem == "mov" else None
+            holds = int(slot.group(1), 16) if slot else c.im.u32(int(cell.group(1), 16) - c.im.base) if cell else None
+            if holds == VA_BASEWIN_IFACE_VTBL:
+                fns.append(int(m.group(2), 16) - c.im.base)
+    fn = c.one(fns, "store of a thinker.dll function into the vtable slot 0x66A3B8")
+    c.check(fn in c.im.entries, "the stored address is a function entry")
+    pc = c.patch_cpp()
+    c.check(len(re.findall(r"write_word\(\s*\(int32_t\)\s*&BaseWinIfaceVtbl\[0\]\s*,\s*0x0*41DAD0\s*,\s*\(int32_t\)\s*"
+                           r"BaseWin_on_status\s*\)", pc, re.I)) == 1 and
+            len(re.findall(r"\bBaseWinIfaceVtbl\b", pc)) == 3 and
+            any(re.search(r"\bBaseWinIfaceVtbl\s*=\s*\(void\*\*\s*\)\s*0x0*66A3B8\b", e["text"], re.I)
+                for _s, e in c.source_files()),
+            "patch.cpp: one write_word(&BaseWinIfaceVtbl[0], 0x41DAD0, BaseWin_on_status), the slot's only write, and "
+            "the release source's BaseWinIfaceVtbl is 0x66A3B8")
+    _thiscall(c, fn, "BaseWin_on_status", 1)
+    return fn
+
+
+def _slide_ptr(key: str, va: int, name: str):
+    @recipe(key, "ports.rails")
+    def _(c):
+        fn = c.need("ports.kBaseWinOnStatus")
+        cell = c.cell(va)
+        c.anchor(f"Thinker's own pointer to the engine's {name}: the one code-referenced dword holding 0x{va:X}")
+        c.cell_is_read_only_pointer(cell)
+        users, calls = list(c.im.dll_refs.get(cell, [])), c.cell_calls_in(fn, cell)
+        c.check(len(users) == 1 and calls == users and not c.im.eng_refs.get(va),
+                f"the pointer has ONE user in the whole DLL, a call inside Thinker's BaseWin_on_status, and no code "
+                f"holds the engine address itself: re-pointing it changes that one call and nothing else",
+                f"users {[_hx(u) for u in users]}, calls in on_status {[_hx(a) for a in calls]}, "
+                f"direct {[_hx(a) for a in c.im.eng_refs.get(va, [])]}")
+        c.check(c.source_calls(name) == 1 and c.source_calls_in("BaseWin_on_status", name) == 1 and
+                re.search(rf"\b{name}\(win, 0\)", c.source_fn_bodies().get("BaseWin_on_status", "")) is not None,
+                f"the release source calls {name} once, as `{name}(win, 0)` in BaseWin_on_status")
+        n_args = [k for k in range(4) if _arg_or_none(c, calls[0], k) is not None]
+        c.check(n_args == [0, 1], f"the call passes exactly two stack arguments (cdecl {name}(win, 0)), what the "
+                "exe's rail thunk forwards", str(n_args))
+        return cell
+    return _
+
+
+_slide_ptr("ports.kSlideShowPtr", VA_SLIDE_SHOW, "slide_show")
+_slide_ptr("ports.kSlideHidePtr", VA_SLIDE_HIDE, "slide_hide")
+# <<< END the ports region
+
+
 # ==== the run ========================================================================================================
 #: table keys that are internal (helpers, witnesses folded into aivis.BytesAtT) -> not emitted as table entries
 def _internal(key: str) -> bool:
@@ -3429,12 +6927,14 @@ def _internal(key: str) -> bool:
 
 
 #: the witnesses uimod checks with BytesAtT (folded into one list, like the C++)
-BYTES_AT_T = {"aivis.fix2": ["w.bombScanArgs", "aivis.kPillageWitness"],
+BYTES_AT_T = {"aivis.fix2": ["w.bombScanArgs", "aivis.kPillageWitness", "w.bombDefendArg", "w.bombDefendTest",
+                             "w.bombDefendOwner", "w.bombDefendFirer"],
               "aivis.fix3": ["w.destroySkipArgs", "w.destroyZeroFlags", "w.nerveSite", "w.nerveJoin", "w.nerveJoinNext"],
               "aivis.fix4": ["w.askSite", "w.askJne", "w.askCancel", "w.bf2AtkIdStore", "w.bf2CombatTypeLoad",
                              "w.bf2DefUnitWord", "w.bf2MapWinOwnerStore", "w.bf2AtkFactionStore"],
               "aivis.fix1": ["w.revealSite", "w.bf2AtkIdStore", "w.askSite", "w.revealAtkIdLoad", "w.revealDefFactionLoad"],
-              "aivis.netsync": ["w.bf2AtkIdStore", "w.netRevealOldVis", "w.netRevealStore"]}
+              "aivis.netsync": ["w.bf2AtkIdStore", "w.netRevealOldVis", "w.netRevealStore"],
+              "aivis.route": ["w.pathFindOcc1", "w.pathFindOcc2", "w.pathMoveOcc"]}
 
 
 @dataclass
@@ -3446,6 +6946,22 @@ class Run:
     ok: bool
     lens: dict = field(default_factory=dict)      # length key -> every valid length (comparison only)
     context: dict = field(default_factory=dict)   # head key -> the 16 entry bytes (comparison only)
+    #: the game files the run read, by MD5 ([{"what", "md5"}], Ctx.engine_dead_sites): empty when the dead-body
+    #: measurement was not consulted, and then the run did not depend on the game folder at all
+    game_files: list = field(default_factory=list)
+    #: the measurement was consulted and a file it needs was absent or not accepted: what thinker_overlap said of it
+    game_files_refused: str = ""
+    #: () for a whole run. A FILTERED run (resolve(groups=...)) names its groups here: `items` then holds only what
+    #: ran (the groups' recipes and everything they asked for), `table` is empty, and write() refuses it
+    partial: tuple = ()
+    #: route_source() of the release source the run read ({} without one): diff_kind compares it with the previous pin's
+    route_source: dict = field(default_factory=dict)
+    #: arty_source() of the release source the run read ({} without one): the same, for the counter-battery guard
+    arty_source: dict = field(default_factory=dict)
+
+
+class FilteredRunError(Exception):
+    """A filtered run met something it cannot answer the way a whole run does (see resolve)."""
 
 
 def source_version(src: Path | None) -> str | None:
@@ -3474,22 +6990,37 @@ def rulings_for(md5: str, rulings: str | None) -> tuple[str, bool]:
 
 
 def resolve(dll: Path, src: Path | None, rulings: str | None = None, version: str | None = None,
-            im: TI.Image | None = None) -> Run:
+            im: TI.Image | None = None, groups: tuple[str, ...] | None = None) -> Run:
+    """Run every recipe on one build. The result is a table only when everything that is needed was found.
+
+    `groups` (a FILTERED run, for a test that asks about one group on a mutated image): run only the recipes of the
+    named groups -- exact names, `aivis` does not take `aivis.route` with it -- plus their dependency closure: a
+    recipe that asks for a key outside the selection (Ctx.need) brings that key's recipe in, and so on. Every item
+    of a filtered run is what the whole run finds for that key (the same recipe, given the same items it asked
+    for); what it does NOT say is anything about the keys it left out, so it is never a table: `partial` names the
+    groups, `table` is empty, `ok` speaks for the items that ran, and write() refuses it. A recipe that reads a side
+    value (`c.got["_..."]`) whose writer it never asked for raises FilteredRunError instead of failing its item."""
     im = im or TI.load(dll)
     rulings, inherited = rulings_for(im.md5, rulings)
     c = Ctx(im, src)
     c.src_version = source_version(src)
     c.version = version or c.src_version
-    groups = RULINGS[rulings]["groups"]
     downs = {g: (f"INHERITED from {rulings}, the owner must confirm it for this build: {why}" if inherited else why)
-             for g, why in groups.items()}
+             for g, why in RULINGS[rulings]["groups"].items()}
     for g, since in GROUP_SINCE.items():
         if c.version and _ver(c.version) < _ver(since):
             downs[g] = f"not part of this build's pin: uimod's {g} group was written for {since} and later"
     done: dict[str, Item] = {}
     todo = list(RECIPES)
+    chosen: set[str] | None = None
+    if groups is not None:
+        every = {g for _, g, _ in RECIPES}
+        if not groups or set(groups) - every:
+            raise ValueError(f"resolve(groups={groups!r}): the groups are {sorted(every)}")
+        chosen = {k for k, g, _ in RECIPES if g in groups}
+        todo = [r for r in RECIPES if r[0] in chosen]
     while todo:
-        later = []
+        later, asked = [], set()
         for key, group, f in todo:
             c.anchors, c.checks = [], []
             it = Item(key, group)
@@ -3498,8 +7029,10 @@ def resolve(dll: Path, src: Path | None, rulings: str | None = None, version: st
                 v = f(c)
                 it.value, it.ok = v, True
                 c.got[key] = v
-            except Pending:
+            except Pending as e:
                 later.append((key, group, f))
+                if chosen is not None and e.args and e.args[0] not in chosen:
+                    asked.add(e.args[0])                   # (need() raises Pending for a known recipe key only)
                 continue
             except Absent as e:
                 it.ok, it.value = True, None
@@ -3509,18 +7042,34 @@ def resolve(dll: Path, src: Path | None, rulings: str | None = None, version: st
                 it.why = str(e)
                 c.fail_why[key] = str(e)
             except Exception as e:   # a recipe bug is a failure too, never a silent pass
+                if chosen is not None and isinstance(e, KeyError) and e.args and str(e.args[0]).startswith("_"):
+                    raise FilteredRunError(f"{key} read the side value {e.args[0]!r}, which no recipe it asked for "
+                                           f"wrote: a run filtered to {groups} cannot answer for it") from e
                 it.why = f"{type(e).__name__}: {e}"
                 c.fail_why[key] = it.why
             it.anchor, it.check = " / ".join(c.anchors), " / ".join(c.checks)
             it.shown = _shown(c, it.value) if it.ok else ""
             done[key] = it
+        if asked:                            # a filtered run: bring in what was asked for, in the recipes' order
+            chosen |= asked
+            waiting = {k for k, _, _ in later} | asked
+            todo = [r for r in RECIPES if r[0] in waiting]
+            continue
         if len(later) == len(todo):
             for key, group, f in later:      # a dependency cycle: report, never loop
                 done[key] = Item(key, group, why="dependency cycle")
                 c.fail_why[key] = "dependency cycle"
             break
         todo = later
-    items = [done[k] for k, _, _ in RECIPES]
+    items = [done[k] for k, _, _ in RECIPES if k in done]
+    if chosen is not None:
+        build = {"dll": str(dll), "md5": im.md5, "stamp": im.stamp, "size_of_image": im.size_of_image,
+                 "version": c.version, "rulings": rulings, "rulings_inherited": inherited}
+        stood = {it.key: it.stood_down for it in items if it.stood_down and not _internal(it.key)}
+        run = Run(build, items, {}, stood, all(it.ok for it in items if not it.stood_down), partial=tuple(groups))
+        run.lens, run.context = dict(c.lens), dict(c.context)
+        run.game_files, run.game_files_refused = [dict(g) for g in c.game_files], c.game_files_refused
+        return run
     table, stood = {}, {}
     for it in items:
         if _internal(it.key):
@@ -3537,8 +7086,8 @@ def resolve(dll: Path, src: Path | None, rulings: str | None = None, version: st
             continue
         for k in keys:
             v = c.got.get(k)
-            if v is None:
-                continue
+            if v is None or (k in done and done[k].stood_down):
+                continue                               # Absent, or another group's witness that group stood down
             v = v if k != "aivis.kPillageWitness" else {"rva": v, "bytes": c.span(v, 1)}
             named[k.split(".")[-1]] = v
             if v not in w:
@@ -3550,7 +7099,10 @@ def resolve(dll: Path, src: Path | None, rulings: str | None = None, version: st
     build = {"dll": str(dll), "md5": im.md5, "stamp": im.stamp, "size_of_image": im.size_of_image,
              "version": c.version, "rulings": rulings, "rulings_inherited": inherited}
     run = Run(build, items, table if ok else {}, stood, ok)
+    run.route_source = dict(route_source(c)) if src is not None else {}
+    run.arty_source = dict(arty_source(c)) if src is not None else {}
     run.lens, run.context = dict(c.lens), dict(c.context)
+    run.game_files, run.game_files_refused = [dict(g) for g in c.game_files], c.game_files_refused
     return run
 
 
@@ -3577,7 +7129,14 @@ def _shown(c: Ctx, v) -> str:
 from thinker_pin_truth import from_json, to_json  # noqa: E402  (one JSON convention for the truth and the table)
 
 
+def _whole(run: Run) -> None:
+    """A filtered run holds some groups' items and no table: it has no report and no table document."""
+    if run.partial:
+        raise ValueError(f"a run filtered to {run.partial} is not a table and is not written")
+
+
 def report_md(run: Run, prev: dict | None = None) -> str:
+    _whole(run)
     b = run.build
     out = [f"# thinker.dll re-pin report: Thinker Mod v{b['version']}", "",
            f"- DLL: `{Path(b['dll']).name}`  MD5 `{b['md5']}`",
@@ -3586,6 +7145,7 @@ def report_md(run: Run, prev: dict | None = None) -> str:
            + (" -- **INHERITED from another build: the owner must confirm every stand-down below for this build**"
               if b.get("rulings_inherited") else ""),
            f"- Result: **{'OK: every site found exactly once and second-checked' if run.ok else 'FAILED: no table written'}**",
+           "- Game files read: " + _game_files_line(run),
            ""]
     fails = [it for it in run.items if not it.ok and not it.stood_down]
     if fails:
@@ -3611,6 +7171,19 @@ def report_md(run: Run, prev: dict | None = None) -> str:
     return "\n".join(out) + "\n"
 
 
+def _game_files_line(run: Run) -> str:
+    """The report's account of what the run read from the game folder (Run.game_files / game_files_refused)."""
+    files = run.game_files
+    if run.game_files_refused:
+        return ("**REFUSED.** The dead-body measurement was consulted (a port is installed at only some of its engine "
+                "call sites) and could not be made: " + _md(run.game_files_refused))
+    if not files:
+        return ("none (the dead-body measurement was not consulted: no port is installed at only some of its engine "
+                "call sites, so this run did not depend on the game folder)")
+    return ("for the dead-body measurement (a port installed at only some of its engine call sites), each accepted "
+            "by its hash: " + "; ".join(f"{g['what']}, md5 `{g['md5']}`" for g in files))
+
+
 def _short(v) -> str:
     s = json.dumps(v)
     return f"`{s if len(s) <= 60 else s[:57] + '...'}`"
@@ -3621,11 +7194,14 @@ def _md(s: str) -> str:
 
 
 def table_doc(run: Run) -> dict:
+    _whole(run)
     return {"_doc": "Generated by work/scripts/thinker_resolve.py; review with the .md report beside it. The pinned "
                     "build's table is uimod.dll's source of thinker.dll offsets: work/scripts/thinker_pin_header.py "
                     "writes src/uimod/src/thinker_pin.h from it.",
             "build": to_json({k: v for k, v in run.build.items() if k != "dll"}),
-            "table": to_json(run.table), "stood_down": run.stood_down}
+            "table": to_json(run.table), "stood_down": run.stood_down,
+            # not part of the table: which game files the run read (Run.game_files); [] = none, and no dependence
+            "game_files_read": [dict(g) for g in run.game_files]}
 
 
 def _atomic(path: Path, text: str) -> None:
@@ -3659,6 +7235,7 @@ def claim(out: Path, version: str | None, md5: str) -> Path:
 
 
 def write(run: Run, out: Path, prev: dict | None = None) -> None:
+    _whole(run)
     out.mkdir(parents=True, exist_ok=True)
     js = claim(out, run.build["version"], run.build["md5"])
     if run.ok:
@@ -3692,11 +7269,47 @@ def diff_kind(prev: dict, run: Run) -> list[str]:
         out.append(f"witness bytes no longer present: {x}")
     for x in sorted(wb - wa):
         out.append(f"witness bytes new: {x}")
-    return out
+    return out + source_guard_changes(prev, run)
+
+
+def guard_changes(prev: dict, run: Run, guard: str) -> list[str]:
+    """One source guard's line: the bodies it names that are not the previous pin's, when that pin holds the guard's
+    group. A run without a source cannot say, and says so."""
+    table_name, run_field, since, why = SOURCE_GUARDS[guard]
+    table, pinned = globals()[table_name], globals()[table_name + "_PINNED"]
+    since = since or GROUP_SINCE[guard]
+    names = ", ".join(n for ns in table.values() for n in ns)
+    was = pinned.get("v" + prev["build"]["version"])
+    if was is None:
+        if _ver(prev["build"]["version"]) < _ver(since):
+            return []                                         # that pin held no such group: nothing to compare with
+        return [f"`{guard}` source: v{prev['build']['version']}'s pin holds the {'route' if guard == ROUTE else 'guarded'} "
+                f"group, but no {'route' if guard == ROUTE else 'guarded'} source is recorded for it ({table_name}_PINNED: "
+                "its re-pin did not record its build): nothing to compare with, so a person must read the release's diff "
+                "of " + names + " before this table is pinned (README step 3)"]
+    got = getattr(run, run_field)
+    if not got:
+        return [f"`{guard}` source: not compared with v{prev['build']['version']}'s (this run read no release source): "
+                "a person must read the diff of " + names]
+    moved = [n for n in got if got[n] != was.get(n)]
+    if not moved:
+        return []
+    return [f"`{guard}` source: {', '.join(moved)} changed since v{prev['build']['version']} ({why}): a person must read "
+            "the release's diff of these bodies before this table is pinned (README step 3)"]
+
+
+def route_source_changes(prev: dict, run: Run) -> list[str]:
+    """The route-finder's stopping rule (ROUTE_SOURCE): guard_changes for the route guard."""
+    return guard_changes(prev, run, ROUTE)
+
+
+def source_guard_changes(prev: dict, run: Run) -> list[str]:
+    """Every source guard's line, the route guard first."""
+    return [ln for g in SOURCE_GUARDS for ln in guard_changes(prev, run, g)]
 
 
 # ---- comparison with a hand table (thinker_pin_truth.py) ----------------------------------------------------------
-PATTERN_KEYS = {"aivis.kOrderVehPrologue", "aivis.kThinkerAirdropPrologue"}
+PATTERN_KEYS = {"aivis.kOrderVehPrologue", "aivis.kThinkerAirdropPrologue", "aivis.kModEnemyVehPrologue"}
 HEAD_KEYS = {"aivis.kZocAnyHead", "aivis.kZocVehHead", "aivis.kZocSeaHead"}
 
 
@@ -3806,6 +7419,13 @@ def main(argv=None) -> int:
         if dv != [sv]:
             raise ValueError(f"the DLL says Thinker Mod v{dv} and the source says v{sv}: not the same release; nothing "
                              "written")
+        import thinker_source_pin as SP
+        if f"v{sv}" in SP.RELEASES:
+            bad = SP.release_problem(Path(a.src), f"v{sv}")
+            if bad:
+                raise ValueError(bad)
+        else:
+            print(f"note: v{sv} is no pinned release (RELEASES in thinker_source_pin.py): the source is taken as it is")
         rulings_for(im.md5, a.rulings)      # refuse an unknown build without --rulings BEFORE touching the output
         claim(Path(a.out), sv, im.md5)      # refuse / clear BEFORE any work
         run = resolve(Path(a.dll), Path(a.src), a.rulings, im=im)
@@ -3813,6 +7433,8 @@ def main(argv=None) -> int:
         print(f"refused: {e}", file=sys.stderr)
         return 2
     write(run, Path(a.out), prev)
+    for ln in source_guard_changes(prev, run) if prev is not None else []:
+        print(f"READ BEFORE PINNING: {ln}")
     for it in run.items:
         if not it.ok and not it.stood_down:
             print(f"FAIL {it.key}: {it.why}", file=sys.stderr)

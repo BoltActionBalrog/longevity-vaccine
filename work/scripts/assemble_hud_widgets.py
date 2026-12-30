@@ -228,91 +228,13 @@ for name, off, site, plen, a, disp, tail in NJ:
       consume + a + (disp + "\n" if disp else "") + tail)
 
 # ---------- J ----------
-import scaling_laws as _SL
-NAT = [_SL.hud_boxframe_table_row(site) for site in _SL.HUD_BOXFRAME_NAT]   # the law module owns the table (F32:
-#   a HUD_BOXFRAME_MIRROR_SITES row carries its x edges negated = "mirror grid"; the split test reads l unsigned)
-TABLE_OFF = 0x5600
-RECT_OFF  = 0x5720           # g_hud_rect (16B, J scratch)
+# thunk_hud_boxframe and g_hud_nat_table: SUPERSEDED (v5, 2026-12-28, the HUD border audit P8 / P9) -- their source is
+# assemble_hud_box_frames.py (table g_hud_box_tbl, law scaling_laws.hud_boxframe_rect / hud_box_rects); v4's per-edge
+# floor table lived here.  This script no longer emits either; g_hud_rect / g_hud_rect2 stay its scratch.
+RECT_OFF  = 0x5720           # g_hud_rect (16B, J scratch; thunk_hud_boxframe v5 still writes it, K reads it)
 RECT2_OFF = 0x5730           # g_hud_rect2 (16B, K scratch)
-TBL, TBL_END = P + TABLE_OFF, P + TABLE_OFF + 20 * len(NAT)
 RECT, RECT2 = P + RECT_OFF, P + RECT2_OFF
 FC_RECT, FC_EXACT, HOLLOW_FLAT = 0xA0D010, 0xA0E554, 0xA0C140
-SPLIT = _SL.HUD_BOX5_SPLIT_NATIVE   # law hud_boxframe_rect: shared box-5 painters (0x45910D/0x4564A7) reach
-P1_ENTRY = TBL + 20 * [e[0] for e in NAT].index(_SL.HUD_BOX5_RIGHT_PANEL_SITE)   # here with EITHER panel's rect
-
-T("thunk_hud_boxframe", 0x5740, 0xE0, f"""
-    cmp ecx, {HUD1:#x}
-    je h
-    cmp ecx, {HUD2:#x}
-    je h
-nat: add esp, 4
-    push ecx
-    push ebx
-    push ebp
-    push esi
-    push edi
-    push 0x5E2DD8
-    ret
-h:  mov eax, dword ptr [{G_:#x}]
-    cmp eax, 16
-    jle nat
-    push esi
-    push edi
-    mov edx, dword ptr [esp+0xC]
-    mov esi, {TBL:#x}
-lp: cmp dword ptr [esi], edx
-    je hit
-    add esi, 20
-    cmp esi, {TBL_END:#x}
-    jb lp
-    mov esi, dword ptr [esp+0x10]
-    jmp stage
-hit: mov edi, dword ptr [esp+0x10]
-    mov edi, dword ptr [edi]
-    shl edi, 4
-    imul edx, eax, {SPLIT}
-    cmp edi, edx
-    jle sc
-    cmp dword ptr [esi+4], {SPLIT}
-    ja sc
-    mov esi, {P1_ENTRY:#x}
-sc: push ecx
-    add esi, 4
-    mov edi, {RECT:#x}
-    mov ecx, 4
-l2: mov edx, dword ptr [esi]
-    imul edx, eax
-    sar edx, 4
-    jns l3
-    neg edx
-    cmp ecx, 2
-    jne l3
-    dec edx
-l3: mov dword ptr [edi], edx
-    add esi, 4
-    add edi, 4
-    loop l2
-    pop ecx
-    mov esi, {RECT:#x}
-stage: push ecx
-    push esi
-    push edi
-    mov edi, {FC_RECT:#x}
-    mov ecx, 4
-    .byte 0xF3, 0xA5
-    pop edi
-    pop esi
-    pop ecx
-    mov dword ptr [{FC_EXACT:#x}], 1
-    push dword ptr [esp+0x14]
-    push esi
-    call {HOLLOW_FLAT:#x}
-    mov dword ptr [{FC_EXACT:#x}], 0
-    pop edi
-    pop esi
-    add esp, 4
-    ret 8
-""")
 
 # ---------- K ----------
 T("thunk_hud_cellring", 0x5820, 0x80, f"""
@@ -472,12 +394,7 @@ for name, (off, budget, asm) in sorted(L.items(), key=lambda kv: kv[1][0]):
     assert len(b) <= budget, name
     out[name] = (off, b)
 
-tbl = b""
-for e in NAT:
-    for v in e:
-        tbl += v.to_bytes(4, "little", signed=True)
-print(f"OK  g_hud_nat_table            @0x{TABLE_OFF:04X} len={len(tbl)}")
-out["g_hud_nat_table"] = (TABLE_OFF, tbl)
+# g_hud_nat_table: assemble_hud_box_frames.py (v5) -- see J.
 
 print()
 for name, (off, b) in sorted(out.items(), key=lambda kv: kv[1][0]):

@@ -36,6 +36,7 @@ import thinker_data as td     # noqa: E402
 import version as ver         # noqa: E402
 import installer_exit as ix   # noqa: E402
 from conftest import _missing  # noqa: E402  (a skip, or a FAILURE under LONGEVITY_REQUIRE_E2E: audit-k LOW-4)
+from conftest import no_pause_for  # noqa: E402
 
 TS = ver.THINKER_SUPPORTED_VERSION      # the pinned Thinker build as the player reads it
 
@@ -2373,13 +2374,15 @@ def _locked(p: Path, kind: str):
         k32.FreeLibrary(h)
 
 
-def _uninstall_in_process(g: Path, bypass_check: bool = False) -> str:
+def _uninstall_in_process(g: Path, bypass_check: bool = False, held: Path = None) -> str:
     """'UNINSTALL COMPLETE' / 'UNINSTALL INCOMPLETE' / 'NOT STARTED' / 'FAILED' (raised part-way)."""
     import types
     import install as inst
     import preflight as pfm
     inst._load_modules()
     real = pfm.change_blocker, getattr(pfm, "read_only_reason", None), getattr(pfm, "probe", None)
+    pause = pfm._pause_before_retry
+    pfm._pause_before_retry = no_pause_for(pfm, held)
     if bypass_check:
         pfm.change_blocker = lambda p, rename_only=False: ""
         pfm.read_only_reason = lambda p: ""
@@ -2394,6 +2397,7 @@ def _uninstall_in_process(g: Path, bypass_check: bool = False) -> str:
         return "FAILED"
     finally:
         pfm.change_blocker, pfm.read_only_reason, pfm.probe = real
+        pfm._pause_before_retry = pause
         inst._VERDICT = None
 
 
@@ -2492,7 +2496,7 @@ def test_the_uninstall_check_refuses_exactly_when_the_run_would_fail(_thinker_in
     try:
         before = _tree(g)                       # hashed outside the lock: an exclusive hold refuses the test's
         with (_locked(g / locked, kind) if locked else contextlib.nullcontext()):    # reads too
-            outcome = _uninstall_in_process(g)
+            outcome = _uninstall_in_process(g, held=g / locked if locked else None)
             spread = read_only_files()
         after = _tree(g)
         assert outcome != "FAILED", (state, locked, kind, "the check let a part-way failure through")

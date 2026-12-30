@@ -426,8 +426,8 @@ FARMORB_SBC_OFF = 0xC760     # detour @0x40F8A3 (5B mov ecx) pre core call 0x40F
 RSP_RECT = 0x6E81B4          # BaseWin_g+0x40B8C rcRspPanel [l,t,r,b] -- READ-ONLY (shared: TutWin + click tooltip)
 SUPP_RESUME = 0x470BFB       # the mode-2 block's own JMP target in MapWin_init_2
 SUPPRECT_OFF = 0xEC60        # free tail after g_staple_scratch (ends 0xEC5F)
-SUPPRECT_END = 0xECD0        # thunk_hud_arrowseeds starts here (166B; then
-                             # supsb_dragfix 0xED80+20, sb_dragfree 0xEE40+21)
+SUPPRECT_END = 0xECD0        # budget end (thunk_hud_arrowseeds v1 sat at 0xECD0..0xED75 until 2026-12-28 --
+                             # v2 moved to 0x38C20, the slot is free; then supsb_dragfix 0xED80+20, sb_dragfree 0xEE40+21)
 
 # ---- slice 10 (2026-07-27: box_2 outline polish + pop-number box pads) ----
 # Laws: scaling_laws.box2_ring_rects (K = stroke_width, inward rings) /

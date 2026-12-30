@@ -23,7 +23,8 @@ pytest.importorskip("keystone")
 pytest.importorskip("unicorn")
 pytest.importorskip("pefile")
 
-from unicorn import UC_ARCH_X86, UC_MODE_32, UC_HOOK_CODE, Uc  # noqa: E402
+from unicorn import UC_ARCH_X86, UC_MODE_32, Uc  # noqa: E402
+from emu_watch import WatchSet, hook_at  # noqa: E402
 from unicorn.x86_const import (  # noqa: E402
     UC_X86_REG_EAX, UC_X86_REG_EBP, UC_X86_REG_EBX, UC_X86_REG_ECX, UC_X86_REG_EDI, UC_X86_REG_EDX,
     UC_X86_REG_EFLAGS, UC_X86_REG_EIP, UC_X86_REG_ESI, UC_X86_REG_ESP,
@@ -83,13 +84,12 @@ class Emu:
         uc.mem_write(AR.ART_FRAME_ROWS, ar["t_art_frame_rows"][1])
         uc.mem_write(AC.G, g.to_bytes(4, "little", signed=True))
         stubs = dict(stubs or {})
-        self.landings = set(a for a in ENGINE_LANDINGS if a not in stubs)
+        self.landings = WatchSet(uc, self._hook, (a for a in ENGINE_LANDINGS if a not in stubs))
         for a in ENGINE_LANDINGS:
             uc.mem_write(a, stubs.get(a, b"\xf4"))
         self.calls = []          # (addr, esp, stack dwords)
-        self.stub_addrs = set(stubs)
+        self.stub_addrs = WatchSet(uc, self._hook, stubs)
         self.stopped_at = None
-        uc.hook_add(UC_HOOK_CODE, self._hook)
 
     def _hook(self, uc, addr, size, ud):
         if addr in self.landings:
@@ -687,7 +687,7 @@ def test_cw_enter_bracket():
     def probe(uc, addr, size, ud):
         if addr == AC.CW_EXEC_RESUME:
             flag_seen.append(e.r32(AC.G_COUNCIL_ACTIVE))
-    e.uc.hook_add(UC_HOOK_CODE, probe)
+    hook_at(e.uc, (AC.CW_EXEC_RESUME,), probe)
     land = e.run(VA["thunk_cw_enter"], regs={"ecx": AC.CWIN, "ebp": 0xB0B0B0B0}, stack=[RET_SITE, 0x1A, 0x2B])
     assert land == RET_SITE and e.reg("esp") == SP0 + 4 + 8 and e.reg("eax") == 0x42
     assert e.reg("ebp") == 0xB0B0B0B0                                         # the caller's frame pointer survives

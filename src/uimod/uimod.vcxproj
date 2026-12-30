@@ -112,6 +112,7 @@
     <ClCompile Include="src\thinkercompat.cpp" />
     <ClCompile Include="src\thinkeraivis.cpp" />
     <ClCompile Include="src\thinkertext.cpp" />
+    <ClCompile Include="src\thinkerport.cpp" />
     <ClCompile Include="src\thinkerversion.cpp" />
     <ClCompile Include="src\interludekey.cpp" />
     <ClCompile Include="src\lanjoin.cpp" />
@@ -148,6 +149,7 @@
     <ClInclude Include="src\coastclip.h" />
     <ClInclude Include="src\coastclip_core.h" />
     <ClInclude Include="src\pslabel_core.h" />
+    <ClInclude Include="src\edgescroll_core.h" />
     <ClInclude Include="src\pracxfocus_core.h" />
     <ClInclude Include="src\netsync.h" />
     <ClInclude Include="src\netsync_core.h" />

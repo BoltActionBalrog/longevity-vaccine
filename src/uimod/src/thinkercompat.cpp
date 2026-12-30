@@ -33,6 +33,7 @@
 #include "thinkersites_core.h"   // SiteMatches / DestsPresent / MinImm32 / Plan
 #include "thinkerchain_core.h"   // Decide / BuildImage / Witness: the chained sites
 #include "thinkerversion.h"   // the ONE detection: ThinkerPresent / ThinkerOnPin / ThinkerImageRange
+#include "thinkerport.h"      // ThinkerSlidePointers: the base screen's slide rails under Thinker's own BaseWin_on_status
 #include "thinkerlive.h"      // ReadLabel: Thinker's MOD_VERSION, read only inside thinker.dll
 #include "update.h"           // UpdateIniPathW: the developer switch
 #include "uimodlog.h"
@@ -251,6 +252,48 @@ int UndoThinkerCall(const Undo& u)
     return 1;
 }
 
+// The base screen's slide rails (patches.yaml group basewin_slide_rails) under a Thinker that runs its own
+// BaseWin_on_status (5.6.2 on). The two baked call sites sit in the ENGINE's function, which that Thinker never
+// enters; its own function makes the same two calls -- slide_show(win, 0) / slide_hide(win, 0), the same window --
+// through its own pointers to the engine's functions. Both pointers are re-pointed at the same two rail thunks, on
+// the pinned build only (the pointers' places are measured there), and only in an exe that was baked with the
+// rails: our call at both dead sites and both thunks' first bytes. Every way the rails are NOT in force under a
+// Thinker that runs its own handler is a line in the player's log, with its cause.
+// Returns ThinkerSlidePointers' answer; 0 also when nothing was asked of it.
+int InstallSlideRails()
+{
+    if (!ThinkerOwnsBaseStatusHandler()) {
+        Dbg("[uimod] thinker: slide rails: no thinker.dll function is in the base screen's handler slot -> the baked "
+            "call sites run\n");
+        return 0;
+    }
+    if (!ThinkerOnPin()) {
+        Log("[uimod] thinker: slide rails NOT restored: this Thinker Mod build runs its own base screen handler and is "
+            "not the supported build -> its slide pointers are left alone; the base screen slides with unscaled rails\n");
+        return 0;
+    }
+    for (const Rail& r : kSlideRails) {
+        if (memcmp(At(r.site_va), r.ours, sizeof r.ours) == 0 &&
+            memcmp(At(r.thunk.va), r.thunk.bytes, sizeof r.thunk.bytes) == 0) continue;
+        Log("[uimod] thinker: slide rails: %s @ 0x%08X or its thunk is not baked into this exe -> Thinker's slide pointers "
+            "are left alone\n", r.id, r.site_va);
+        return 0;
+    }
+    const int r = ThinkerSlidePointers(At(kSlideRails[kRailShow].thunk.va), At(kSlideRails[kRailHide].thunk.va));
+    if (r > 0)
+        Dbg("[uimod] thinker: slide rails: Thinker runs its own BaseWin_on_status -> its slide_show / slide_hide pointers "
+            "now enter our rail thunks 0x%08X / 0x%08X (the baked call sites 0x%08X / 0x%08X are dead code under it)\n",
+            kSlideRails[kRailShow].thunk.va, kSlideRails[kRailHide].thunk.va, kSlideRails[kRailShow].site_va,
+            kSlideRails[kRailHide].site_va);
+    else
+        Log("[uimod] thinker: slide rails NOT restored: %s -> the base screen slides with unscaled rails\n",
+            r == -1 ? "the function in the base screen's handler slot is not the supported build's BaseWin_on_status"
+            : r == -2 ? "Thinker's slide pointers do not hold the engine's slide_show / slide_hide"
+            : r == -3 ? "Windows refused a write to Thinker's slide pointers (both are as they were)"
+                      : "the handler slot changed while it was read");
+    return r;
+}
+
 } // namespace
 
 // Both answers come from the startup check's one detection (thinkerversion.cpp). A thinker.dll that attaches later
@@ -291,12 +334,17 @@ void ThinkerChainWitness()
     }
 }
 
-void ThinkerChainWitnessUnavailable()
+void ThinkerChainWitnessUnavailable(bool thinkersHandler)
 {
     for (uint32_t i = 0; i < kNumChains; ++i) {
         if (!g_chained[i]) continue;
-        UimodLog("[uimod] thinker: witness unavailable: the base screen's leave hook (rowarrowfix) is not installed -> "
-                 "whether the chains run is not logged\n");
+        if (thinkersHandler)
+            UimodLog("[uimod] thinker: witness unavailable under this Thinker build: it runs its own base screen "
+                     "handler, so the leave hook the witness reports from (rowarrowfix) is not installed -> whether "
+                     "the chains run is not logged\n");
+        else
+            UimodLog("[uimod] thinker: witness unavailable: the base screen's leave hook (rowarrowfix) is not installed "
+                     "-> whether the chains run is not logged\n");
         return;
     }
 }
@@ -444,6 +492,7 @@ void InstallThinkerCompat()
     }
     Log("[uimod] thinker: %d site(s) applied, %d already ours, %d failed; %d chain(s) installed, %d failed; %d Thinker call(s) undone, %d failed\n",
         applied, already, failed, chained, chainFailed, undone, undoFailed);
+    if (present) InstallSlideRails();                        // any build: off the pin it says what is not in force
 
     // The one failure the game cannot run with: a baked sibling site fills 2 MB of the buffer this size allocates, so
     // a smaller size is a heap overrun whenever that code runs -- not something a player avoids by staying out of one

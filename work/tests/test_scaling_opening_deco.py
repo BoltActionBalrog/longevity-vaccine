@@ -86,7 +86,7 @@ def pristine(bak_bytes) -> bytes:
 
 @lru_cache(maxsize=None)
 def _image(data: bytes):
-    pe = pefile.PE(data=data)
+    pe = pefile.PE(data=data, fast_load=True)     # sections only: every mutant is a new image to map
     ib = pe.OPTIONAL_HEADER.ImageBase
     img = bytes(pe.get_memory_mapped_image())
     size = (max(len(img), pe.OPTIONAL_HEADER.SizeOfImage) + 0xFFF) & ~0xFFF

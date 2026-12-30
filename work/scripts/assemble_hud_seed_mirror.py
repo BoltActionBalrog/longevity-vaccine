@@ -137,7 +137,9 @@ def seedtable_template() -> str:
 WORLD, DETAIL = HUD_MAP_BTN_FIELDS
 assert DETAIL - WORLD == 0x10
 SEAM = 960 - 958                                          # vanilla DETAIL.l - WORLD.r
-SENT = {0xDEADBE00: "{abs32:g_popup_scale_num}", 0xDEADBE10: "{abs32:t_hud_mi_square}"}
+# 2026-12-28 (HUD border audit P10): the tail pushes t_hud_plates (assemble_hud_box_frames.py), which pushes
+# t_hud_mi_square: seedscale -> t_hud_btnpair -> t_hud_plates -> t_hud_mi_square -> Buffer_load_pcx.
+SENT = {0xDEADBE00: "{abs32:g_popup_scale_num}", 0xDEADBE10: "{abs32:t_hud_plates}"}
 BTNPAIR_ASM = f"""
     pushfd
     pushad

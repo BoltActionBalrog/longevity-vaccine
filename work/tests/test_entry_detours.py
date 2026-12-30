@@ -169,7 +169,7 @@ def test_pracx_hook_tables_leave_the_head_alone(need_local, name):
 
 
 @pytest.mark.parametrize("name", sorted(DETOURS))
-def test_no_thinker_or_bake_write_inside_the_head(need_local, baked_exe, bak_path, name):
+def test_no_thinker_or_bake_write_inside_the_head(need_local, baked_exe, bak_path, name, thinker_clone):
     entry, head, _, _ = DETOURS[name]
     n = len(bytes.fromhex(head))
     need_local(T.THINKER_SRC / "patch.cpp", "the Thinker source clone (refs/thinker)")
@@ -181,7 +181,7 @@ def test_no_thinker_or_bake_write_inside_the_head(need_local, baked_exe, bak_pat
     assert T.Image(baked_exe).rd(entry, n) == bytes.fromhex(head), f"our bake writes inside {name}'s head"
 
 
-def test_thinker_reaches_the_callees_through_its_pointers(need_local):
+def test_thinker_reaches_the_callees_through_its_pointers(need_local, thinker_clone):
     src = need_local(T.THINKER_SRC / "game.cpp", "the Thinker source clone (refs/thinker)").read_text(encoding="utf-8")
     eng = (T.THINKER_SRC / "engine.cpp").read_text(encoding="utf-8")
     turn = (T.THINKER_SRC / "gameturn.cpp").read_text(encoding="utf-8")
@@ -217,7 +217,7 @@ def test_music_stop_rides_the_entry_not_desktop_close():
 
 
 @pytest.mark.parametrize("site", [0x51C5D4, 0x51543C])
-def test_the_non_start_desktop_init_calls_are_engine_calls_nobody_else_writes(need_local, baked_exe, bak_path, site):
+def test_the_non_start_desktop_init_calls_are_engine_calls_nobody_else_writes(need_local, baked_exe, bak_path, site, thinker_clone):
     """prefs.cpp re-points these two E8s (desktop_init calls that are not a game start) at WrapDesktopInitNotStart."""
     need_local(T.THINKER_SRC / "patch.cpp", "the Thinker source clone (refs/thinker)")
     img, baked = T.Image(bak_path), T.Image(baked_exe)
@@ -228,7 +228,7 @@ def test_the_non_start_desktop_init_calls_are_engine_calls_nobody_else_writes(ne
         assert not (w.addr < site + 5 and site < w.addr + max(T.footprint(w, img), 1)), w
 
 
-def test_thinker_56_builds_the_preferences_through_prefwin_build(need_local):
+def test_thinker_56_builds_the_preferences_through_prefwin_build(need_local, thinker_clone):
     """Thinker 5.6's own desktop_init (it replaces the engine's) calls PrefWin_init = 0x48D840 through its pointer, so
     the entry detour sees that build too. Source, and the official binary: a .data dword holding 0x48D840 and a
     `call [it]`."""
@@ -246,7 +246,7 @@ def test_thinker_56_builds_the_preferences_through_prefwin_build(need_local):
     assert calls, "no `call [ptr]` through a pointer holding PrefWin_build"
 
 
-def test_every_desktop_init_caller_is_classified(scan, bak_path, need_local):
+def test_every_desktop_init_caller_is_classified(scan, bak_path, need_local, thinker_clone):
     """The game-start mask reset (prefs.cpp) skips exactly the calls that are not a game start or load. Engine callers
     of desktop_init 0x58EE60, by hand (review 2026-11-24): loads 0x51BC0F / 0x58F4D0 (game_reload), control_game
     0x52ACC0, the NetSetupType 3 path 0x58DFEB; the Console menu 0x51C5D4 and 0x51543C are the two non-starts. Thinker

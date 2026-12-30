@@ -62,22 +62,47 @@ void* AiVisAirdropWrapper();                // the airdrop-diversion wrapper (cd
                                             // Thinker's own action_airdrop
 void  AiVisAirdropSetNext(void* next);      // the function the wrapper continues to (Thinker's trampoline); arms the group
 // ---- 1.0.1 groups (work\briefs\cloak-filter-1.0.1-spec.md); the Thinker halves in thinkeraivis.cpp call these ----
+int   AiVisBombardPass(int stack, int actor, int owner);   // fix 2 under Thinker 5.6.1 on: 1 = the counter-battery scan
+                                            // passes this stack by (an undetected one, or one that cannot take a fair
+                                            // duel); owner = the territory owner the scan compares with, -1 = any
+bool  AiVisDuelActive();                    // fix 3: the duel repair is in force (bit 8, installed)
+void  AiVisDuelWatchT(int veh, int offset, const int* tableX, const int* tableY, int count);   // the counter-battery
+                                            // call's debug counter (aivisstats kPillage): a filtered AI firer's shot at a
+                                            // stack it has never seen -- 0 while bit 6 is in force (observation only)
 extern int g_aivisInDuel;                   // nonzero while a repaired bombard duel runs (the naked nerve gates read it)
-int   AiVisBombardScan(int stack, int type, int a3, int a4, int a5, int actor, void* next);   // fix 2 + the non-war
-                                                     // skip: the scan's stack_check through `next` (cdecl, pure); a
-                                                     // stack the scan must not see answers 0 (a3 = the type-15
-                                                     // territory owner, -1 = any)
-void  AiVisDuelRecord(int veh);                      // fix 3: the firer's moves before the bombard's veh_skip
-bool  AiVisDuelActive();                             // fix 3: the duel repair is on (bit 8, installed)
-int   AiVisDuelRun(int veh, int offset, int a3, int a4, int a5, void* next);   // fix 3, Thinker parity (BLOCK marks moved)
+int   AiVisDuelRun(int veh, int offset, int a3, int a4, int a5, void* next, void* vehSkip, const int* tableX,
+                   const int* tableY, int count);   // fix 3 under Thinker: a fair duel or BLOCK through `next` (Thinker's
+                                            // mod_battle_fight); the target from Thinker's offset tables, offsets 1..count-1;
+                                            // a BLOCK spends the firer's moves with vehSkip (Thinker's veh_skip) and marks
+                                            // it HAS_MOVED
 int   AiVisAskHasty(int atk, int f, int local, int ctype, int movesLeft, int defUnit);   // fix 4: 1 = cancel
 int*  AiVisAskHastyMark();                           // fix 4: the one-shot mark (1 = Long Range Fire, 2 = redirect)
+bool  AiVisAskTablesOk();                      // fix 4: battle_fight reads the engine's offset tables the target uses
+void  AiVisAskTargetSet(int veh, int offset, int table, int saved[2]);   // fix 4: the marked fight's target square
+                                                     // (attacker + battle_fight's offset/table flag); `saved` = old one
+void  AiVisAskTargetRestore(const int saved[2]);      // fix 4: put the saved target back after the fight
 void  AiVisSetThinkerGroups(bool reveal, bool bombard, bool duel, bool ask);   // the Thinker halves that installed
                                                      // (reveal is always false: fix 1 is Thinker's own under Thinker)
 void  __cdecl AiVisOnGameStart(unsigned ret);        // desktop_init (prefs.cpp's build hook; ret = its return address):
                                                      // forget the last session's masks at a real game start / load
 int   AiVisZocAdjust(int kind, int r, int x, int y, int f);   // zone of control, the hidden-unit exemption: `r` is the original
                                             // zoc function's answer (kind 0 = zoc_any, 1 = zoc_veh, 2 = zoc_sea semantics);
-                                            // a nonzero r is recomputed without the human factions' unseen hidden units
-                                            // when the setting is on (aivis.cpp ZocAdjust). Rides the cloak setting's own
-                                            // net bit: nothing has shipped with that bit yet, so peers agree (audit 2026-10-30)
+                                            // a nonzero r is recomputed without the unseen hidden units a rule in force
+                                            // exempts (aivis.cpp ZocRules: the owner rule rides the cloak setting's net bit,
+                                            // the human-mover rule host bit 9)
+bool  AiVisZocRevealSkips(int x, int y, int f);   // order_veh's reveal after a refused move: true = leave the stack on
+                                            // (x, y) unrevealed (all its units are exempt for the mover f)
+bool  AiVisRollRevealSkips(int x, int y, int f);  // order_veh's reveal after a failed partial-move roll: true = leave
+                                            // (x, y)'s stack unrevealed (a hidden stack; human f; no base)
+void  AiVisRollRevealSquare(int x, int y, int f); // ... and then explore its square as spot_loc does (not its stack)
+void  AiVisThinkerZocInstalled();            // thinkeraivis.cpp: Thinker's zoc_* ports are detoured (the human-mover
+                                            // rule needs them under Thinker: its order_veh calls those)
+// The route-finder's rules, for Thinker's own route-finder (thinkeraivis.cpp; Thinker 5.6.2 replaces the engine's):
+int   AiVisPathTileHidden(const unsigned char* tile, int faction);   // nonzero = the occupancy test reads this tile as
+                                            // empty (its whole stack hidden from the pathing faction, whose rule is in force)
+int   AiVisZocPathAdjust(int r, int x, int y, int f);   // Path::zoc_path's answer r, with the AI branch's owner rule
+                                            // (bit 0 + bit 10) applied, as the engine's hook does
+void  AiVisThinkerZocPathInstalled();        // thinkeraivis.cpp: Thinker's Path_zoc_path is detoured (bit 10 may be in force)
+void  AiVisThinkerPathInstalled();           // thinkeraivis.cpp: all three occupancy stubs are in: AiVisPathTileHidden answers,
+                                            // and a host advertises bit 1
+bool  AiVisNetCarrierInstalled();            // the host's settings reach the other machines (without it bit 1 is off there)

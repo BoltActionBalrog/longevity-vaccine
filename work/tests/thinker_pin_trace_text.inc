@@ -5,7 +5,7 @@
 //
 // mode: on | offpin | stamp | size | nothinker. Each <site> is a hand-table row's call site: after the install the harness
 // asks the run-time lookup (SiteOf, what Place uses) which row a return address just after that call names, and
-// prints its mode. Each poison is `T<hex>` (one byte of thinker.dll inverted before the install). Then
+// prints its mode. Each poison is `T<hex>` (one byte of thinker.dll with its top bit flipped before the install). Then
 // ThinkerTextWillPlace(), InstallThinkerText() and ThinkerTextWillPlace() run in init.cpp's order and every compare,
 // copy and protection change, the globals, the rows' modes and every byte of the image not changed by a recorded
 // write are printed. The exe loads at 0x400000 (the test clears DYNAMIC_BASE), so At(va) == va: Thinker's two pointers
@@ -102,9 +102,10 @@ int main(int argc, char** argv)
     for (; i < argc && std::string(argv[i]) != "--"; ++i) sites.push_back(strtoul(argv[i], 0, 16));
     if (MODE == "stamp") nt->FileHeader.TimeDateStamp ^= 1;
     if (MODE == "size") nt->OptionalHeader.SizeOfImage ^= 0x1000;
-    for (++i; i < argc; ++i) {              // T one byte inverted; L / H the dword there moved below / above the image
+    for (++i; i < argc; ++i) {              // T one byte's top bit flipped (see the AI harness: independent of the
+                                            // load base); L / H the dword there moved below / above the image
         const unsigned long o = strtoul(argv[i] + 1, 0, 16);
-        if (argv[i][0] == 'T') ((BYTE*)T_LO)[o] ^= 0xFF;
+        if (argv[i][0] == 'T') ((BYTE*)T_LO)[o] ^= 0x80;
         else if (argv[i][0] == 'L') *(uint32_t*)(T_LO + o) -= 0x00200000;
         else if (argv[i][0] == 'H') *(uint32_t*)(T_LO + o) += 0x00200000;
         printf("POISON %s\n", argv[i]);

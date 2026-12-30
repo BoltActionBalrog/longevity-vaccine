@@ -31,7 +31,7 @@
 // Unit array: Thinker's modify_unit_limit relocates Vehs[] into thinker.dll's .bss -- resolved the way the
 // DLL's ModernCtlVehs does (the disp32 of veh_selectable's `movsx edx,[eax+Vehs+2]` at 0x5C1A39).
 //
-// Run: D:\SmacxThinker\trace.bat (desktop "SMACX Thinker AI Trace") -> work\scripts\run_frida_thinker.py
+// Run: <thinker-workspace>\trace.bat (desktop "SMACX Thinker AI Trace") -> work\scripts\run_frida_thinker.py
 // starts thinker.exe in the workspace, attaches once thinker.dll + uimod.dll are loaded, logs to
 // work\frida_thinker_aivis_<UTC>.log. Load a save with cloaked / DPH units of yours inside Thinker AI
 // territory, end turns, then close the game. Read the log's SUMMARY block first.

@@ -35,11 +35,11 @@ typedef struct _RECT { int32_t left, top, right, bottom; } RECT;
 // ============================================================================
 // PCX atlas + sprite-extract primitives
 // ============================================================================
-extern int  Buffer_load_pcx(struct Buffer* self, const char* filename, struct Palette* pal, int a4, int len);   // addr: 0x005D7DE0  thinker  thiscall; decode PCX file into Buffer
+extern int  Buffer_load_pcx(struct Buffer* self, const char* filename, struct Palette* pal, int a4, int len);   // addr: 0x005D7DE0  thinker  thiscall RET 0x10; decode PCX file into Buffer, resizing it
 extern int  Buffer_load_pcx_2(struct Buffer* self, uint8_t* data, uint32_t a3, struct Palette* pal, int len, int a6); // addr: 0x005E2690  thinker  thiscall; decode PCX from memory
 extern int  Buffer_change_color(struct Buffer* self, int from, int to);                                         // addr: 0x005DE580  thinker  thiscall
 extern int  Buffer_change_color_2(struct Buffer* self, RECT* region, int from, int to);                         // addr: 0x005DE730  thinker  thiscall
-extern int  Buffer_change_color_3(struct Buffer* self, int a2, int a3, int a4, int a5, int a6, int a7);         // addr: 0x005E2070  thinker  thiscall
+extern int  Buffer_change_color_3(struct Buffer* self, int a2, int y, int w, int h, int a6, int shade);   // addr: 0x005E2070  thinker  thiscall RET 0x18; darkening band (credits fade strips)
 extern int  Sprite_extract(struct Sprite* self, struct Buffer* src, int a3, RECT* region, void* a5);            // addr: 0x005E3960  thinker  thiscall
 extern int  Sprite_extract_2(struct Sprite* self, struct Buffer* src, int a3, int x, int y, int w, int h, void* a8); // addr: 0x005E39A0  thinker  thiscall; (x,y,w,h) are the hard-coded UI atlas literals
 extern void Sprite_close(struct Sprite* self);  // addr: 0x005E3820  thinker  thiscall; frees +0x04 only when +0x28 == 0
@@ -59,7 +59,6 @@ extern void load_fixed_sprites(void);         // addr: 0x00455E80  thinker   par
 extern void load_terrain(void);               // addr: 0x00451C50  thinker   TEXTURE/RAINFALL/glow/TER1WRECK/TER1.PCX -> map terrain sprites
 extern struct Sprite g_uranium_sprite;        // addr: 0x0078A700  observed  LM_URANIUM tile overlay, TER1.PCX (822,253) 100x62
 extern struct Sprite g_geothermal_sprite;     // addr: 0x0078A72C  observed  LM_GEOTHERMAL tile overlay, TER1.PCX (822,190) 100x62
-extern void load_menu(void);                  // addr: 0x00402F40  guess     menu.pcx (main menu)
 extern void load_faction_art(int faction);    // addr: 0x00453710  thinker   cdecl; <faction>.pcx -> 37 Sprites at g_faction_sprites[faction]
 extern void show_credits(void);               // addr: 0x00428DF0  thinker   View Credits entry: new CreditsWin(0x2D6C) + load_credits_a; callers top_menu/Console_menu_proc/Console_on_key_click/end_of_game
 extern void CreditsWin_ctor(void* self);      // addr: 0x00428780  observed  thiscall; 2x GraphicWin + Font + Buffer + FlatButton + Time subobjects
@@ -89,7 +88,7 @@ extern void init_report_screen(void);         // addr: 0x004A3460  observed  rep
 // ============================================================================
 extern int* ScreenWidth;                      // addr: 0x009B7B1C  thinker   render-area width; read by ~87 functions
 extern int* ScreenHeight;                     // addr: 0x009B7B20  thinker   render-area height
-extern void* g_game_hwnd;                     // addr: 0x009B7B28  thinker   HWND (gui.cpp phWnd); InvalidateRect target of the soft_update family
+extern HWND g_game_hwnd;                      // addr: 0x009B7B28  thinker   HWND (gui.cpp phWnd); InvalidateRect target of the soft_update family
 extern struct Buffer g_screen_buffer;         // addr: 0x009B7490  observed  global screen DIB Buffer; Win_update_screen composites window buffers into it
 extern struct Win* g_win_zlist[];             // addr: 0x009B6630  observed  window z-order list walked by Win_update_screen (top at [count-1])
 extern int  g_win_zlist_count;                // addr: 0x009B7B30  observed  live entry count of g_win_zlist
@@ -302,7 +301,7 @@ extern int   DatalinkWin_on_key(/*ecx*/ struct DatalinkWindow* self, int key, in
 extern int   DatalinkWin_on_link_click(/*ecx*/ struct DatalinkWindow* self, int a2, const char* link); // addr: 0x00431DC0  observed  vtbl+0x160 RET 8; atoi(link) = cat*10000+item; item>1000 rejected
 extern void  DatalinkWin_on_list_select(/*ecx*/ struct DatalinkWindow* self, int a2); // addr: 0x00432040  observed  vtbl+0xD8 RET 4; render_topic unless history-suppress +0x2A38
 extern void  DatalinkWin_on_mouse_move(/*ecx*/ struct DatalinkWindow* self, int x, int y); // addr: 0x00432010  observed  vtbl+0xA0 RET 8; cat 0xE -> ReportWin_tech_hover(0x876478,id,state)
-extern int   DatalinkWin_list_bg_fill(/*ecx*/ struct DatalinkWindow* self);    // addr: 0x0042A100  observed  vtbl+0x28 (= FileDlg_bg_fill shared slot); Buffer_tile navy dither over ListBox rect; baked redirect @0x42A140
+extern int   DatalinkWin_list_bg_fill(/*ecx*/ struct DatalinkWindow* self, struct GraphicWin* a2);    // addr: 0x0042A100  observed  thiscall RET 4; ListBox-class vtbl+0x28 (slot 0x66AFAC); Buffer_tile navy dither over the list rect; not the Load/Save list's background
 extern int   DatalinkWin_list_row_bg(/*ecx*/ struct DatalinkWindow* self, void* win, int id, int state, RECT* r); // addr: 0x0042A150  observed  vtbl+0x2C RET 0x10; Buffer_tile g_filedlg_rowtile_unsel / 0x78D980 hover / 0x78D9A8 selected; cat 0xC text colour 0xFF-item/5
 extern void  DatalinkWin_go_back(/*ecx*/ struct DatalinkWindow* self);         // addr: 0x0042BE00  observed  fastcall; history pop + set_category + render_topic
 extern void  DatalinkWin_select_item(/*ecx*/ struct DatalinkWindow* self, int item); // addr: 0x0042BCC0  observed  thiscall RET 4; ListBox_set_selected_id(cat*10000+item) + list redraw
@@ -442,7 +441,7 @@ extern void Console_on_nc_left_up();           // addr: 0x0050FE70  thinker  thi
 extern void Console_on_nc_mouse_move();        // addr: 0x00510110  thinker  thiscall
 extern void Console_update_data(struct Console* self, int a2); // addr: 0x00514880  thinker  thiscall; refreshes Econ/Psych/Labs/energy readouts
 // ---- in-game MENU dropdown = a dedicated SPRITE-based console menu widget (NOT the universal Menu control; Menu_show never fires for it) ----
-extern int  load_menu(int* self, int a2);      // addr: 0x00402F40  observed  thiscall; builds the MENU-button dropdown widget: Buffer_load_pcx menu2.pcx (menu.pcx if SW==800) + Sprite_extract_2 title 139x6 + 3x row 139x18 (key g_ui_transparency_key); GraphicWin_init(0,0,0x51,0x8f, parent=&MainWin_g); sets draw cbs g_menu_hilite_draw/g_menu_border_draw
+extern int  load_menu(int* self, struct Win* a2); // addr: 0x00402F40  observed  thiscall; builds the MENU-button dropdown widget: Buffer_load_pcx menu2.pcx (menu.pcx if SW==800) + Sprite_extract_2 title 139x6 + 3x row 139x18 (key g_ui_transparency_key); GraphicWin_init(0,0,0x51,0x8f, parent=&MainWin_g); sets draw cbs g_menu_hilite_draw/g_menu_border_draw
 extern void MenuWidget_layout_show(int* self); // addr: 0x004032A0  observed  fastcall this=param_1; SIZE+POSITION site: resize(w=[+0x441], h=[+0x44d]*[+0x286]+[+0x442]) via vtbl+0xc, then Win_move(x=(ScreenWidth-0x400)/2, y=(DAT_007af240-DAT_007af248)-h+ScreenHeight). NO popup_scale -> native-tiny; X hardcodes native-1024 centering = the mis-position
 extern int  g_menu_hilite_draw(int self, int hot, int a3); // addr: 0x00403AF0  observed  =DAT_009b7b58; Buffer_box_sprite(self+0x474, DAT_78d960 +/- hilite) row-highlight/clip draw
 extern int  g_menu_border_draw(int self);      // addr: 0x00403B70  observed  =DAT_009b7b5c; Buffer_box_sprite(self+0x474, DAT_78d960) border draw
@@ -536,7 +535,7 @@ extern void MapWin_set_center(struct Console* self, int x, int y, int flag); // 
 extern void Console_center(void);              // addr: 0x00515400  observed  cdecl; MapWin_set_center(map cursor x/y, 1); called by BaseWin_exit
 extern int  MapWin_focus(struct Console* self, int x, int y); // addr: 0x0046B310  thinker  thiscall; nonzero = recentred an offscreen tile
 extern void Console_focus(struct Console* self, int x, int y, int faction); // addr: 0x005108A0  thinker  thiscall; MapWin_focus over the 8 MapWinPtr slots
-extern void Console_ready(struct Console* self);  // addr: 0x00510F50  thinker  thiscall; readies the selected unit, Console_focus on it unless PREF 0x80000 and it has orders
+extern int  Console_ready(struct Console* self);  // addr: 0x00510F50  thinker  thiscall; readies the selected unit, Console_focus on it unless PREF 0x80000 and it has orders
 extern void MapWin_on_mouse_move(struct Console* self, int x, int y); // addr: 0x0046F000  thinker  thiscall RET 8; unit drag: path via MapWin_dest_line + "Move to" label on oWinBuffed
 extern void MapWin_dest_line(struct Console* self, int x1, int y1, int x2, int y2, int veh_id, int faction, int mode, int a9, int a10, int a11, int a12); // addr: 0x00467430  thinker  thiscall RET 0x2C; mode 0: regions differ -> one straight MapWin_direct_dest_line @0x46794A (dist = (|dx|+|dy|)/2 * move_rate); else walks Path_find @0x467695 per tile drawing on-screen legs @0x467825; a failed Path_find, an unexplored tile or > 2*MapX steps -> the straight line;thinker  thiscall RET 0x2C; path hops -> MapWin_direct_dest_line
 extern void MapWin_draw_radius(struct Console* self, int x, int y, int radius, int mode); // addr: 0x0046A2A0  thinker  thiscall RET 0x10; MapWin_gen_radius over the tiles within radius, the cursor diamond 0x7D3BE8 on the selected tile, then compute_clip + GraphicWin_soft_update_3 (+ do_all_draws when mode >= 2)
@@ -547,6 +546,7 @@ extern void blink_timer(int);                          // addr: 0x0050EA40  thin
 extern int  g_blink_state;                             // addr: 0x009392A8  observed  selected-unit blink phase (1 = hidden tick)
 extern void MapWin_direct_dest_line(struct Console* self, int x1, int y1, int x2, int y2, int mode, int a7, int a8, int overlay); // addr: 0x004672C0  thinker  thiscall RET 0x20; overlay != 0 -> Buffer_line_2 on oWinBuffed @0x4673DC, else Buffer_line
 extern void draw_my_dest(int veh_id);          // addr: 0x004B4BF0  thinker  cdecl; Go-To order line on oWinBuffed
+extern int g_dest_line_veh;                    // addr: 0x006874C4  observed  unit whose go-to line the map overlay holds, negative = none; MapWin_set_center redraws it
 extern void say_loc(char* buf, int x, int y, int a4, int a5, int a6); // addr: 0x00592250  thinker  cdecl
 // field: Console +0x21A68 GraphicWin oWinBuffed   buffered overlay window (MapWin_g: 0x937118; canvas Buffer +0x444 = 0x93755C)
 extern void MapWin_on_left_down(struct Console* self, int x, int y, int a3); // addr: 0x0046ED30  observed  thiscall; arms go_timer (333ms move mode / 1000ms view; Shift = go_timer(3) now)
@@ -597,7 +597,10 @@ extern int  WinProc_forward(void* hWnd, unsigned Msg, unsigned wParam, int lPara
 // field: Console +0x1DD8C int editor_paint_mode  scenario editor terrain paint: 1 = left button, 2 = right button
 // field: Console +0x1EF4C void* cursor_sprite    current map cursor sprite; 0x93AA9C = go-to target (set by go_timer), 0x93AB4C = invalid target, 0 = arrow
 // field: Console +0x1EF50 int cursor_id          0x7F00 = IDC_ARROW
+// field: Console +0x1DD9C int TileX             map centre tile x (MapWin_set_center stores it)
+// field: Console +0x1DDA0 int TileY             map centre tile y (MapWin_set_center stores it)
 // field: Console +0x23BD8 int fUnitNotViewMode  (= 0x939288) nonzero = a unit awaits orders (MOVE mode); 0 = VIEW mode (left click moves the map cursor)
+// field: Console +0x23BDC int VehID             (= 0x93928C) the unit awaiting orders, -1 = none
 // field: Console +0x23D10 int selecting_mode    (= 0x9393C0) go_timer sets 1 (goto drag) / 9 (Ctrl drag in view mode, or base-route flag 0x40000); 8 = patrol target; Console_selecting keys the cursor on it
 // field: Console +0x23D1C int group_formed      (= 0x9393CC) Console_group sets 1 (0x4D95CC / 0x4D9676), cleared 0x50F650; go_timer keeps mode 1 and sets goto_group; MapWin_click 0x46DDA7 veh_fake group go-to
 // field: Console +0x23D14 int selecting_range   max tile distance for the selecting_mode target, -1 = unlimited
@@ -639,6 +642,8 @@ extern void StatusWin_on_redraw();             // addr: 0x004B8890  thinker  thi
 extern void StatusWin_draw_active(struct StatusWin* self, int veh_id, int mask, int a4); // addr: 0x004B4CF0  thinker  thiscall; active-unit box
 extern int  StatusWin_redraw(struct StatusWin* self); // addr: 0x004B9EA0  thinker  thiscall; repaints the HUD unit/tile panels
 extern void StatusWin_draw_status();           // addr: 0x004B6570  thinker  thiscall; tile-info yields
+extern void StatusWin_arrow_left();            // addr: 0x004B89C0  thinker  thiscall; steps StatusWin+0x15BC to the previous unit
+extern void StatusWin_arrow_right();           // addr: 0x004B8BD0  thinker  thiscall; steps StatusWin+0x15BC to the next unit
 extern struct GraphicWin InfoWin;              // addr: 0x007AD2A0  thinker   box-5 typewriter-ticker window (readout text)
 extern struct ReportInfc* ReportIf;            // addr: 0x00885F38  thinker   bottom-console report interface controller
 extern void* ReportIf_vtbl;                    // addr: 0x0066D700  observed  SubInterface-shape 19 slots (ctor 0x4AD170 installs; 0x66D590 belongs to Holobook, NOT ReportIf)
@@ -662,9 +667,8 @@ extern int  InterludeWin_on_keydown(/*ecx*/ struct InterludeWin* self, int vk, i
 extern int  InterludeWin_on_lclick(/*ecx*/ struct InterludeWin* self); // addr: 0x0045F700  observed  thiscall; vtbl+0x50; Win_release_modal then return 1
 extern int  Win_key_dispatch(/*ecx*/ struct Win* self, int composite, int key); // addr: 0x005EEB90  observed  thiscall; focus children, then MapVirtualKeyA(vk,2): a char-producing key skips Win_key_default and goes to vtbl+0x68
 extern void Win_drain_chars(void);             // addr: 0x005FCFE0  observed  cdecl; PeekMessageA(WM_CHAR, PM_REMOVE) + Translate + Dispatch loop at Win_on_key's tail -- the keystroke's WM_CHAR is dispatched inside the key-down's dispatch
-extern void Win_pump_modal(void);              // addr: 0x005FC700  observed  cdecl; PeekMessageA(0..0x400, PM_REMOVE) + Translate + Dispatch; Win_set_modal's loop body
 extern int  Win_repost_syskey(/*ecx*/ struct Win* self, int vk, int composite); // addr: 0x005F6230  observed  thiscall; vtbl+0x140; WM_SYSKEYDOWN -> re-posts a plain WM_KEYDOWN + DefWindowProc
-extern int  App_on_key_message(/*ecx*/ struct Win* self, int vk, int is_down, int repeat, int scan); // addr: 0x005F5D10  observed  thiscall; vtbl+0x138 of every Win; folds SHIFT/CTRL/ALT into vk bits 0x10000/0x20000/0x40000 -> [0x9B7B18]; lParam halves never read
+extern void Win_on_key(/*ecx*/ struct Win* self, unsigned vk, int is_down, int repeat, unsigned scan); // addr: 0x005F5D10  thinker   thiscall; vtbl+0x138 of every Win; folds SHIFT/CTRL/ALT into vk bits 0x10000/0x20000/0x40000 -> [0x9B7B18]
 extern struct Win* g_modal_top;                 // addr: 0x009B7AE0  observed  modal-window top (sole write Win_set_modal 0x5EE190 @0x5EE1C8); the picker during PartPicker_exec/ProdPicker_exec
 extern int  SetupWin_do_menu_2(struct SetupWin* self, struct Popup* popup, int a3, int a4); // addr: 0x004ADB20  thinker   thiscall RET 0xC; stores popup at +0x1014, runs SetupWin_do_menu_rightside; returns reply index or -1
 extern int  SetupWin_do_menu(struct SetupWin* self, const char* label, int a3, int a4);      // addr: 0x004ADAF0  thinker   thiscall RET 0xC; text-file variant of the strip menu (+0x1014 stays 0)
@@ -683,7 +687,7 @@ extern void* SetupWin_vtbl[];                                                 //
 // field: SetupWin +0xA28 int  deco_x[3]       decoration dst x (800: 449, else ScreenWidth-srcW; moons 0)
 // field: SetupWin +0xA34 int  deco_y[3]       decoration dst y (800: -168, else 0; moons 0)
 extern void Console_on_sys_close(void);                                       // addr: 0x0051D7C0  thinker   sets ControlTurnA=1 (window X / SC_CLOSE path)
-extern void Console_human_turn(struct Console* self);                         // addr: 0x00514050  thinker   thiscall; human turn entry + input pump; 4 E8 sites 0x527661 0x52826E 0x5282C9 0x52A765
+extern int  Console_human_turn(struct Console* self);                          // addr: 0x00514050  thinker   thiscall; human turn entry + input pump; 4 E8 sites 0x527661 0x52826E 0x5282C9 0x52A765
 extern int  Console_veh_turn(struct Console* self);                           // addr: 0x00513B90  thinker   thiscall; selected-unit input pump; exits on ControlTurnA
 extern void Console_retire_game(void);                                        // addr: 0x00514B30  thinker   REALLYRETIRE confirm; sets ControlTurnA=1, ControlTurnB=!MP
 extern void Console_set_preferences(void);                                    // addr: 0x00514EF0  thinker   -> PrefWin_show(PrefWin_g, 0)
@@ -698,8 +702,7 @@ extern void Win_add_child(/*ecx*/ struct Win* self, struct Win* child); // addr:
 extern int  ScrollBar_on_key(/*ecx*/ struct ScrollBar* self, int key, int vk); // addr: 0x00606560  observed  thiscall RET 8; vtbl+0x64; parent NULL -> 0; vertical: PGUP/PGDN value -+[+0xA40]; horizontal: END/HOME; notifies parent vtbl+0xC0(id,value); only reached via Win +0x43C/+0x440 (heap bars, style flag 8)
 // field: ScrollBar +0xA1C int border_color   -1 = none;  +0xA64 int fill_color (7);  +0xA68 int bevel_count (2);  +0xA6C/+0xA70 int bevel_colors (255/248);  +0xA74 Sprite* grip (NULL = none);  +0xA78 Sprite* trough_tile (NULL = flat)   (ScrollBar_draw 0x6066F0 has no disabled state)
 extern void ScrollBar_on_mouse_move(/*ecx*/ struct ScrollBar* self, int x, int y); // addr: 0x00605D90  observed  thiscall RET 8; vtbl+0x44; the thumb-drag path (gated on g_pressed_win_l == self)
-extern void ScrollBar_on_chevron_timer(/*ecx*/ struct ScrollBar* self, int btn_id); // addr: 0x006069A0  observed  thiscall RET 4; vtbl+0xA4; the arrow's OWN repeat timer notifies here (the arrow release -> vtbl+0xB0)
-extern void BaseButton_set_bubble_text(/*ecx*/ struct FlatButton* self, const char* text); // addr: 0x00607550  observed  thiscall RET 4; strdup's into +0xA80 (nullptr clears); hover (0x608500) shows it after 1000 ms
+extern int  BaseButton_set_bubble_text(/*ecx*/ struct FlatButton* self, char* text); // addr: 0x00607550  observed  thiscall RET 4; strdup's into +0xA80 (nullptr clears); hover (0x608500) shows it after 1000 ms
 // field: FlatButton +0xABC int label_color[3]   per draw state idle/hover/pressed, -1 = keep the buffer colour; +0xA80 char* bubble_text; FlatButton press (0x6075DD) calls Win_clear_bubble_text unconditionally
 extern void ScrollBar_on_chevron(/*ecx*/ struct ScrollBar* self, int btn_id); // addr: 0x00606B20  observed  thiscall RET 4; vtbl+0xB0; parent NULL -> return; btn 1 = value-- (>= +0xA20), 2 = value++ (<= +0xA24); parent vtbl+0xC0(id +0xA18, value); optional cb +0x2144; own redraw vtbl+0xF8
 extern void ScrollBar_on_chevron_repeat(/*ecx*/ struct ScrollBar* self, int btn_id); // addr: 0x006069A0  observed  thiscall RET 4; vtbl+0xA4; held-chevron auto-repeat (timer +0xA38/delay +0xA30), notifies parent vtbl+0xC4
@@ -758,7 +761,7 @@ extern void BattleWin_on_status(/*ecx*/ struct BattleWindow* self, int enter); /
 // field: BattleWindow +0x90 RECT rcBigCentre   copy of MainWin seed DC0
 extern void* BattleWin_iface_vtbl[];                                           // addr: 0x0066AA44  observed  slot 0 = BattleWin_on_status
 extern struct BattleWindow* g_battlewin_ptr;                                   // addr: 0x007AE818  observed  written by BattleWin_init
-extern struct Sprite g_faction_portrait_sprites[];                             // addr: 0x0078EDF0  observed  stride 0x65C per faction id; 96x115, 1-row scanline dither
+extern struct Sprite g_faction_portrait_sprites[8];                            // addr: 0x0078EDF0  observed  stride 0x65C per faction id; 96x115 council/combat portrait, unframed
 extern void BattleWin_pulse_timer(/*ecx*/ struct BattleWindow* self);          // addr: 0x00421B20  thinker   Time_pulse(timer_callback_daemon_2, 0, 5000, 5)
 // field: InfoWin +0xAC int suspended   nonzero stops the typewriter tick
 extern struct Sprite g_console_centre_sprite;                                // addr: 0x007D1750  observed  normal centre-console art drawn 1:1 by slide_hide flag-2 tail @0x45DDF8
@@ -807,7 +810,7 @@ extern int  veh_fake(int proto_id, int faction_id); // addr: 0x005C1D50  thinker
 extern struct Sprite g_flag_sprites[112];      // addr: 0x0078B778  observed  stride 0x2C; unit status flags, 23x30 native
 extern int  base_draw();                       // addr: 0x0055AF20  thinker   cdecl-frame(buf,base_id,x,y,size,flags); base-icon writer, same size-sentinel scale as veh_draw; PRACX _cx calls 0x55AF62 (entry+0x42) -- entry hooks OK, never patch NEAR +0x42
 extern struct Font* g_maplabel_font;           // addr: 0x0093FC24  observed  Font* last returned by FontCache_get; base_draw pop-box @0x55B3C7 reads +0x10 height metric, set_font sites 0x55B5C1/0x55B633
-extern int  Font_init(struct Font* self, const char* name, int size, int style);   // addr: 0x00618F40  observed  thiscall RET 0xC; LOGFONT lfHeight=-size, style bit0 weight 700, bit1 italic, bit2 underline; fills +0xC..+0x1C from GetTextMetrics
+extern int  Font_init(struct Font* self, const char* name, int size, int style);   // addr: 0x00618F40  thinker   thiscall RET 0xC; LOGFONT lfHeight=-size, style bit0 weight 700, bit1 italic, bit2 underline; fills +0xC..+0x1C from GetTextMetrics
 // field: Font +0x08 HFONT hfont            CreateFontIndirectA result
 // field: Font +0x0C int cell               tmHeight + tmExternalLeading (line pitch)
 // field: Font +0x10 int cap_height         tmAscent - tmInternalLeading
@@ -825,7 +828,7 @@ extern void* g_caviar_zplane;                  // addr: 0x009B9100  observed  ui
 extern struct Buffer g_caviar_target;          // addr: 0x009B9108  observed  Caviar colour render target (256x256 class), filled 9 at reset
 extern struct Buffer g_caviar_target2;         // addr: 0x009B96B0  observed  Caviar second render Buffer (mask/aux), Buffer_fill_2 at reset
 extern int  g_caviar_dirty_minx;               // addr: 0x009B9690  observed  Caviar dirty rect L (render-target coords); +4 miny 0x9B9694, +8 maxx 0x9B9698, +0xC maxy 0x9B969C
-extern int  g_caviar2_dirty_minx;              // addr: 0x009BB438  observed  target2 (0x9B96B0) dirty rect L; +4 T 0x9BB43C, +8 R 0x9BB440, +0xC B 0x9BB444; UnionRect per rasterised object, exclusive R/B, zeroed by Caviar_reset after its fills
+extern int  g_caviar_aux_rect[4];               // addr: 0x009BB438  observed  aux-pass (target2 0x9B96B0) dirty rect L,T,R,B, exclusive R/B; zeroed by Caviar_reset
 extern int  Sprite_draw_4(struct Sprite* self, struct Buffer* dst, int key, int x, int y, int num, int den); // addr: 0x005E9D44  thinker  thiscall; sprite blit core used by the 0x5D8FE0 Buffer_draw variant (NOT by Buffer_draw_2: its software path calls Sprite_draw_2 0x5E4B4A; Buffer_draw_dest_source_2 calls 0x5E811C)
 extern void Caviar_draw(/*ecx*/ struct Caviar* self, struct Buffer* dst, int x, int y, int flag); // addr: 0x00617230  observed  thiscall RET 0x10; flag 6 = part icons, 0x17 = preview, |8 = overlay (entry `test cl,1` is [this+4], not flag); renders the constructed model at [this+0xD5] zoom; result bbox via [0x9BB478]+8..+0x14
 extern void Caviar_draw_silhouette(/*ecx*/ struct Caviar* self, struct Buffer* dst, int x, int y, int color, int flag); // addr: 0x00617620  observed  thiscall RET 0x14; fills g_caviar_color_table with color, sets obj flag 8, Caviar_draw, clears it
@@ -870,7 +873,6 @@ extern float g_caviar_light_part[3];          // addr: 0x009C0A64  observed  lig
 extern float g_caviar_zoom;                   // addr: 0x009C0B00  observed  current draw zoom (object zoom x view)
 extern struct CaviarCtx* g_caviar_ctx;      // addr: 0x009BB478  observed  rasterizer context ptr (+8..+0x14 last result bbox L,T,R,B inclusive; +0x38..+0x4C clip rect in target space L,T,R,B,W,H; +0x54 colour table)
 extern struct Caviar* g_caviar_current;     // addr: 0x009BB470  observed  the Caviar object being rasterized (set around Caviar_rasterize)
-extern int  g_caviar_aux_rect;              // addr: 0x009BB438  observed  aux-pass dirty rect (4 ints), zeroed by Caviar_reset(0)
 extern int  g_caviar_last_bbox;             // addr: 0x009B96A0  observed  copy of the ctx result bbox (4 ints) via 0x618520
 extern char g_caviar_color_table[0x1800];   // addr: 0x009B9C38  observed  silhouette colour table (memset to the colour by Caviar_draw_silhouette)
 // field: Caviar +0x4 uint32 flags          bit0 enabled, bit3 silhouette table, bit4 flag10, bit5 render x2 + composite 1/2
@@ -899,14 +901,13 @@ extern void NetMsg_close();                    // addr: 0x0047A7D0  thinker  thi
 extern void NetMsg_timer_daemon();             // addr: 0x0047A800  thinker
 extern struct CTimeControl* TimeControl_table; // addr: 0x0094F1B8  thinker   6 entries, 32B each; [0].name = "No Time Control" label
 extern struct GraphicWin* MainWin_g;           // addr: 0x007AE820  thinker   MainWindow instance = the HUD strip window (1024x257 bottom-centered; 800x257 at 800x600)
-extern int MainWin_build(struct GraphicWin* self); // addr: 0x00459680  observed  fastcall(ecx); builds the WHOLE HUD strip: seed rect table +0xA1C..+0xDFC, console pcx loads + 31 sprite extracts, 3 Font_init, 12 BaseButton_init, GraphicWin_init @0x459F28
+extern int MainWin_build(struct GraphicWin* self); // addr: 0x00459680  observed  fastcall(ecx); Thinker MainInterface_init; builds the WHOLE HUD strip: seed rect table +0xA1C..+0xDFC, console pcx loads + 31 sprite extracts, 3 Font_init, 12 BaseButton_init, GraphicWin_init @0x459F28
 extern int g_console_strip_height;             // addr: 0x007AF59C  observed  = MainWin+0xD7C; runtime HUD strip height (213; single write = literal 0xD5 in MainWin_build); read by Popup_show/BaseWin_init/FileDlg_layout/Console_init
 // field: MainWin +0xA1C RECT rcStrip   strip window rect L,T,R,B = (SW-1024)/2, SH-257, +1024, SH (0,343,800,600 at 800x600)
 // field: MainWin +0xD7C int  stripHeight   213 (=g_console_strip_height global)
 // field: MainWin +0xD84 RECT rcPanelSeeds   start of the native-literal seed rects all strip widgets derive from (through +0xDFC)
 // field: MainWin +0x51C8 struct FlatButton btnLocatorGlobe   base-locator globe toggle (HUD group #10; 24x24 icon at 1:1 on a bevel face, pressed face dithers E0/E2)
 // field: MainWin +0x5D14 struct FlatButton btnLocatorGrid    base-locator grid toggle (HUD group #10)
-extern int Font_init(struct Font* self, const char* fontName, int height, int style); // addr: 0x00618F40  thinker  thiscall
 // field: MainWin +0x2166C Font fontA14   strip font Arial 14 style 1 (Font_init @0x459E34) = g_popup_title_font
 // field: MainWin +0x21694 Font fontA12   strip font Arial 12 style 0 (Font_init @0x459E49)
 // field: MainWin +0x216BC Font fontA12b  strip font Arial 12 style 1 (Font_init @0x459E5F)
@@ -921,6 +922,8 @@ extern int Font_init(struct Font* self, const char* fontName, int height, int st
 // field: MainWin +0xCFC RECT rcMinimap      WorldWin minimap window rect (780,88,1019,207)
 // field: MainWin +0xD0C RECT rcMissionBox   box-9 mission-year text box (785,214,901,246)
 // field: MainWin +0xDA0 RECT rcConsoleCenter center console seed (262,66,763,172), written @0x459912; alias 0x7AF5C0
+// field: MainWin +0xDB0 RECT rcConsoleBottom unit-row tab strip seed (244,188,768,252)
+// field: MainWin +0xDC0 RECT rcConsoleCenterBig big-centre console seed (262,66,763,234); tile_panels uses it while g_console_big_center
 // field: MainWin +0x24550 Flic turnFlc     turn.flc object (=0x7D2D70; Flic_init @0x45A009)
 // field: MainWin +0xAAC RECT rcArrowBtn8   buttons[8] id 0x3F0 seed rect (init @0x45AE30 region)
 // field: MainWin +0xABC RECT rcArrowLeft   buttons[9] id 0x3F1 seed rect; unit-row left scroll arrow
@@ -928,6 +931,8 @@ extern int Font_init(struct Font* self, const char* fontName, int height, int st
 // field: MainWin +0xE00 FlatButton buttons0   =0x7AF620 id 0x3E8 (HUD M); buttons[] array start, stride 0xB4C; 20x20, seed rect +0xA2C (734,75,754,95 at 1024); canvas +0x444=0x7AFA64
 // field: MainWin +0x194C FlatButton buttons1  =0x7B016C id 0x3E9 (HUD I); 20x20, seed rect +0xA3C (734,143,754,163 at 1024); canvas +0x444=0x7B05B0
 // field: MainWin +0x2498 FlatButton buttons2  =0x7B0CB8 id 0x3EA; 20x38, seed rect +0xA4C (734,100,754,138 at 1024); canvas +0x444=0x7B10FC; sprites +0xAC8=0x78D960/88/B0
+// field: MainWin +0x2FE4 FlatButton buttons3  =0x7B1804 MENU; window from rcMenuBtn; face 106x14
+// field: MainWin +0x3B30 FlatButton buttons4  =0x7B2350 COMMLINK; window from rcCommlinkBtn; face 106x14
 // field: MainWin +0xA2C RECT rcBtn0Seed   buttons[0] id 0x3E8 (M) seed, top-right of center console (from +0xDA0)
 // field: MainWin +0xA3C RECT rcBtn1Seed   buttons[1] id 0x3E9 (I) seed, bottom-right of center console
 // field: MainWin +0xA4C RECT rcBtn2Seed   buttons[2] id 0x3EA seed, between the two
@@ -937,9 +942,8 @@ extern int Font_init(struct Font* self, const char* fontName, int height, int st
 // field: MainWin +0x73AC FlatButton buttons9   =0x7B5BCC id 0x3F1 unit-row LEFT arrow (12x42 art); shown by BaseWin_draw_garrison overflow + StatusWin_draw_status
 // field: MainWin +0x7EF8 FlatButton buttons10  =0x7B6718 id 0x3F2 unit-row RIGHT arrow; state sprites +0x22EAC/D8/22F04
 extern int  painter_editor_info(void* self);                                   // addr: 0x0045B550  observed  strip painter (map name/size), gated g_console_mode_id==0x3EA && ScreenWidth>=1024
-extern int  MainWin_tile_panels(void* self);                                   // addr: 0x0045C290  observed  thiscall RET 4; console-art restore: 4 seed rects (D80; DD0|DB0 + DC0|DA0 by g_console_big_center; D90), each inset 1, via Buffer_tile_phase(tex=[0x78D6B0], x, y, x, y, w-2, h-2); 12 E8 callers, no table refs
-extern void Buffer_tile_phase(struct Buffer* self, struct Buffer* tex, int phaseX, int phaseY, int x, int y, int w, int h); // addr: 0x005DA860  observed  thiscall RET 0x1C; repeating-tile fill, absolute-position phase (idiv by tex w/h); clips to rect via its own set_clip pair @0x5DA8F9/0x5DA9E0
-extern int  Buffer_write_raw_l(struct Buffer* self, char* str, int x, int y, int len); // addr: 0x005DBD00  thinker  thiscall RET 0x10; calls [this+0x8] pfcnScrollText(str,x,y,n) if nonzero
+extern int  MainWin_tile_panels(void* self);                                   // addr: 0x0045C290  observed  thiscall RET 4; Thinker MainInterface_restore_back; console-art restore: 4 seed rects (D80; DD0|DB0 + DC0|DA0 by g_console_big_center; D90), each inset 1 (DD0|DB0 x from L), via Buffer_tile_phase(tex=[0x78D6B0], x, y, x, y, w-2, h-2); 12 E8 callers, no table refs
+extern int  Buffer_write_raw_l(struct Buffer* self, char* str, int x, int y, int len); // addr: 0x005DBD00  thinker  thiscall RET 0x10; TextOutA at (x, y + font[+0x10]) on the TA_BASELINE DC, returns x + width; a nonzero [this+0x8] callback runs first
 extern struct Buffer* g_console_tile_texture;                                  // addr: 0x0078D6B0  observed  -> static Buffer 0x75F3E0 (24x24 flat backdrop tile; NOT the pcx ledge art)
 extern void MainWin_draw_box9(struct GraphicWin* self);                        // addr: 0x0045BE80  observed  thiscall; HUD box-9 painter (mission-year box + map-button frame)
 extern int  MainWin_draw_center_mode(struct GraphicWin* self);                 // addr: 0x0045BC50  observed  thiscall (virtual, vtbl slot .rdata 0x66C5C8); center-console mode painter; 0x3EA arm = editor frames (Buffer_box_sprite @0x45BCCF/+0xD4C, @0x45BCEE/+0xD5C) + buttons + info
@@ -985,10 +989,7 @@ extern int  Buffer_get_data(struct Buffer* self);                              /
 extern void Buffer_free_data(int a1);                                          // addr: 0x005E34A3  observed  release pixel-data lock
 extern void Buffer_set_clip(struct Buffer* self, RECT* rect);                  // addr: 0x005D8000  thinker  RET 0x04; copies rect, clip[+0x20] = IntersectRect(bounds[+0x30], rect) — no intersect with prior clip; draw primitives cull HALF-OPEN (y==clip.B / x==clip.R culled, B-1/R-1 draw)
 extern void Buffer_set_font(struct Buffer* self, struct Font* f0, struct Font* f1, struct Font* f2, struct Font* f3); // addr: 0x005DAC70  thinker  thiscall RET 0x10; f0->+0x52C only if f0->+8 HFONT != 0; f1/f2/f3 -> +0x530/+0x534/+0x538 unconditionally
-extern int  Buffer_write_raw_l(struct Buffer* self, const char* str, int x, int y, int len); // addr: 0x005DBD00  thinker  thiscall; SelectObject slot HFONT, TextOutA at (x, y + font[+0x10]) on the TA_BASELINE DC; returns x + width
-extern int  Buffer_load_pcx(struct Buffer* self, char* name, void* pal, int a4, int a5); // addr: 0x005D7DE0  thinker  thiscall RET 0x10; RESIZES self to the pcx dims
 extern int  GraphicWin_load_pcx(struct GraphicWin* self, char* name, void* pal, int a4, int a5); // addr: 0x005D5500  observed  thiscall RET 0x10; skip if [+0x98]&0x800000 else Buffer_load_pcx(self+0x444)
-extern void Buffer_change_color_3(struct Buffer* self, int a2, int y, int w, int h, int a6, int shade); // addr: 0x005E2070  observed  thiscall RET 0x18; darkening band (credits fade strips)
 extern void Buffer_set_text_color(struct Buffer* self, int color, int a3, int a4, int a5); // addr: 0x005DACB0  thinker  thiscall RET 0x10; a3..a5 -> +0x54C shadow_color, +0x55C/+0x56C shadow_dx/dy
 extern int  Buffer_get_pixel(struct Buffer* self, int x, int y);               // addr: 0x005E2210  thinker  thiscall
 extern void Buffer_box_sprite(struct Buffer* self, RECT* rect, void* sprite_set); // addr: 0x005E2DD3  observed  9-slice box: corners FUN_005e4b4a(.,.,1,1) native + edges Buffer_tile_2 native cross-thickness; rect HALF-OPEN (R stroke col R-1)
@@ -1002,6 +1003,7 @@ extern struct BoxSpriteParams DAT_0078d578;                                    /
 extern struct BoxSpriteParams DAT_0078d960;                                    // addr: 0x0078D960  observed  per-OPTION row frame base; instance = d960 + idx*0x28 (normal/hover/selected states)
 extern struct BoxSpriteParams DAT_0078d988;                                    // addr: 0x0078D988  observed  d960 family state 1: the only set with a stroke, 1-px E0 ring
 extern struct BoxSpriteParams DAT_0078d9b0;                                    // addr: 0x0078D9B0  observed  d960 family state 2: E1 / E0 fill, no stroke
+extern struct BoxSpriteParams DAT_0078da50;                                    // addr: 0x0078DA50  observed  HQ report console panel frame 9-slice: 1-px ring ON the rect edge (ReportIf_console_chrome)
 extern int  Buffer_box(struct Buffer* self, int x0, int y0, int x1, int y1, int color_h, int color_v); // addr: 0x005E3193  observed  thiscall; coordinate-arg twin of Buffer_box_2 (same 1px outline); OptionList selection-ring caller @0x610FE3
 extern int  Buffer_box_2(struct Buffer* self, RECT* rect, int color_h, int color_v); // addr: 0x005E3203  thinker  1px box OUTLINE of the HALF-OPEN rect [L,R)x[T,B): top row T cols L+1..R-1 / bottom row B-1 cols L..R-2 (color_v) / left col L rows T..B-2 (color_h) / right col R-1 rows T+1..B-1; 2x2 rect draws NOTHING (zero-span); box6 cell-highlight caller @0x4B8764
 extern void Sprite_draw_2(struct Sprite* self, struct Buffer* dest, int key, int x, int y, int scaleNum, int scaleDen); // addr: 0x005E4B4A  observed  thiscall (self=ecx); top-left (x,y), size *num/den (NN); 1,1 = native
@@ -1015,7 +1017,7 @@ extern int* Sprite_get_clipped_x_table_shrink(RECT* full, RECT* clip, short* out
 extern unsigned char* Sprite_get_clipped_y_table_shrink(RECT* full, RECT* clip, short* outSy, short* outDy, int* a5, int* outRows); // addr: 0x005EACFF  observed  per-src-row dest-row table (num<den)
 extern int  Buffer_copy_3(struct Buffer* src, void* dst, int srcX, int srcY, int srcW, int srcH, int dstX, int dstY, int dstW, int dstH); // addr: 0x005D9610  thinker  RET 0x24; stretch blit = GDI StretchBlt(SRCCOPY), clips to dest (bounds-safe), non-averaging palette scale keeps key index; ret 7/0x10 BEFORE StretchBlt on HDC acquisition failure (calls the +0x58 sub-object restore hook, never retries; src hdc refcount +0x68 leaks +1 per call)
 extern int  Buffer_copy_4(struct Buffer* src, void* dst, int srcX, int srcY, int dstX, int dstY, int srcW, int srcH); // addr: 0x005DFF00  thinker  RET 0x1C; 1:1 blit
-extern int  Buffer_tile(struct Buffer* self, void* sprite, int srcOffX, int srcOffY, int destX, int destY, int destW, int destH); // addr: 0x005DA860  observed  thiscall RET 0x1C; tiles sprite at NATIVE size (Buffer_copy_4 1:1, step=spriteW/H) to fill dest rect
+extern int  Buffer_tile(struct Buffer* self, struct Buffer* tex, int srcOffX, int srcOffY, int destX, int destY, int destW, int destH); // addr: 0x005DA860  thinker   thiscall RET 0x1C; tiles tex at NATIVE size (Buffer_copy_4 1:1, absolute-position phase) to fill dest rect
 extern int  Buffer_tile_mask(struct Buffer* self, void* fill, int x, int y, int phaseX, int phaseY, int w, int h, int mask); // addr: 0x005DA6C0  observed  thiscall RET 0x20; 1:1 tile of fill over rect replacing mask-colored pixels only (Buffer_box_sprite masks the fill over every border piece; pos==phase at all callers)
 extern int  Buffer_tile_2(struct Buffer* self, void* src, int a3, int a4, int x, int y, int W, int H); // addr: 0x005DA9F0  thinker  tiles a sprite into a dest rect
 extern void GraphicWin_fill_2(struct GraphicWin* self, struct RECT* rect, int color); // addr: 0x005D5350  observed  thiscall RET 8; solid fill of a window-local rect
@@ -1029,7 +1031,7 @@ extern void Buffer_fill_3(struct Buffer* self, RECT* rect, int color);         /
 extern void Buffer_write_cent_l_7(struct Buffer* self, const char* str, RECT* rect, int len); // addr: 0x005DD130  thinker  RET 0x0C; centered text in rect
 extern void Buffer_write_cent_l_5(struct Buffer* self, const char* str, int x, int y, int w, int len); // addr: 0x005DD020  thinker  centered text at (x,y) in width w; box-6 cell label writer @0x4B8715; -> wmfr_l
 extern int  Buffer_init(struct Buffer* self, int w, int h, int flags, void* surf); // addr: 0x005D7670  observed  thiscall; same-dims early-out ret 0; W->+0x80, -H->+0x84 (= embedded BITMAPINFO @+0x7C), CreateCompatibleDC->+0x64 + CreateDIBSection->+0x78/bits +0x54, stride (w+3)&~3 ->+0x4A8; GDI-mode fail ret 1/3 silent
-extern int  point_in_rect(int x, int y, RECT* r);                              // addr: 0x005FA7E0  observed  cdecl; 1 = inside
+extern char g_str_draw_buffer_alloc_fail[];                                    // addr: 0x00696C20  observed  "Unable to allocate draw-buffer; terminating program."; Buffer_init's MessageBoxA @0x5D779F
 extern void Buffer_wrap_cent_4(struct Buffer* self, const char* str, int x, int y, int width); // addr: 0x005DD920  thinker  wrapped+centered text at (x,y) in width; FlatButton label writer @0x608441; -> write_cent_l_5
 extern void Buffer_write_l(struct Buffer* self, struct Font* f, const char* str, int x, int y, int len); // addr: 0x005DB580  thinker  explicit-Font left text; -> wmfr_l
 extern void Buffer_write_cent_l_2(struct Buffer* self, struct Font* f, const char* str, RECT* rect, int len); // addr: 0x005DB720  thinker  explicit-Font centered; -> write_cent_l_7
@@ -1048,10 +1050,8 @@ extern void Buffer_fill_2(struct Buffer* self, int color);                     /
 extern void Sprite_draw_mono_2(struct Sprite* self, struct Buffer* dest, int key, int x, int y, int color); // addr: 0x005E3E50  thinker  thiscall RET 0x14; monochrome keyed sprite draw, scale from SCALE_NUM_G/DEN
 extern int  Buffer_write_strings(int* strings, int x, int y, int width, int a5); // addr: 0x005DB040  observed  popup BODY text list writer; per-line -> Buffer_write_multi_font_raw_l(0x5DCAE0); called by BasePop_on_redraw
 extern int  Buffer_write_strings_height(/*ecx*/ struct Buffer* self, void* list, int width, int flags); // addr: 0x005DAD70  observed  thiscall RET 0xC; flow-measure twin of Buffer_write_strings (flags&2 = keep cursor); nodes with payload flag 0 CONTINUE the previous line (g_wrap_width_used flow)
-extern int  Buffer_write_raw_l(/*ecx*/ struct Buffer* self, const char* str, int x, int y, int len); // addr: 0x005DBD00  observed  thiscall; GDI TextOutA glyph writer (negative y clips safely); '~' starts an inline colour run
-extern struct ScrollBar* ScrollBar_attach(int x, int y, int h, struct Win* parent, int a5); // addr: 0x00605890  observed  -> ScrollBar_init_inner(x,y,g_scrollbar_w,h,parent,a5,0); the TextScroll embedded-bar creator
+extern int  ScrollBar_attach(/*ecx*/ struct ScrollBar* self, int x, int y, int h, struct Win* parent, int a5); // addr: 0x00605890  observed  thiscall RET 0x14; -> ScrollBar_init_inner(x,y,g_scrollbar_w,h,parent,a5,0)
 extern void ScrollBar_set_pos(/*ecx*/ struct ScrollBar* self, int value); // addr: 0x00605D20  observed  thiscall RET 4; clamps to [+0xA20..+0xA24], +0xA28 inverts; redraw vtbl+0xF8
-extern void ScrollBar_draw_2(/*ecx*/ struct ScrollBar* self); // addr: 0x006066F0  observed  vtbl+0x30; track fill + border box + thumb + grip tile + arrow sprite + [+0xA68] bevel boxes
 extern void FlatButton_content_draw(/*ecx*/ struct FlatButton* self); // addr: 0x00607E50  observed  vtbl+0x30; label ellipsised when Buffer_text_width(label) > (R-L)-6 @0x6083C6; per-state face: centre sprite / box-sprite set [+0xAC8+state*4] / 9-slice sprites / bevel Buffer_box_2 loop ([+0xA90] x colours [+0xA88]/[+0xA8C], swapped when pressed); label via Buffer_wrap_cent_4
 // field: TextScroll +0x1440 int bar_min   ; +0x1444 bar max ; +0x1460 bar page  (= the EMBEDDED ScrollBar's +0xA20/+0xA24/+0xA40; TextScroll_finish writes max = NODE count, page = visible-1)
 // field: TextList +0x8 head node ; +0xC cursor ; +0x10 count ; +0x14 cur idx   node: +0x8 payload* +0xC next (CIRCULAR); payload: +0x4 char* str, +0x8 flags (file ^ prefixes: 1 paragraph, 2 centered, 3 title font; 0 = flow CONTINUATION of the previous line)
@@ -1093,13 +1093,11 @@ extern void GraphicWin_present(struct GraphicWin* self, RECT* rect);           /
 extern void GraphicWin_present_default(struct GraphicWin* self);               // addr: 0x00404290  observed  thiscall; default vtbl+0xFC = GraphicWin_present(self, NULL)
 extern void Win_draw_rect(RECT* rect);                                         // addr: 0x005F74A0  observed  cdecl; composites the z-list into g_screen_buffer for rect then Win_flip_rect_2
 extern void Win_flip_rect_2(struct Win* self, RECT* rect);                     // addr: 0x005ECFE0  observed  thiscall RET 4; rect in place local -> screen: += rRect1.LT + rRect2.LT (+0x13C/+0x140, +0x14C/+0x150); flags&0x20 && parent: parent chain via 0x5ED240
-extern void Win_flip_rect(RECT* rect);                                         // addr: 0x005EFD20  observed  cdecl; rect NULL = whole screen; IntersectRect with g_flip_clip; g_screen_buffer -> display BitBlt @0x5F018B (PRACX PRACXWindowBitBlt)
+extern void Win_flip_rect(RECT* rect);                                         // addr: 0x005EFD20  observed  cdecl; paints the hover bubble (g_bubble_text) first; rect NULL = whole screen; g_screen_buffer -> display BitBlt @0x5F018B
 extern void (*g_flip_pre_hook)(void);                                          // addr: 0x009B7A48  observed  called at Win_flip_rect entry when non-NULL
-extern int  g_flip_enabled;                                                    // addr: 0x009B7A50  observed  pending-flip flag: set per queued dirty rect, cleared on flush; Win_flip_rect skips when 0
 extern RECT g_flip_clip;                                                       // addr: 0x009BC2D0  observed  Win_flip_rect IntersectRect clip (0,0,0,0 = none)
 extern void* g_screen_hdc;                                                     // addr: 0x009B7B2C  observed  HDC from GetDC(g_main_hwnd) cached across nested flips
 extern int  g_screen_hdc_refs;                                                 // addr: 0x009B3AB0  observed  nesting count for g_screen_hdc
-extern HWND g_main_hwnd;                                                       // addr: 0x009B7B28  observed  GetDC arg in Win_flip_rect
 extern struct Sprite* g_cursor_on_screen;                                      // addr: 0x009B7A2C  observed  the software cursor's sprite now drawn (Win_update_cursor; PaintMain blits it 1:1)
 extern struct Buffer g_cursor_save_under;                                      // addr: 0x009B6F08  observed  the software cursor's save-under; Buffer_init to the sprite canvas on a sprite change
 extern int  Win_ctor(struct Win* self);                                        // addr: 0x005EB3D0  thinker   thiscall; vtable 0x66FDD0, +0x9C = 0
@@ -1108,7 +1106,6 @@ extern int  Win_is_visible(struct Win* self);                                  /
 extern void GraphicWin_compute_min_size(struct GraphicWin* self);             // addr: 0x005D7030  observed  min w/h from frame corner sprites; early-returns for buttons
 extern void slide_show(struct GraphicWin* win, int flags);                     // addr: 0x0045D440  thinker   cdecl; in-game slide-window painter: settled rail strips via Sprite_draw_2 1/1 (sites 0x45D82C/0x45D851/0x45D875/0x45D8A9) into win+0x444; animation loop draws them to SCREEN buf 0x9b7490 (sites 0x45D6BA/0x45D6DD/0x45D6FF/0x45D728); window ptr [ebp+8], rect L/T/R/B at [ebp-0x1c..-0x10]
 extern void slide_hide(struct GraphicWin* win, int flags);                     // addr: 0x0045D970  observed  cdecl; slide-DOWN close animation; rail strips to SCREEN buf at 1/1 (sites 0x45DC86/0x45DCA9/0x45DCCE/0x45DCF9); window ptr in ESI ([ebp+8] reused as step counter), rect at [ebp-0x1c..-0x10]; common exit 0x45DE5A
-extern void Buffer_set_clip(struct Buffer* self, RECT* rect);                  // addr: 0x005D8000  thinker   thiscall; sets the buffer clip rect (slide_show/hide clip the animation draws to the window rect via it)
 extern struct Sprite g_rail_sprite_l_outer;                                    // addr: 0x007CFFC4  observed  15x529 left-outer side-rail chrome strip (fixed height; 4 consecutive 0x2C Sprite structs)
 extern struct Sprite g_rail_sprite_l_inner;                                    // addr: 0x007CFFF0  observed  8x529 left-inner side-rail chrome strip
 extern struct Sprite g_rail_sprite_r_inner;                                    // addr: 0x007D001C  observed  8x529 right-inner side-rail chrome strip
@@ -1118,7 +1115,6 @@ extern struct Sprite g_rail_sprite_r_outer;                                    /
 // Font system
 // ============================================================================
 extern void  Font_ctor(struct Font* self);                                     // addr: 0x00618EA0  thinker   thiscall
-extern void  Font_init(struct Font* self, const char* name, int size, int flags); // addr: 0x00618F40  thinker  thiscall; face = the name string passed (TechWin: g_hud_font_name "Arial"; popup pool: "Arial Narrow"); flags 1 bold, 2 italic
 extern struct Font* find_font(int size, int variant);                          // addr: 0x005882F0  observed  cdecl; returns font_table_v0 + idx*0xA0 + variant*0x28 (idx = nearest size in font_size_table)
 extern int Font_width(struct Font* self, const char* str);                     // addr: 0x00619280  observed  thiscall(ecx=Font); pixel width of str with THAT font (chop/fit loops measure via the fn-local font, not the buffer's)
 extern struct Font font_table_v0[12][4];                                       // addr: 0x0093FC58  observed  cached Font rows (one per font_size_table size), 4 variants x 0x28 each (row stride 0xA0)
@@ -1168,10 +1164,12 @@ extern int  popb(const char* label, int flags, int sound_id, const char* pcx_fil
 extern int  drop_range(int faction);                                           // addr: 0x00500320  observed  cdecl; airdrop limit: unlimited with the orbital-insertion tech (Rules+0x9497C8 via has_tech) or the Space Elevator, else Rules_max_airdrop_rng
 extern int  action_airdrop(int veh_id, int x, int y, int flags);         // addr: 0x004CC360  thinker  cdecl; drops the unit at (x, y)
 extern int  Rules_max_airdrop_rng;                                          // addr: 0x00949740  observed  Rules->max_airdrop_rng_wo_orbital_insert (drop_range's finite limit; action_airdrop's DROPRANGE number)
+extern int  Rules_artillery_max_rng;                                        // addr: 0x00949744  thinker  Rules->artillery_max_rng
 extern int  zoc_any(int x, int y, int faction);                                 // addr: 0x005C89F0  thinker  cdecl; any non-pact unit or base on a neighbour, no visibility test
 extern int  zoc_veh(int x, int y, int faction);                                 // addr: 0x005C8AC0  thinker  cdecl; land ZOC, no visibility test
 extern int  zoc_sea(int x, int y, int faction);                                 // addr: 0x005C8BA0  thinker  cdecl; per unit: seen bit, else single-player and no VFLAG_INVISIBLE
 extern int  zoc_move(int x, int y, int faction);                                // addr: 0x005C8D40  thinker  cdecl; 0 on an owned base tile, else zoc_sea; action_airdrop applies it to non-combat units only
+extern void quick_zoc(int x, int y, int faction, int x2, int y2, int* out_x, int* out_y); // addr: 0x00593830  thinker  cdecl; ZOCMSG pointer: the non-pact foreign neighbour stack farthest from (x2,y2)
 extern int  popp(const char* filename, const char* label, int a3, const char* pcx_filename, void* fn); // addr: 0x0048C0A0  thinker  cdecl; script popup with a picture (GOVERNOR: "council_sm.pcx" from 0x428542)
 extern void* Popup_vtbl;                                                       // addr: 0x006695C8  observed  Popup vtable (heap popp popups + Popup_ctor statics); +0x4=Popup_show +0x8=Popup_hide +0x20=popup_sb_create +0x24=popup_sb_remove +0x168=Popup_calculate_dimensions
 extern void* Popup_sub_vtbl;                                                   // addr: 0x0066A8A8  observed  Popup-derived class vtable (dtor 0x421640; stack-local instances in BaseWin_ctor 0x40924B + net UI 0x47C57B..); slots +0x4..+0x180 identical to Popup_vtbl
@@ -1222,13 +1220,10 @@ extern void BasePop_start(struct BasePop* self);                               /
 extern void BasePop_calculate_dimensions(struct BasePop* self);                // addr: 0x00603800  thinker   fastcall; sizes popup; calls Dialog_dims_dispatch; body wrap budget ebx = [+0x30bc]-2*[+0x30e0]-[+0x21c8]-[+0x30d8] @0x603d82, passed to Buffer_wrap_height_flying @0x603e42/0x603f3d; accumulates content_h [+0x30d4]
 extern int  veh_pick(int veh_id, const char* label, int flag);                  // addr: 0x0048D0D0  thinker  cdecl; unit-stack picker popup (#PICKEDIT etc.)
 extern void veh_sprite_draw();                                                 // addr: 0x0048CEB0  thinker   cdecl; veh_pick's OptionList custom unit draw fn
-extern void BasePop_exec_3(struct BasePop* self);                              // addr: 0x00602600  observed  shows popup + modal loop; SEH prologue; 111 callers
 extern void BasePop_set_loc(struct BasePop* self, int x, int y);               // addr: 0x00601B80  observed  thiscall; sets popup top-left screen pos. Faction quote box placed via thumb_routine BasePop_set_loc(5,0x136) @0x589A02 (below the picker)
 extern void thumb_routine(int faction_id);                                     // addr: 0x005898A0  observed  shows the faction-advisor quote popup (g_faction_quote_popup) during Choose Your Factions; BasePop_set_loc(5,310)+BasePop_exec_3
 extern void Dialog_dims_dispatch(struct BasePop* self);                        // addr: 0x006132A0  observed  switch on dialog type [+0x60] -> per-type calc
-extern int ListBox_calculate_dimensions(struct BasePop* self);                 // addr: 0x0060A1E0  thinker   fastcall; computes visible-rows [+iface+0x58] = (boxH[+0x30] - inset[+0x3c] - [+0x38] + gap[+0x44]) / rowH[+0x68]; scrollbar engages iff [+0x58]*cols[+0x54] < count[+8]. rowH[+0x68]=rowStride[+0x48] (faction +0x8704). Called via Dialog_dims_dispatch/ListBox_attach/ListBox_update_changes
 extern int ListBox_update_changes(struct BasePop* self);                       // addr: 0x0060C9B0  thinker   fastcall; recalcs dims, sets Win_set_vert_range(count-1)/paging(visible-1) -> the scrollbar
-extern int ListBox_attach(int a1, int a2, int a3, int a4);                     // addr: 0x0060A670  thinker   fastcall
 extern void ListBox_set_selected_pos(int pos, int a2);                         // addr: 0x0060A020  thinker
 extern void ListBox_close(/*ecx*/ void* self);                                 // addr: 0x00609F20  observed  thiscall; resets the list (re-seeds text pad +0x2C from g_listbox_text_pad_default)
 extern int  g_listbox_text_pad_default;                                        // addr: 0x006970E4  observed  ListBox ctor/close default text pad (2)
@@ -1251,8 +1246,6 @@ extern void Dialog_init();                                                     /
 extern void Dialog_set_type(/*ecx*/ void* self, int type, void* parent_win, int x, int y, unsigned flags); // addr: 0x00612970  observed  thiscall; type&0x1f -> Dialog[+0x180] + per-type setup switch; SOLE caller BasePop_exec_3 0x602bfe; arg2 = popup[+0xa3c] = PARENT WINDOW (NOT a font — forwarded verbatim as the element attach parent, e.g. push @0x612a0f -> OptionList_attach)
 extern int  OptionList_calculate_dimensions(/*ecx*/ void* self);               // addr: 0x00610970  observed  thiscall on Dialog subobj+0x70 (adjustor [vtbl+8]=-0x70 -> fields on the Dialog base); Buffer_set_font(Dialog[+0x70..0x78]) then measures: [+0x5c]=max text w, [+0x54]/[+0x58]=max sprite w/h x elem[+0x1c]/[+0x20] (one ecx/edi load pair @0x610AE1 serves both divs), lineH @0x610b4c; pitch [+0x68]=gap[+0x44]+max(lineH,spriteH) @0x610b62; total [+0x60]=gap+pitch*visrows @0x610bcf
 extern int  OptionList_attach(/*ecx*/ void* self, void* parent_win, int x, int y, unsigned flags); // addr: 0x00610540  observed  thiscall (self = Dialog+0xb14); calc_dims (call @0x610580) then row-window GraphicWin_init @0x6105ec with w=Dialog[+0x5c], h=Dialog[+0x60], parent=parent_win (stored -> Win+0x38; feeds the on_redraw background capture)
-extern int  Dialog_type16_calc_dimensions(/*ecx*/ void* self);                // addr: 0x0060D380  observed  fastcall; type-16 measure; returns 0, 7 when no rows
-extern int  Dialog_type16_attach(/*ecx*/ void* self, int a1, int a2, int a3, int a4); // addr: 0x0060D1F0  observed  thiscall RET 0x10; calc then row-window GraphicWin_init @0x60D299
 extern void Dialog_on_redraw_dispatch(/*ecx*/ void* elem);                     // addr: 0x00612E00  observed  fastcall; per-type redraw switch on [elem-8]: 1->0x60FAB0, 2->ListBox_on_redraw, 4->0x612450, 8->OptionList_on_redraw, 16->0x60E220
 extern void OptionList_on_redraw(/*ecx*/ void* elem);                          // addr: 0x00611380  observed  fastcall (elem = Win+0x8c); if parent=[Win+0x38]: BACKGROUND CAPTURE Buffer_copy_4(src=parent+0x444 canvas @ (x,y)=[vbase2-0x68/-0x64], dst=own canvas Win+0x444, own W/H) @0x6113D6, then OptionList_draw_item per row
 extern int  OptionList_draw_item(/*ecx*/ void* elem, int idx);                 // addr: 0x00610C50  observed  thiscall; row bg Buffer_copy_4 (exactly pitch[+0x68] tall) + sprite recentered y += (pitch-sprHs)/2 + selection ring Buffer_box @0x610FE3 (bottom cluster @0x610FBC: y+1+pitch-3, the -3 = native row gap) + label Buffer_write_l_4; callers 0x611060/0x611380/0x611400
@@ -1304,7 +1297,6 @@ extern void TutWin_draw_arrow(struct TutWindow* self);                         /
 extern void TutWin_on_button_clicked(struct TutWindow* self, int id);          // addr: 0x004BDCC0  thinker   thiscall; dismisses + clears the arrow state
 extern void popups_tutorial(void);                                             // addr: 0x005888E0  observed  installs the TUTORIAL popup style: def string/dialog font = g_text_font_v0/v1/v2 (native-small), def button font, margins 3/3
 extern void Win_window_line_raw(struct Win* self, int x, int y, int x2, int y2, int color, int pen_width, int pen_style); // addr: 0x005F2AC0  observed  thiscall; GDI CreatePenIndirect line (x2,y2)->(x,y); arg7=lopnWidth.x, arg8=lopnStyle (PS_*; 5=PS_NULL draws NOTHING; TutWin passes 2,PS_DOT)
-extern void FlatButton_content_draw(struct FlatButton* self);                  // addr: 0x00607E50  observed  fastcall; 9-slice bar + label draw; state idx [+0xAB8] (0 normal/1 hover/2 pressed fallback chain); thunk_btn_shrink detour sits at +0x2F (0x607E7F)
 extern void FlatButton_reset_faces(struct FlatButton* self);                   // addr: 0x00607DA0  observed  thiscall; vtbl+0x168 (BaseButton_init's first call): +0xAC8/+0xAD4 sets = 0, +0xAE0.. = g_default_btn_frame_sprites, +0xAB8 = -1, +0xABC label colours = -1
 extern void TutWin_tour(struct TutWindow* self);                                // addr: 0x004BC6E0  thinker   thiscall; tour dispatcher on +0x53C0 (1 tour1, 5 0x4BB380, 6 tour6, 7 0x4BAF20, else the map TOUR* steps)
 extern void TutWin_tour1(struct TutWindow* self);                               // addr: 0x004BB7A0  thinker   thiscall; base-screen tour (TOUR1* labels)
@@ -1337,7 +1329,6 @@ extern void compute_score(int faction, int* a2, int* a3, int a4);              /
 extern int  SecretProjects[64];                                                // addr: 0x009A6514  thinker   base id per project; -1 unbuilt, -2 destroyed
 extern int  SaveFileVersion;                                                   // addr: 0x009A6810  thinker   save_daemon stores 12
 extern void auto_save(void);                                                   // addr: 0x005ABD20  thinker   cdecl; rotates saves\auto\Alpha Centauri Autosave N.sav (Thinker 5.5 write_jumps here)
-extern int  load_game(int a1, int a2);                                         // addr: 0x005AAAB0  thinker   cdecl
 extern void* WinFileBox_save(void* self);                                     // addr: 0x00634C30  observed  thiscall; OPENFILENAMEA with hwndOwner 0 -> GetSaveFileNameA (via 0x6501F6); returns self or 0
 extern void* WinFileBox_open(void* self);                                     // addr: 0x00634CF0  observed  thiscall; as WinFileBox_save, GetOpenFileNameA (via 0x6501FC)
 extern int  save_map();                                                       // addr: 0x005ABB90  thinker   cdecl; editor map save; always WinFileBox_save; pref "Latest Map"
@@ -1364,14 +1355,12 @@ extern void FileDlg_build_widgets(void* dlg, int a1, void* win, int* rects17);  
 extern void FileDlg_load_title(void* self);                                    // addr: 0x00407A80  observed  load title bar; find_font(0xE,1,..) 14px caption
 extern void FileDlg_save_title(void* self);                                    // addr: 0x00407920  observed  save title bar
 extern int  FileDlg_load_modal(void* self);                                    // addr: 0x00613F60  observed  load modal loop; GetCurrentDirectory+FindFirstFile populate
-extern int  FileDlg_save_modal(void* self);                                    // addr: 0x00613D50  observed  save modal loop
 // field: FileDlg +0x638 int   result_code        300 = cancelled
 // field: FileDlg +0x63c Dialog* dialog            list/edit dialog object
 // field: FileDlg +0x660 BaseButton OK
 // field: FileDlg +0x11ac BaseButton CANCEL
 extern void FileDlg_draw_row(int sprites, int type, int a3, int x, int y, int rowH);  // addr: 0x004072D0  observed  FileDlg +0x32b0 per-row draw callback: Buffer_tile bg + FileDlg_draw_row_icon
 extern void FileDlg_draw_row_icon(int sprites, int type, int a3, int x, int y, int rowH);  // addr: 0x00614C50  observed  FileDlg +0x289c row icon callback; 3 Sprite_draw_2(...,num=1,den=1) for file/drive/folder icons (16x16 from jackal.pcx)
-extern int  FileDlg_bg_fill(void* self);                                       // addr: 0x0042A100  observed  ListBox-class vtable method (slot 0x66afac; ctors 0x429147/0x4322b5) RET 4; tiles unselected navy dither (0x78d548) over rect [self+0x474]. NOTE: does NOT fire for the LOAD/SAVE dialog (traced) — that list background is drawn by Buffer_copy_4 @0x60bbba/0x60c421 instead
 extern void* g_filedlg_rowtile_sel;                                            // addr: 0x0078D9D0  observed  DAT_0078d9d0: FileDlg SELECTED-row bg tile (24x24, blue 1px horizontal scanline dither idx 224/225)
 extern void* g_filedlg_rowtile_unsel;                                          // addr: 0x0078D548  observed  DAT_0078d548: FileDlg UNSELECTED-row bg tile (24x24, navy 1px horizontal scanline dither idx 65/196)
 extern void ListBox_draw_item(/*ecx*/ void* self, int item_idx);               // addr: 0x0060B530  observed  thiscall; generic list-row renderer. row rowH = Dialog[+0x68](line-height), pitch = [+0x68]+[+0x44](gap); Dialog sub-object at self + adjustor [[ecx]+8] (0xA60 for FileDlg)
@@ -1379,10 +1368,10 @@ extern void ListBox_draw_item(/*ecx*/ void* self, int item_idx);               /
 // field: Dialog +0x48 int   row_stride          rowH+gap; -1 = derive from font; FileDlg native 22, single store @0x40777A in FileDlg_layout; type-2 popup (#SELECTSERVICE) native 19
 // field: Dialog +0x60 int   area_height         list-area h fed to ListBox_attach's GraphicWin_init; derived rows x (+0x68) + gaps, or explicit +0x30 when flag [+0x20]&1 and +0x30 != 0
 // field: Dialog +0x68 int   line_height         row height; DERIVED by ListBox_calculate_dimensions = (+0x48)-(+0x44) (or font height+gap-gap when +0x48==-1), RE-DERIVED on every list populate
-extern void ListBox_calculate_dimensions(/*ecx*/ void* self);                  // addr: 0x0060A1E0  observed  thiscall; derives Dialog line_height/visible-rows/paging from row_stride & row_gap; runs on attach AND update_changes (every populate)
+extern int  ListBox_calculate_dimensions(/*ecx*/ void* self);                   // addr: 0x0060A1E0  thinker   thiscall; derives Dialog line_height/visible-rows/paging from row_stride & row_gap; runs on attach AND update_changes (every populate)
 // field: Popup +0x2D70 struct Dialog listbox_dialog   ListBox (popup+0x2218) Dialog fields via the vbtable adjust: +0x2c min_w = #xs (popup+0x2D9C), +0x34 (+0x2DA4), +0x44 gap (+0x2DB4), +0x48 stride (+0x2DB8), +0x54 cols (+0x2DC4), +0x58 visible (+0x2DC8), +0x5c w5c dialog width (+0x2DCC, == BasePop's [iv3+0x222c] term), +0x60 h (+0x2DD0), +0x64 row bar width (+0x2DD4), +0x68 row h (+0x2DD8)
 // ListBox_calculate_dimensions bar-reserve sites: `mov ecx,[g_scrollbar_w]` @0x60A632 -> [+0x5c] += @0x60A63D (single column, rows overflow, win flag clear); twin @0x60A609 -> [+0x60] += @0x60A614 (multi-column); `mov eax,[g_scrollbar_w]` @0x60A650 -> [+0x64] -= eax/[+0x54] @0x60A659 (dialog flag&2)
-extern void ListBox_attach(/*ecx*/ void* self);                                // addr: 0x0060A670  observed  thiscall; (re)binds the list child window + calc_dims
+extern int  ListBox_attach(/*ecx*/ void* dialog, struct Win* parent, int x, int y, int flags); // addr: 0x0060A670  thinker   thiscall RET 0x10; (re)binds the list child window + calc_dims
 extern void FileDlg_populate_list(/*ecx*/ void* self, char* dir);              // addr: 0x00614360  observed  thiscall; SetCurrentDirectoryA + item-list clear + DlgDirListA + ListBox_item loop + attach/update_changes; runs on OPEN and on EVERY directory navigation
 extern void FileDlg_activate_entry(/*ecx*/ void* self);                        // addr: 0x006146A0  observed  thiscall; activates the selected/typed entry; directory (or "..") -> FileDlg_populate_list
 extern int  FileDlg_on_nav(/*ecx*/ void* self, int cmd);                       // addr: 0x00614B90  observed  thiscall; FileDlg command handler (vtable +0xB0 via stub 0x407CD0): cmd 3 = up-directory (chdir ".." + populate), -1 = activate entry, -2 = cancel
@@ -1493,7 +1482,6 @@ extern struct BasePop* g_current_basepop;                   // addr: 0x009B8D7C 
 extern struct SubInterface* g_iface_diplo_talk;             // addr: 0x007AE800  observed  = DiploTalkWin+0xA14 (mode id 4); MP twin 0x7AE81C = DiploWin+0xA14 (mode 0xB)
 extern struct Sprite* g_faction_portrait_table[8];          // addr: 0x006846D8  observed  = 0x78EE48+f*0x65C (131x157 leader portrait, interface.pcx (0x130,0x1C9)); X_pops art for diplomacy popups
 extern BYTE g_faction_sprites[8][0x65C];                    // addr: 0x0078E978  observed  per faction: 37 Sprites (0x2C each) from +0; filled by load_faction_art
-extern struct Sprite g_faction_council_small[8];            // addr: 0x0078EDF0  observed  stride 0x65C; 96x115 council/combat portrait, unframed
 extern struct Sprite g_faction_council_big[8];              // addr: 0x0078EE1C  observed  stride 0x65C; 118x144 leader portrait, unframed
 extern struct Sprite g_faction_art[8];                      // addr: 0x0078EE48  observed  stride 0x65C: +0 portrait 131x157, +0x2C logo 65x50, +0x58 base pic 233x124, +0x84 164x198; filled by load_faction_art
 extern struct Sprite g_diplo_colour_bar_sprite;             // addr: 0x007D161C  observed  = MainWin+0x22DFC; BIOSCAN colour bar (9x147, 1-row scanline gradient) drawn by DiploTalkWin_draw_bioscan_panel with the sprite's own key byte (+8)
@@ -1602,14 +1590,12 @@ extern int  init_opening(const char* pcx_name);                                /
 extern void TextScroll_ctor(void* self);                                       // addr: 0x00629110  observed  scroll-text widget ctor (chat log; 9 caller screens incl Datalinks 0x429300)
 extern int  TextScroll_attach(void* self, ...);                                // addr: 0x006292D0  observed  thiscall; creates child GraphicWin from rect args; scrollbar w from g_scrollbar_w; SHARED (9 callers) - scale ARGS at call site only
 extern void ScrollBar_subctor(void* self);                                     // addr: 0x00605370  observed  thiscall; inits scrollbar fields +0xA14..+0xAA4 from config globals 0x9B8DE0.. + sprite ptrs
-extern int  ScrollBar_attach(void* self, ...);                                 // addr: 0x00605890  observed  thiscall; bar width from g_scrollbar_w (read @0x6058AE, pushed @0x6058B3); inner attach 0x6054D0
 extern int  ScrollBar_attach_rect(void* self, RECT* r, void* parent, int id, int flags); // addr: 0x00605840  observed  thiscall RET 0x10; pure rect form -> ScrollBar_init_inner(x,y,w,h,...) - NO g_scrollbar_w read; arrow buttons sized w x w from the rect, track = h-2w
 // field: ScrollBar +0xAAC FlatButton sb_btn_up      label-less arrow (stride 0xB4C -> +0x15F8; ScrollBar obj size 0x214C)
 // field: ScrollBar +0x15F8 FlatButton sb_btn_down   label-less arrow
 extern void ScrollBar_draw(void* self);                                        // addr: 0x006066F0  observed  thiscall; draws arrow buttons (+0xAAC/+0x15F8 via vtbl+0xF8), thumb rect via ScrollBar_thumb_rect, grip sprite via Sprite_draw_2(num=1,den=1) @0x6067ED centered in rect
 extern void ScrollBar_on_resize(void* self, int w, int h);                     // addr: 0x00606860  observed  vtable[0x34], RET 8; b=+0xA60=min(w,h), rebuilds thumb zone +0xA4C, then resizes/moves ONLY the down arrow +0x15F8 (arms 0x6068DB plain / 0x606935 bordered) — the up arrow +0xAAC is never resized (vanilla bug)
 extern void ScrollBar_thumb_rect(void* self, RECT* out);                       // addr: 0x00606C50  observed  thiscall; computes the proportional thumb rect
-extern void ScrollBar_on_mouse_move(void* self, int x, int y);                 // addr: 0x00605D90  observed  vtbl+0x44 (vtable 0x669D58); DRAG: gates on g_pressed_win_l/r==self && g_click_pending && hit vs [self+0x474], zone [self+0xA44] (0=thumb drag, +/-1=page)
 extern void ScrollBar_on_press(void* self, int x, int y);                      // addr: 0x006061E0  observed  vtbl+0x50; sets zone +0xA44 from thumb-rect cache +0xA4C..+0xA58, resets +0xA38, arms g_sb_track_win/g_sb_track_phase
 extern void ScrollBar_on_release(void* self);                                  // addr: 0x00606310  observed  vtbl+0x4C
 extern void ScrollBar_on_l_up(void* self, int x, int y);                      // addr: 0x006062C0  observed  thiscall RET 8; vtbl+0x54; redraw, clears g_sb_track_win
@@ -1633,7 +1619,6 @@ extern int  g_modal_depth;                                                     /
 extern struct Win* g_modal_stack[4];                                           // addr: 0x009B6EF8  observed  Win_set_modal stack
 extern struct Win* g_modal_parent[4];                                          // addr: 0x009B7A1C  observed  Win_set_modal parent args, parallel to g_modal_stack
 extern int  Win_modal_always(void);                                            // addr: 0x00406840  observed  `mov eax,1; ret`; vtbl+0xEC of SetupWin/PrefWin (never self-terminates)
-extern int  Win_on_key(struct Win* self, unsigned key, int down);              // addr: 0x005F5D10  observed  thiscall; vtbl+0x138; adds Shift/Ctrl/Alt bits 0x10000/0x20000/0x40000
 extern void wait_task(void);                                                   // addr: 0x005FC700  thinker   cdecl; one pump step: WM_PAINT loop + PeekMessage(0..0x400 / 0x400..0xFFFF, PM_REMOVE) + dispatch
 extern void wait_loop(void);                                                   // addr: 0x0051F200  thinker   cdecl; wait_task (SP) or NetDaemon tasks (MP); Console_human_turn idle pump
 extern int  do_non_input(void);                                                // addr: 0x005FCA30  thinker   cdecl; removes+dispatches the oldest non-input message; 1 if one dispatched
@@ -1676,7 +1661,7 @@ extern void* g_checkbox_sprite_table;                                          /
 //   this control: FactionPickWin_on_command case>=0x3039 -> Menu_run. (N1 target.)
 // ============================================================================
 extern int  FactionPickWin_on_command(int self, int id);                       // addr: 0x00489BA0  observed  fastcall this=ECX; case id>=0x3039 (@0x48a08b) opens the row dropdown submenu via Menu_run @0x48a138
-extern int  Menu_run(int self, int x, int y, int a4);                          // addr: 0x0059D250  observed  thiscall; builds+shows popup menu, returns chosen index
+extern int  Menu_run(int self, int x, int y, int a4);                          // addr: 0x0059D250  observed  thiscall RET 0x0C; builds+shows popup menu, returns chosen index
 extern void Menu_begin(int a1, int a2);                                        // addr: 0x0059D3A0  observed  -> BasePop_init(0,0) (menu obj begin)
 extern void Menu_init(int self, int a2);                                       // addr: 0x005F8920  observed  thiscall; -> GraphicWin_init(0,0,0,0) (size deferred to Menu_show)
 extern int  Menu_add_item(int self, int id, const char* text);                 // addr: 0x005F89D0  observed  thiscall; append entry -> Menu_measure_width
@@ -1696,8 +1681,6 @@ extern int  g_menu_margin_h;                                                   /
 // ---- mouseover tooltip ("bubble") ----
 extern void Win_set_bubble_text(void* self, char* text, RECT* anchor);         // addr: 0x005F83D0  observed  thiscall RET 0x8; computes bubble box from g_bubble_font (margin=Font_width(font,@0x696E00)*2, line h=font[3]/[4]+[0]), centres over anchor + clamps to ScreenWidth, stores rect g_bubble_rect + text g_bubble_text
 extern void Win_clear_bubble_text(void);                                       // addr: 0x005F8500  observed  clears g_bubble_text/g_bubble_owner; repaints via overlay_compositor
-extern int  BaseButton_set_bubble_text(void* self, char* text);                // addr: 0x00607550  observed  thiscall; attaches hover bubble text to a button (faction preview boxes id 0x100/0x101/0x102 use strings 0x116c/0x1170/0x1174)
-extern void overlay_compositor(RECT* clip);                                    // addr: 0x005EFD20  observed  per-frame overlay paint; if g_bubble_text: Buffer_box_2 border (color 0x696D30) + 1px inset + Buffer_fill_3 + Buffer_set_font(g_bubble_font) + Buffer_write_cent_l_7; then cursor sprite + HDC BitBlt
 extern struct Font* g_bubble_font;                                             // addr: 0x009B7A54  observed  Font* for ALL mouseover tooltips; config_popups sets = find_font(0xc,0); bubble box geometry + text both derive from it (lever for tooltip scaling)
 extern char* g_bubble_text;                                                    // addr: 0x009B7A50  observed  current bubble text ptr (NULL = no bubble); '^' = line break
 extern void* g_bubble_owner;                                                   // addr: 0x009B7A4C  observed  Win* that owns the current bubble
@@ -1711,8 +1694,7 @@ extern RECT g_bubble_rect;                                                     /
 // FlatButton (popup option buttons)
 // ============================================================================
 extern void FlatButton_ctor(struct GraphicWin* self);                          // addr: 0x00607CF0  observed  sets vtable 0x00669754; defaults 9x3 frame pieces from g_default_btn_frame_sprites
-extern void FlatButton_content_draw(struct GraphicWin* self);                  // addr: 0x00607E50  observed  vtable[0x30]; draws bar + text
-extern void BaseButton_init(struct GraphicWin* self, const char* text, int a3, int x, int y, int w, int h, void* parent, int a9); // addr: 0x00607210  observed  -> GraphicWin_init
+extern void BaseButton_init(struct GraphicWin* self, const char* text, int a3, int x, int y, int w, int h, void* parent, int a9); // addr: 0x00607210  observed  thiscall RET 0x20; -> GraphicWin_init
 extern struct FlatButton FlatButtons[];                                        // addr: 0x007AF620  observed  HUD button array (=MainWin+0xE00, stride 0xB4C): [0] 0x3E8 MESSAGES 0x7AF620, [1] 0x3E9 INFO 0x7B016C, [2] 0x3EA TOOLBAR 0x7B0CB8, [3] 0x3EB MENU 0x7B1804, [4] 0x3EC COMMLINK 0x7B2350
 extern struct FlatButton btn_world_map;                                        // addr: 0x007B39E8  observed  =MainWin+0x51C8, id 0x3EE, 54x32; box-10 planet button (init @0x45AD46, rect MainWin+0xA8C)
 extern struct FlatButton btn_detail_map;                                       // addr: 0x007B4534  observed  =MainWin+0x5D14, id 0x3EF, 54x32; box-10 planet button (init @0x45ADBF, rect MainWin+0xA9C)
@@ -1848,18 +1830,15 @@ extern struct Buffer DAT_buffer_interface;    // addr: 0x00798668  observed  src
 extern void* caption_draw_callback;           // addr: 0x009B33C0  observed  current caption renderer (set to def_caption_draw)
 extern int32_t font_size_table[12];           // addr: 0x0068F220  observed  {40,36,32,24,22,20,18,16,14,12,10,8}; find_font search domain
 extern int32_t font_variant_flags[4];         // addr: 0x0068F250  observed  {0,1,2,4}
-extern struct Font font_object_table[12][4];  // addr: 0x0093FC58  observed  row stride 0xA0 (4 variants * 0x28)
 extern int32_t g_view_x;                      // addr: 0x00933454  observed  map view origin tile X (WorldWin/draw_box view anchor)
 extern int32_t g_view_y;                      // addr: 0x00933458  observed  map view origin tile Y
 extern int32_t g_scroll_susp1;                // addr: 0x0093345C  observed  scroll-in-progress suppressor #1; read ONLY by WorldWin_draw_box; nonzero mid-scroll
 extern int32_t g_scroll_susp2;                // addr: 0x00933460  observed  scroll-in-progress suppressor #2; paired with g_scroll_susp1
 extern int32_t g_view_w;                      // addr: 0x0093347C  observed  viewport width in tiles (Vw); draw_box gate g_view_w!=0
 extern int32_t g_view_w3;                      // addr: 0x00933484  observed  viewport east-extent width component (Vw3); box spans full map when g_view_w+g_view_w3 >= g_map_width_tiles
-extern int32_t g_map_width_tiles;             // addr: 0x00949870  observed  map width in tiles (mapW; 80 on a standard map)
 extern int* MapOceanCoverage;                 // addr: 0x0094A2A4  thinker
 extern int* MapLandCoverage;                  // addr: 0x0094A2A8  thinker   2 - MapOceanCoverage
 extern int* MapErosiveForces;                 // addr: 0x0094A2AC  thinker
-extern int* MapCloudCover;                    // addr: 0x0094A2B4  thinker
 extern int* MapNativeLifeForms;               // addr: 0x0094A2B8  thinker
 extern struct CWorldbuilder* WorldBuilder;    // addr: 0x009502A8  thinker   124 bytes
 extern int32_t SCALE_NUM_G;                   // addr: 0x00696D18  observed  engine screen-scale numerator (g; 16=native) used by Sprite_blit_scaled_core
@@ -1869,7 +1848,6 @@ extern int32_t g_sprite_scale_cache_den;      // addr: 0x00696D24  observed  las
 extern float   g_sprite_scale_float;          // addr: 0x009B6624  observed  num/den as float; sizes the scaled dest rect (fmul in all 8 blit-core copies); written BEFORE the limit check (the stale-float reject bug)
 extern double  g_sprite_scale_max;            // addr: 0x0066FDC8  observed  = 4.0; max supported blit upscale ratio (fcomp in the 8 rebuild blocks; greater -> blit rejected)
 extern int32_t g_sprite_scale_runs[];         // addr: 0x009B3AD8  observed  master per-src-index dest-run-length table for the current ratio (Sprite_fill_scaling_table); walked by both clipped-table builders on BOTH axes
-extern struct Sprite g_buffer_blit_sprite;    // addr: 0x009B3A50  observed  Buffer_draw_2's stack-less sprite view of its src Buffer (name=0, data+4, key+8, pitch+0xC, w+0x10, h+0x14)
 extern unsigned char g_ui_transparency_key;   // addr: 0x00696D14  observed  = 9; GraphicWin_fill bg + sprite-extract key
 extern int32_t g_banner_animating;            // addr: 0x0068526C  observed  1 while the TURN COMPLETE flic loops (set @MainWin_turn_banner_refresh)
 extern int32_t GameState;                     // addr: 0x009A64C0  thinker   bit 0x40 scenario editor, 0x80 omniscient view, bit 2 turn-banner animating
@@ -2081,7 +2059,6 @@ extern void PrefWin_commit_close(/*ecx*/ void* self);                          /
 // field: PrefWin +0x913C struct CheckList warn_more_list   Warning Preferences' More page (lists[5], tab 6); hidden only by hide case 6
 extern void PrefWin_close_tab0(/*ecx*/ void* self);                            // addr: 0x004926B0  observed  thiscall; cur tab := 0, tail-jmp GraphicWin_close 0x5D4E40
 extern struct ButtonGroup PrefWin_tab_group;                                   // addr: 0x008577F0  observed  the 6-tab radio group (id 0x5D); member cap 0x20
-extern struct FlatButton PrefWin_btn0;                                         // addr: 0x00858338  observed  first stock tab FlatButton (Game Preferences)
 extern int  g_prefwin_tab_x;                                                   // addr: 0x0085788C  observed  tab column x (native units)
 extern int  g_prefwin_tab_y0;                                                  // addr: 0x00857890  observed  tab column y0; rows at +0x16 pitch
 extern int  g_prefwin_tab_w;                                                   // addr: 0x00857894  observed  tab button width
@@ -2110,7 +2087,6 @@ extern int  ScrollBar_init(/*ecx*/ struct ScrollBar* self, int x, int y, int w, 
 extern int  ScrollBar_init_v(/*ecx*/ struct ScrollBar* self, int x, int y, int h, void* parent, int id); // addr: 0x00605910  observed  thiscall RET 0x14; vertical: w=g_scrollbar_w (load @0x605938); -> ScrollBar_init_inner; Win V bar caller @0x5EC427
 extern int  ScrollBar_init_inner(/*ecx*/ struct ScrollBar* self, int x, int y, int w, int h, void* parent, int id, int flags); // addr: 0x006054D0  observed  thiscall; GraphicWin_init + 2 arrow BaseButton_init(parent=self)
 extern void ScrollBar_set_range(/*ecx*/ struct ScrollBar* self, int mn, int mx); // addr: 0x006059B0  observed  thiscall
-extern void ScrollBar_set_pos(/*ecx*/ struct ScrollBar* self, int pos);        // addr: 0x00605D20  observed  thiscall; clamps to range; no parent notify (user drag notifies parent vtbl+0xC4(id,value))
 // field: ScrollBar +0xA20 int range_min  ; +0xA24 max ; +0xA28 inverted ; +0xA2C value
 extern int  prefs_get_2(const char* name, int def, int a3);                    // addr: 0x0059DB40  thinker   cdecl
 extern void prefs_put_2(const char* name, int value, int a3);                  // addr: 0x0059E530  thinker   cdecl
@@ -2122,7 +2098,6 @@ extern void BaseButton_set_name(/*ecx*/ void* self, const char* name);         /
 // ==== Scrollbar RAIL slide helpers (console right-edge rail + embedded ScrollBar) ====
 extern void rail_slide_in(void* win, void* sb);                                // addr: 0x0045DEA0  observed  cdecl RETN; synthesizes the 47px right rail strip (console_x art: 32px rail + 15px wall) into a 47xH buffer, animates open, bakes to win canvas at clientW-47, then sb resize(0x18, railH-0xA)+move(clientW-0x2B, 0x15)+show
 extern void rail_slide_out(void* win, void* sb);                               // addr: 0x0045E540  observed  cdecl; captures the strip from the canvas, animates closed, fills strip key-9, bakes closed wall, hides sb
-extern int  popup_sb_create(void* win);                                        // addr: 0x00406260  observed  popup-family sb creator: same tile-quantized height law + init_inner(clientW-0x2B, 0x15, 0x18, h) at popup sb +0x3230
 extern void popup_sb_remove(void* win);                                        // addr: 0x00406330  observed  popup-family sb remover
 extern int  g_rail_vstep;                                                      // addr: 0x007D3924  observed  rail vertical slide step (written by rail_slide_in, read by rail_slide_out)
 extern int  g_rail_hstep;                                                      // addr: 0x007D38B0  observed  rail horizontal slide step (4 SP / 8 MP)
@@ -2432,9 +2407,9 @@ extern void ReportWin_ctor(void);                 // addr: 0x004AD6B0  observed 
 extern void ReportWin_dtor_body(void);            // addr: 0x004AD3B0  observed  thiscall; scalar dtor wrapper 0x4AD840 (vtbl+0)
 extern void ReportWin_win_init(void);             // addr: 0x00496960  observed  fastcall(this=ReportWin); one-time GraphicWin_init; content 650x353 (+0xC8 tall at >=1024), y=ScreenH-h-0xD4
 extern void ReportIf_show_page(int kind, int faction, int data); // addr: 0x004A3950  observed  thiscall(this=ReportIf) RET 0xC; central page open/switch; teardown switch on +0x1E1DC (tbl 0x4A3CD4)
-extern void ReportIf_activate(int on);            // addr: 0x004A41D0  observed  thiscall(this=ReportIf); ReportIf vtbl+0x00; builds ALL console buttons / full teardown
+extern void ReportIf_activate(int on);            // addr: 0x004A41D0  observed  thiscall(this=ReportIf) RET 4; Thinker ReportIf_on_status; ReportIf vtbl+0x00; builds ALL console buttons / full teardown
 extern void ReportIf_on_redraw(void);             // addr: 0x004A3FC0  observed  thiscall(this=ReportIf); chrome + per-kind console painter (tbl 0x4A4020); sole E8 caller 0x4CF737
-extern void ReportIf_console_chrome(void);        // addr: 0x004A3D20  observed  fastcall(this=ReportIf); 0x78DA50/0x78D5A0/0x78D528 panel frames every repaint
+extern void ReportIf_console_chrome(void);        // addr: 0x004A3D20  observed  fastcall(this=ReportIf); Thinker ReportIf_reset; 0x78DA50/0x78D5A0/0x78D528 panel frames every repaint
 extern void ReportIf_map_spot_click();            // addr: 0x004A5F40  observed  thiscall; ReportIf vtbl+0x0C; kind-7 unit filter via Spot_check
 extern void ReportIf_item_selected();             // addr: 0x004A6050  observed  thiscall(this,id); ReportIf vtbl+0x28; kind2/3/4 list select + kind4 sort rebuild
 extern void ReportIf_sort_qsort();                // addr: 0x004ACC30  observed  thiscall(this,lo,hi); quicksort of +0x1E258 sort array
@@ -2566,7 +2541,7 @@ extern int  g_report_scroll_active;               // addr: 0x00882570  observed 
 extern int  g_report_modegrp_sel;                 // addr: 0x008A4178  observed  = ReportIf+0x1E240; mode-tab sel id (0x8B3.. / 0xD3C..)
 extern int  g_report_unit_filter;                 // addr: 0x008A417C  observed  = ReportIf+0x1E244; kind-7 class filter
 extern int  g_report_sort_spots;                  // addr: 0x008A4190  observed  = ReportIf+0x1E258; 0x200 x 16B {idx,key,idx,key}
-extern int  g_report_activate_guard;              // addr: 0x008A6240  observed  ReportIf_activate reentry flag
+extern int  g_report_activate_guard;              // addr: 0x008A6240  observed  set: ReportIf_activate(1) clears it and returns at once
 // field: ReportWin +0x474  RECT local_rect     (0,0,w,h) window-local; screen rect at +0x13C (GraphicWin base)
 // field: ReportWin +0x5974 RECT content_clip   {0x1A,3,w+0x14,textB}; aliases 0x87BDEC..F8
 // field: ReportWin +0x5984 RECT frame_rect     {0x17,0,0x17+w,h}; d690 window frame
@@ -2701,6 +2676,7 @@ extern void spot_all(int veh_id, int flag);                          // addr: 0x
 extern void spot_stack(int veh_id, int faction_id);                  // addr: 0x005B58E0  thinker  cdecl; set visibility bit for stack
 extern void unspot_stack(int veh_id);                                // addr: 0x005B5A70  thinker  cdecl
 extern void spot_loc(int x, int y, int faction_id);                  // addr: 0x005B5AD0  thinker  cdecl
+extern void synch_bit(int x, int y, int faction_id);                 // addr: 0x00591E50  thinker  cdecl; copies the square's map bits into the faction's own map copy
 extern int  stack_check(int veh_id, int type, int a3, int a4, int a5); // addr: 0x005B9580  thinker  cdecl
 extern int  net_upkeep_phase(int phase);                             // addr: 0x00528EA0  thinker  cdecl; barrier, server sends 0x4303
 extern void net_upkeep(void);                                        // addr: 0x005290A0  thinker  cdecl
@@ -2712,7 +2688,36 @@ extern struct GameChecksum MasterChecksum;                           // addr: 0x
 extern struct GameChecksum RemoteChecksum[8];                        // addr: 0x0093A510  thinker  by faction, stride 0x54
 extern int  MapAreaTiles;                                            // addr: 0x00949884  thinker  map squares
 extern void message_data(int msg, int dest, int p1, int p2, int p3, int p4); // addr: 0x00592EE0  thinker  cdecl; 0x20-byte msg
+extern void message_veh(int msg, int veh_id, int a3, int a4);        // addr: 0x00592E10  thinker  cdecl
+extern void NetDaemon_await_exec(struct NetDaemon* self, int a2);    // addr: 0x00531300  thinker  thiscall
 extern int  NetDaemon_process_message();                              // addr: 0x00534400  thinker  thiscall; msg ptr = arg1
+extern void NetDaemon_send_message(struct NetDaemon* self, uint16_t* msg, int len, int dest); // addr: 0x00532940  thinker  thiscall; id&0x4000: broadcast, msg+8 = timeGetTime
+extern int  Net_send(void* self, void* msg, int len, int dest, int flags); // addr: 0x00630080  thinker  thiscall
+extern uint8_t checksum(char* ptr, int len, uint8_t seed);           // addr: 0x00539090  thinker  cdecl; 8-bit running XOR
+extern void game_srand(int seed);                                    // addr: 0x00538FB0  thinker  cdecl; logs "Reseed to", CRT srand
+extern void crt_srand(unsigned seed);                                // addr: 0x00646010  observed  cdecl; per-thread holdrand
+extern unsigned crt_tlsindex;                                        // addr: 0x006A6180  observed  CRT TLS slot; holdrand at TlsGetValue+0x14
+extern int  game_random(int low, int high);                          // addr: 0x00625810  thinker  cdecl; LCG on game_random_seed
+extern void game_reseed(int seed);                                   // addr: 0x006257E0  thinker  cdecl
+extern int  game_random_state(void);                                 // addr: 0x00625800  thinker  cdecl; returns game_random_seed
+extern unsigned game_random_seed;                                    // addr: 0x009BB568  observed  game_random LCG state
+extern int  game_init(int tgl_text, int tgl_rules);                  // addr: 0x0058F2F0  thinker  cdecl; seeds both generators from timeGetTime
+extern void random_events(int flag);                                 // addr: 0x0051F2E0  thinker  cdecl
+extern void alien_fauna(void);                                       // addr: 0x00522180  thinker  cdecl; native spawns, from turn_upkeep
+extern void world_climate(void);                                     // addr: 0x005C5A30  thinker  cdecl; reseeds game_random from timeGetTime
+extern void base_terraform(int flag);                                // addr: 0x004ECBF0  thinker  cdecl
+extern int  base_build(int base_id, int* a2, int* a3, int* a4);     // addr: 0x004F81A0  thinker  cdecl; AI production chooser
+extern void base_reset(int base_id, int has_gov);                    // addr: 0x004E5FE0  thinker  cdecl; picks a new build via base_build
+extern int  base_production(void);                                   // addr: 0x004F07E0  thinker  cdecl; CurrentBaseID
+extern int  base_upkeep(int base_id);                                // addr: 0x004F79C0  thinker  cdecl
+extern int  facility_avail(int fac_id, int faction, int base_id, int queue); // addr: 0x005BA0E0  thinker  cdecl
+extern void world_borehole(int x, int y);                            // addr: 0x005C7020  thinker  cdecl
+extern int  world_build(void);                                       // addr: 0x005C86E0  thinker  cdecl; map generation
+extern int  time_warp(void);                                         // addr: 0x005AEDE0  thinker  cdecl
+extern void setup_game(int flag);                                    // addr: 0x005B3920  thinker  cdecl
+extern void popup_wave_callback(void* self, int a2);                 // addr: 0x004456B0  thinker  cdecl; popup sound choice
+extern int  NetSetupType;                                            // addr: 0x0090E778  thinker  network game setup kind
+extern int  MapRandomSeed;                                           // addr: 0x00949878  thinker  map seed
 extern int  g_net_is_server;                                         // addr: 0x0093E8C0  observed  nonzero on the host
 extern int  g_net_upkeep_phase;                                      // addr: 0x0093A93C  observed  current upkeep phase index
 extern int  MultiplayerActive;                                       // addr: 0x0093F660  thinker  net game (DirectPlay/TCP)
@@ -2722,17 +2727,14 @@ extern int  veh_at(int x, int y);                                    // addr: 0x
 extern int  veh_who(int x, int y);                                   // addr: 0x00500250  thinker  cdecl; owner of the tile's units or -1
 extern int  anything_at(int x, int y);                               // addr: 0x005798E0  thinker  cdecl; owner of base/units or -1
 extern int  order_veh(int veh_id, int dir, int a3);                  // addr: 0x005947C0  thinker  cdecl; one step, dir 0..7
-extern int  action(int veh_id);                                      // addr: 0x004CF740  thinker  cdecl; 1 if an order ran
+extern int  Path_zoc_path(struct Path* self, int x, int y, int faction); // addr: 0x0059A370  thinker  thiscall RET 0xC (ecx unread); 0 on a base tile, else owner+1 of the first same-land/sea neighbour stack neither pact nor vendetta (human pathers: seen units only)
 extern int  Path_find(struct Path* self, int x1, int y1, int x2, int y2, int unit_id, int faction, int flags, int last_dir); // addr: 0x0059A530  thinker  thiscall RET 0x20; first step direction 0..7 toward (x2,y2), -1 = no path
 extern int  Path_move(struct Path* self, int veh_id, int faction);  // addr: 0x0059BC10  thinker  thiscall RET 8; go-to step toward waypoint slot 0: Path_find, else (state 0x1000200 both set: order cleared) the greedy neighbour by hex_cost + 32*dist, -1 + veh_skip when none enterable
 extern int  action(int veh_id);                                      // addr: 0x004CF740  thinker  cdecl; order dispatcher: 4..0x17 terraform, 0x1B/0x1C road_to, 0x18/0x19/0x58 go_to; clears an order with bit 0x40 after
 extern int  NetDaemon_action(struct NetDaemon* self, int veh_id, int release); // addr: 0x00532570  thinker  thiscall RET 8; single player = action(veh)
-extern void Console_human_turn(struct Console* self);               // addr: 0x00514050  thinker  fastcall; the human turn: ControlTurnMove==0 -> Console_set_move(0); else MoveMode==0 -> view-mode refresh block, else Console_set_move(1) @0x5140E1; then Console_veh_turn per unit
-extern void Console_ready(struct Console* self);                    // addr: 0x00510F50  thinker  fastcall; picks the next ready unit (Console_ready_search) into CurVeh; returns early when MoveMode == 0
-extern void load_daemon(void);                                      // addr: 0x005A9760  thinker  cdecl; load_game / load_undo / show_replay tail; the block @0x5A9A64 (MoveMode := 0, GameState |= 0x10C0) runs only for a save whose name contains "multi"; the join @0x5A9AA2 sets ControlTurnMove := CurrentPlayerFaction (uimod hudsync detours it to also set MoveMode := 1 in single player)
-extern int  ControlTurnMove;                                        // addr: 0x009B2070  thinker   nonzero = a human turn is in progress; load_daemon sets it to CurrentPlayerFaction
-extern int  Console_veh_turn(struct Console* self);                 // addr: 0x00513B90  thinker  fastcall; the current unit's order loop: NetDaemon_action per step, 100 failed steps cancel a go-to @0x513E27 (uimod hudmovesfix repaints the HUD there) / veh_skip other orders; redraw block @0x513D16..0x513D2B (draw_cursor, StatusWin_redraw, caption)
+extern int  Console_give_hints(struct Console* self);               // addr: 0x00511BB0  thinker  thiscall; the unit order loop's hint query: enemy_move(-1 - veh)
 extern void veh_skip(int veh_id);                                    // addr: 0x005C1D20  thinker  cdecl; moves_spent (+0x28) = speed: the unit is done for the turn
+extern int  veh_wake(int veh_id);                                    // addr: 0x005C1D70  thinker  cdecl
 extern void action_go_to(int veh_id);                                // addr: 0x004CB310  thinker  cdecl; per-turn go-to executor: Path_move -> order_veh(dir, 3); on reaching slot 0 with state 0x2000200 rotates the waypoint slots down (count--), clears the path state at 0
 extern int  territory(int owner, int intruder, int flags, int* base, int* cnt); // addr: 0x0055EB80  thinker  cdecl; intruder unit count
 extern int  do_withdrawal(int owner, int intruder);                  // addr: 0x00548F80  thinker  cdecl; returns units moved
@@ -2758,6 +2760,8 @@ extern int  whose_territory(int faction, int x, int y, int* base, int flag); // 
 extern int  base_find_2(int x, int y, int faction);                  // addr: 0x004E3C60  thinker  cdecl; nearest own base or -1
 extern int  DirDX[9];                                                // addr: 0x0066EF50  observed  step x offsets by direction
 extern int  DirDY[9];                                                // addr: 0x0066EF74  observed  step y offsets by direction
+extern int  TableOffsetX[289];                                       // addr: 0x0066EFBC  observed  x offsets of the squares around one, nearest first (25 within range 2)
+extern int  TableOffsetY[289];                                       // addr: 0x0066F440  observed  y offsets, same order
 // field: VEH +0x00 int16_t x ; +0x02 int16_t y ; +0x08 uint16_t flags ; +0x0A int16_t unit_id ; +0x0E uint8_t faction_id ; +0x11 int8_t order
 // field: VEH +0x30 int16_t next_veh_id_stack ; +0x32 int16_t prev_veh_id_stack
 // field: MAP +0x02 uint8_t owner_nibble   low 4 bits = owner of units on the tile
@@ -2765,6 +2769,8 @@ extern int  DirDY[9];                                                // addr: 0x
 // field: MAP +0x07 int8_t territory_owner
 // field: MAP +0x08 uint32_t flags   bit0 base in tile, bit1 unit in tile
 extern int  stack_fix(int veh_id);                                   // addr: 0x005B8E10  thinker  cdecl; returns the stack's representative unit
+extern void stack_sort(int veh_id);                                  // addr: 0x005B8B60  thinker  cdecl
+extern void stack_sort_2(int veh_id);                                // addr: 0x005B8C90  thinker  cdecl; reorders a stack by unit class
 extern void wake_stack(int veh_id);                                  // addr: 0x005B6060  thinker  cdecl; wakes order-1 units in the stack
 extern struct BASE Bases[512];                                       // addr: 0x0097D040  thinker  stride 0x134
 extern int  BaseCount;                                               // addr: 0x009A64CC  thinker
@@ -2781,6 +2787,7 @@ extern int  is_sensor(int x, int y);                                 // addr: 0x
 extern struct Faction Factions[8];                                   // addr: 0x0096C9E0  thinker  stride 0x20CC
 extern struct UNIT Units[];                                          // addr: 0x009AB868  thinker  stride 0x34
 extern struct CChassis Chassis[];                                    // addr: 0x0094A330  thinker  stride 0x90
+extern struct CReactor Reactor[4];                                   // addr: 0x009527F8  thinker  stride 0xC; ends at Vehs
 extern uint8_t FactionStatus[2];                                     // addr: 0x009A64E8  thinker  byte0 human mask, byte1 alive mask
 // field: Faction +0x18 uint32_t diplo_status[8]   bit0 pact, bit1 treaty, bit2 truce, bit3 commlink
 // field: UNIT +0x20 uint32_t ability_flags   0x2 deep radar, 0x4 cloaked, 0x40 deep pressure hull
@@ -2789,6 +2796,7 @@ extern uint8_t FactionStatus[2];                                     // addr: 0x
 // field: UNIT +0x30 uint16_t unit_flags   bit0 active (slot in use)
 // field: Faction +0x858 uint8_t units_active[512]   fielded units per unit id
 // field: Faction +0xA58 uint8_t units_queue[512]   queued builds per unit id
+// field: CChassis +0x48 uint8_t speed   moves per turn
 // field: CChassis +0x49 uint8_t triad   0 land, 1 sea, 2 air
 // field: VEH +0x04 uint32_t state ; +0x14 int16_t waypoint_x[4] ; +0x1C int16_t waypoint_y[4]
 // field: VEH +0x12 uint8_t waypoint_count   fixed waypoints (slot[count] = destination); state 0x2000000 = collecting
@@ -2890,6 +2898,8 @@ extern void BasePop_on_button_clicked(struct BasePop* self, int btn_id); // addr
 extern int  BasePop_on_modal(void);                                  // addr: 0x00604A80  thinker  vtbl+0xEC of the Popup family; returns [0x9B8CFC]==0
 extern int  Buffer_get_pcx_dimensions(const char* name, int* w, int* h); // addr: 0x005E2480  thinker  cdecl; 0 ok, 6 = file not found (filefind_get then CWD CreateFileA), 3 = not a PCX
 extern int  Sprite_init(struct Sprite* self, const char* name, int w, int h); // addr: 0x005E3890  thinker  thiscall; filename-backed sprite (lazy load at blit)
+extern int  Sprite_create_blank(struct Sprite* self, int canvas_w, int canvas_h, int key); // addr: 0x005EAF3F  thinker  thiscall RET 0xC; vanilla leaves its 1-byte plane unset
+extern void* mem_get(size_t size);                                   // addr: 0x005D4510  thinker  cdecl; malloc that exits on failure
 extern char* filefind_get(const char* name);                         // addr: 0x006005D0  thinker  cdecl; resolves via [0x9B8298], [0x9B8498], [0x9B8198]; 0 = not found
 extern int  text_open(char* filename, char* label);                  // addr: 0x005FD550  thinker  cdecl; appends .txt when no '.', seeks to #label; nonzero = not found
 extern int  g_pop_default_result;                                    // addr: 0x00696EC0  observed  = -1; BasePop_exec_3 result when the modal callback aborted

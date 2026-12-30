@@ -16,7 +16,7 @@
 // prologue (our bw2 chain re-points a CALL SITE at 0x415AD8, not the entry). Buffer layout: W +0x80, H +0x84
 // (negative = top-down), clip RECT +0x88.. (read as four ints; verify by eye against W/H).
 //
-// Run: D:\SmacxThinker\trace.bat --hook hook_thinker_bwtext.js ; open Survival Base (satellites) and a stapled base,
+// Run: <thinker-workspace>\trace.bat --hook hook_thinker_bwtext.js ; open Survival Base (satellites) and a stapled base,
 // flip the RESOURCE / SUPPORT / PSYCH tabs, quit. Lines: TEXT  <who> "<text>" at (x,y) dest WxH clip(...) font=..
 
 globalThis.LOG_PATH = globalThis.LOG_PATH || "D:/SmacxUi/work/frida_thinker_bwtext.log";

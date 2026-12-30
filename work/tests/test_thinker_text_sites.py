@@ -150,9 +150,10 @@ def test_each_fixed_anchor_row_names_the_line_its_site_draws(dll):
 
 def test_modes_are_the_measured_ones(table):
     modes = {site: mode for site, _p, mode in table["rows"]}
-    assert modes[0x1416C] == "P", "the eco-damage line arrives with the engine's scaled x,y (our chain)"
-    assert modes[0x6CB1A] == "L", "the version label is screen-anchored and decided separately"
-    assert modes[0x1479E] == "N", "the Pop: T/W/D/S line is re-anchored AND renumbered with the would-be totals"
+    # the pinned 5.6.2's offsets (5.6.1: 0x140EC, 0x6CA9A, 0x1471E)
+    assert modes[0x141FC] == "P", "the eco-damage line arrives with the engine's scaled x,y (our chain)"
+    assert modes[0x6EDA0] == "L", "the version label is screen-anchored and decided separately"
+    assert modes[0x1482E] == "N", "the Pop: T/W/D/S line is re-anchored AND renumbered with the would-be totals"
     assert sum(1 for m in modes.values() if m in "SN") == 7
 
 

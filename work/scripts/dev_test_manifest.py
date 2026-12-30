@@ -16,9 +16,9 @@ Scenarios (what the prompt should show):
     base-real a REAL installer archive built from this checkout, stamped 9.9.9, published
               with a file:// URL -> F2, and "Quit and update" performs a genuine self-update
               (download, verify, swap in the new resident updater, re-install, receipt 9.9.9).
-              Afterwards re-run the checkout's installer to record 0.1.0 again.
-    thinker   core update 9.9.9 whose Thinker pin is 5.6.0     -> F2 with the Thinker step (T1), an update
-    thinker-down  the same, pinned to 5.4.0                    -> T1 worded as going back to an older build
+              Afterwards re-run the checkout's installer to go back to the real version.
+    thinker   core update 9.9.9 pinned one minor step above the compiled Thinker pin -> F2 with the Thinker step (T1), an update
+    thinker-down  the same, pinned one minor step below it   -> T1 worded as going back to an older build
     thinker-fatal the "thinker" scenario, and the compiled pin's thinker.dll cannot run with 9.9.9 -> T1-G
               The folder must hold an OFF-PIN thinker.dll for the 9.9.9 pin (any build but the fictional one
               named), and its resident installer must emit the --check `thinker=` line (this branch or later).

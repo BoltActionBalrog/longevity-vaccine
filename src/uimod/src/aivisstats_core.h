@@ -7,13 +7,15 @@
 // What is counted: each answer the filter CHANGED, at the moment it changed it, per acting faction (the AI that plans,
 // the firer, the mover) and per family -- the engine planner's four primitives (veh_at / veh_who / anything_at /
 // stack_check, the 128 sites), Thinker's planner (non_ally_in_tile, stack_search, allow_combat, the two at_war unit
-// loops, the pillage bombardment, allow_airdrop's pact check), the bump, the pathfinder, zone of control, the airdrop
+// loops, allow_airdrop's pact check; the counter-battery call's column is a debug counter, see kPillage), the bump, the pathfinder, zone of control, the airdrop
 // diversion, the bombard scan's skips (an undetected stack, for an AI firer and for a human one; a stack that cannot take
-// the shot), the repaired duel (fought, blocked, declined) and the hasty-duel question (answered either way). A count
+// the shot; under Thinker its own columns, passed_*, count every stack the scan passes by, as Thinker's own rule is not re-asked), the repaired duel (fought, blocked, declined) and the hasty-duel question (answered either way). A count
 // is one integer increment. Four sites answer WITHOUT asking the original (the engine planner's stack_check, Thinker's
-// stack_search and allow_combat, the bombard scan's skips); there the original -- a pure read: a walk of the stack and
-// diplomacy lookups, no write, no random number, no message -- is asked too on the filtered path, and the answer
-// counted only when the filter changed it (owner 2026-11-27, option A). Nothing else is computed for a count.
+// stack_search and allow_combat, the engine half's bombard scan skips); there the original -- a pure read: a walk of the
+// stack and diplomacy lookups, no write, no random number, no message -- is asked too on the filtered path, and the
+// answer counted only when the filter changed it (owner 2026-11-27, option A). Under Thinker the scan skip asks nothing
+// of Thinker's own rule (no copy of it, owner 2026-12-23): every stack it passes by is counted, with the reason. Nothing
+// else is computed for a count.
 //
 // When: a turn is the game's turn number (CurrentTurn). Every count first compares it with the turn being counted; on a
 // change the finished turn's counts go to a small queue and the counters start at zero. A game start or load and a
@@ -38,7 +40,11 @@ enum Kind {
     kStackSearch,         // Thinker stack_search: "nothing of that kind here"
     kAllowCombat,         // Thinker allow_combat: "no commlinked neutral forbids it"
     kAtWar,               // Thinker's two at_war unit loops: "not at war" with a unit it has not seen
-    kPillage,             // Thinker's pillage bombardment: no shot at an unseen stack
+    kPillage,             // Thinker's counter-battery call, a debug counter: a filtered AI firer's shot at a stack it
+                          // has never seen. The 1.0.0 refusal there stays stood down (owner 2026-12-05); fix 2's scan
+                          // passes such a stack by first, so this stays 0 (5.6.2 on, owner 2026-12-23). Counted only
+                          // while bit 6 (the AI firers' scan rule) is in force: elsewhere Thinker's own rule picks such
+                          // a stack by design, which is no leak. It counts what happened, not a changed answer
     kAirdropPact,         // Thinker allow_airdrop: an unseen unit is no obstacle
     kBump,                // order_veh: a step into an unseen hidden stack discovers it (no blind attack)
     kPath,                // the pathfinder: an unseen hidden stack's tile reads unoccupied (each tile weighed: many per route)
@@ -54,6 +60,11 @@ enum Kind {
     kDuelDeclined,        // ... the human answered the hasty-duel question "Await preparations"
     kHastyAssault,        // the hasty question (#HASTY / DUELHASTY) answered "Order the assault"
     kHastyAwait,          // ... answered "Await preparations"
+    // Thinker's own scan (5.6.2 on: thinkeraivis.cpp BombDefendT -> aivis.cpp BombardPass). Thinker's rule is not
+    // re-asked, so these count EVERY stack the scan passes by, not a changed answer as the engine half's three do
+    kBombPassAiHidden,    // Thinker scan, AI firer: an undetected stack passed by
+    kBombPassHumanHidden, // Thinker scan, human firer: the same
+    kBombPassUnfit,       // Thinker scan, any firer: a stack that cannot take the shot (the repaired duel) passed by
     kKinds
 };
 
@@ -79,14 +90,22 @@ inline const char* StateText(int s)
     }
 }
 
-// What a turn opens with: the state (low byte) and the human-faction mask (bits 8..15).
-inline unsigned Pack(int state, unsigned humans) { return (static_cast<unsigned>(state) & 0xFF) | ((humans & 0xFF) << 8); }
+// What a turn opens with: the state (low byte), the human-faction mask (bits 8..15) and bit 16, set when the
+// counter-battery watch (kPillage) does not count this turn: under Thinker with bit 6 not in force.
+constexpr unsigned kPackPillageOff = 1u << 16;
+inline unsigned Pack(int state, unsigned humans, bool pillageOff = false)
+{
+    return (static_cast<unsigned>(state) & 0xFF) | ((humans & 0xFF) << 8) | (pillageOff ? kPackPillageOff : 0u);
+}
 
 struct Turn {
     int turn;
     int state;                            // when the turn opened
     int lastState;                        // the last state the poll saw during the turn (== state: no change)
     unsigned humans;                      // the human-faction mask when the turn opened
+    bool pillageOff;                      // the counter-battery watch did not count (Pack bit 16) when it opened
+    bool lastPillageOff;                  // ... the last time the poll looked during the turn
+    bool pillageChanged;                  // ... and differed from the opening value at some point during the turn
     int c[kFactions][kKinds];
 };
 
@@ -97,6 +116,9 @@ struct Stats {
     int c[kFactions][kKinds] = {};
     Turn q[kQueue] = {};                  // finished turns not yet written
     int head = 0, n = 0, dropped = 0;     // ring; `dropped` = finished turns the ring had no room for
+    bool pillageOff = false;              // the turn in progress opened with the counter-battery watch off (Pack bit 16)
+    bool lastPillageOff = false;          // ... and the poll's last view of it
+    bool pillageChanged = false;          // ... which differed from the opening value at some point (sticky)
 
     // The turn in progress (if any) goes to the queue with what it opened with; nothing is counted until Open.
     void Close()
@@ -112,6 +134,9 @@ struct Stats {
             t.state = openState;
             t.lastState = lastState;
             t.humans = humans;
+            t.pillageOff = pillageOff;
+            t.lastPillageOff = lastPillageOff;
+            t.pillageChanged = pillageChanged;
             memcpy(t.c, c, sizeof c);
             ++n;
         }
@@ -131,7 +156,7 @@ struct Stats {
     void Resume()   { sealed = false; }             // a desktop_init inside the same game (not a start): go on counting
 
     // The message-hook poll in the game thread: `halted` = GameHalted (the main menu); `open` as in Count; `state` =
-    // the filter's state now (InForceState).
+    // the filter's state now and the watch's bit, packed as Pack does (aivis.cpp StateNow).
     template <typename OpenFn, typename StateFn> void Poll(int now, bool halted, OpenFn open, StateFn state)
     {
         if (halted) {
@@ -153,6 +178,8 @@ struct Stats {
         turn = now;
         openState = lastState = static_cast<int>(open & 0xFF);
         humans = (open >> 8) & 0xFF;
+        pillageOff = lastPillageOff = (open & kPackPillageOff) != 0;
+        pillageChanged = false;
     }
 
     // The turn number changed: the finished turn goes to the queue, the new one opens.
@@ -162,10 +189,13 @@ struct Stats {
         Open(now, open);
     }
 
-    // The poll's view of the state during the turn (the status line names a change).
-    void Observe(int state)
+    // The poll's view of the state during the turn (the status line names a change): Pack's state byte and bit 16.
+    void Observe(unsigned state)
     {
-        if (turn != INT_MIN) lastState = state;
+        if (turn == INT_MIN) return;
+        lastState = static_cast<int>(state & 0xFF);
+        lastPillageOff = (state & kPackPillageOff) != 0;
+        pillageChanged = pillageChanged || lastPillageOff != pillageOff;
     }
 
     // The hot path: one compare, and one increment. `open` is evaluated only on a roll (a function, so the common
@@ -202,11 +232,22 @@ template <typename Emit> void Format(const Turn& t, Emit emit)
         _snprintf_s(chg, sizeof chg, _TRUNCATE, " (CHANGED during the turn; last seen: %s)", StateText(t.lastState));
     // audit 2026-11-27: with the AI filter not in force, a nonzero column must not read as a leak
     const char* own = t.state != kInForce
-        ? " (path_tiles in a human row, hidden_human, cannot_take_shot, duel, hasty and airdrop_diverted follow their "
-          "own settings and can still count)"
+        ? " (path_tiles in a human row, hidden_human, cannot_take_shot, passed_hidden_human, passed_unfit, duel, hasty "
+          "and airdrop_diverted follow their own settings and can still count)"
         : "";
-    _snprintf_s(s, sizeof s, _TRUNCATE, "[uimod] aivis stats: turn %d: %s%s%s; %d faction%s with counts%s\n", t.turn,
-                StateText(t.state), chg, own, rows, rows == 1 ? "" : "s", rows ? " below" : "");
+    // ... and pillage, the counter-battery watch, counts only while bit 6 is in force (under Thinker it is off without
+    // the duel group, and in a network game until the host's mask turns it on: Thinker's own rule may then pick an
+    // unseen stack by design, which is not counted as a leak). The note follows what the poll saw during the turn:
+    // where the watch opened and ended, and whether it changed in between (a turn can go off -> on -> off). With three
+    // or more flips only those endpoints and the one changed bit count: the note does not say how many times.
+    const char* pil = t.state != kInForce ? ""
+        : !t.pillageChanged ? (t.pillageOff ? " (pillage is not counted this turn: the AI firers' bombard rule, bit 6, is not in force)" : "")
+        : t.pillageOff && !t.lastPillageOff ? " (pillage was not counted until the AI firers' bombard rule, bit 6, came into force during the turn)"
+        : !t.pillageOff && t.lastPillageOff ? " (pillage stopped counting when the AI firers' bombard rule, bit 6, left force during the turn)"
+        : t.pillageOff ? " (pillage was counted only for part of this turn: the AI firers' bombard rule, bit 6, came into force and left it again)"
+                       : " (pillage was not counted for part of this turn: the AI firers' bombard rule, bit 6, left force and came back)";
+    _snprintf_s(s, sizeof s, _TRUNCATE, "[uimod] aivis stats: turn %d: %s%s%s%s; %d faction%s with counts%s\n", t.turn,
+                StateText(t.state), chg, own, pil, rows, rows == 1 ? "" : "s", rows ? " below" : "");
     emit(s);
     for (int f = 0; f < kFactions; ++f) {
         const int* c = t.c[f];
@@ -215,12 +256,13 @@ template <typename Emit> void Format(const Turn& t, Emit emit)
                     "[uimod] aivis stats: turn %d faction %d (%s): planner engine=%d non_ally_in_tile=%d stack_search=%d "
                     "allow_combat=%d at_war_loops=%d pillage=%d airdrop_pact=%d; bump=%d path_tiles=%d zoc_removed=%d "
                     "airdrop_diverted=%d; "
-                    "bombard skips: hidden_ai=%d hidden_human=%d cannot_take_shot=%d; duel fought=%d blocked=%d declined=%d; "
-                    "hasty assault=%d await=%d\n",
+                    "bombard skips: hidden_ai=%d hidden_human=%d cannot_take_shot=%d; "
+                    "Thinker scan passed: passed_hidden_ai=%d passed_hidden_human=%d passed_unfit=%d; "
+                    "duel fought=%d blocked=%d declined=%d; hasty assault=%d await=%d\n",
                     t.turn, f, f == 0 ? "natives" : ((t.humans >> f) & 1) ? "human" : "AI", c[kEnginePlanner], c[kNonAlly],
                     c[kStackSearch], c[kAllowCombat], c[kAtWar], c[kPillage], c[kAirdropPact], c[kBump], c[kPath],
                     c[kZoc], c[kAirdropDivert], c[kBombAiHidden], c[kBombHumanHidden], c[kBombIneligible],
-                    c[kDuelFought], c[kDuelBlocked], c[kDuelDeclined], c[kHastyAssault], c[kHastyAwait]);
+                    c[kBombPassAiHidden], c[kBombPassHumanHidden], c[kBombPassUnfit], c[kDuelFought], c[kDuelBlocked], c[kDuelDeclined], c[kHastyAssault], c[kHastyAwait]);
         emit(s);
     }
 }

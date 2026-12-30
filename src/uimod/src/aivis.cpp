@@ -27,6 +27,14 @@
 //      The same inline test leaked hidden units to a HUMAN's go-to routing (the route bent around units
 //      the player could not see). That half is closed ALWAYS, independent of the checkbox; order_veh's
 //      own human reveal path (the SPOTTED popup) then does the discovery, as vanilla intended.
+//      The route-finder's zone-of-control test (Path::zoc_path) counts every unit for an AI pather, so its routes also
+//      bent around the zone of control of stacks the zone-of-control rule exempts: detoured onto that rule (below).
+//      Without Thinker only: Thinker 5.6.2 replaces Path_find / Path_move at every engine caller (and so orphans
+//      Path::zoc_path), so these engine sites are not installed under any Thinker. Its own route-finder carries the same
+//      rules through the Thinker half (thinkeraivis.cpp, the pinned build only); off the pin neither half is in.
+//   4. ZONE OF CONTROL. A human's move next to an unseen cloaked unit of any owner was refused, and the refusal
+//      revealed it: closed ALWAYS (owner 2026-12-06), in the zoc_* primitives and order_veh's reveal (see "zone of
+//      control: the hidden-unit exemptions" below).
 //   Halves 1-2 never touch humans; the native faction (0) is never filtered anywhere.
 //
 // NETWORK GAMES. AI turns are REPLICATED: net_upkeep runs enemy_turn on every peer and the host repairs
@@ -49,13 +57,15 @@
 #include <cstring>
 
 #include "aivisstats_core.h"   // the per-turn counters (observation only)
+#include "netsync_core.h"      // IgnoredHostArtyBits(): the client's line for a host bit it cannot run
 #include "prefs.h"   // PrefsGameStartHookArmed(): whether a desktop_init reaches AiVisOnGameStart
 #include "modernctl.h"   // ModernCtlVehs(): the live unit array
 #include "thinkercompat.h"   // ThinkerLoaded() / ThinkerRange(): the core group installs differently under Thinker
+#include "thinkerversion.h"  // ThinkerOnPin(): the summary line says which half carries what
 
 void UimodLog(const char* msg);   // init.cpp
 
-int g_aivisInDuel = 0;            // set while a repaired bombard duel runs (aivis.h; the naked nerve gates read it)
+int g_aivisInDuel = 0;            // set while a repaired bombard duel runs (the naked nerve gate below reads it)
 
 namespace {
 
@@ -97,6 +107,26 @@ constexpr uintptr_t kVA_ZocAny = 0x005C89F0, kVA_ZocVeh = 0x005C8AC0, kVA_ZocSea
 const BYTE kZocAnyPrologue[10] = { 0x55, 0x8B, 0xEC, 0x51, 0x8B, 0x0D, 0x8C, 0x98, 0x94, 0x00 };
 const BYTE kZocVehPrologue[6] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x08 };
 const BYTE kZocSeaPrologue[6] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x08 };
+// the route-finder's own zone-of-control test (Path_find calls it at 0x59A937 / 0x59AF1A / 0x59B45F / 0x59B7B1):
+// `push ebp ; mov ebp,esp ; sub esp,8`, RET 0xC, ecx never read (so a __stdcall hook stands in for its thiscall)
+constexpr uintptr_t kVA_ZocPath = 0x0059A370;
+const BYTE kZocPathPrologue[6] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x08 };
+// order_veh's reveal after a zone-of-control refusal: `push edx(faction) ; push edi(y) ; push esi(x) ; call spot_loc`
+// for each unseen non-pact stack next to the target (single player only: a network game leaves before the loop)
+constexpr uintptr_t kVA_SpotLoc = 0x005B5AD0;
+constexpr uintptr_t kVA_ZocRevealSite = 0x00596AC9;
+constexpr uintptr_t kVA_RollRevealSite = 0x0059793F;   // order_veh: spot_loc after a failed partial-move roll
+constexpr uintptr_t kVA_QuickZoc = 0x00593830;          // quick_zoc: the ZOCMSG tutorial pointer's square
+constexpr uintptr_t kVA_SynchBit = 0x00591E50;          // synch_bit(x, y, f): the square into f's own map copy
+constexpr uintptr_t kVA_GameDrawState = 0x0090D91C;     // bit 0: the map needs a redraw (spot_loc sets it)
+constexpr uint32_t  kLmNewlySeen = 0x400000;            // MAP +0xC landmarks: spot_loc's "first seen now" mark
+constexpr uintptr_t kVA_DrawTile = 0x0046AF40;          // draw_tile(x, y, radius)
+constexpr uintptr_t kVA_ZocMove = 0x005C8D40;           // zoc_move(x, y, f)
+constexpr uintptr_t kVA_Weapons = 0x0094AE60;           // Weapon[], stride 0x10; +8 offense_value (0: non-combat)
+constexpr int kWeaponSize = 0x10, kWeaponOffense = 8, kUnitWeapon = 0x25;
+constexpr uintptr_t kVA_SecretProjects = 0x009A6514;    // SecretProjects[]: each project's base, or < 0
+constexpr int kSpCloudbase = 105 - 70;                   // FAC_CLOUDBASE_ACADEMY - SP_ID_First
+constexpr int kFacAerospace = 29, kBaseName = 0x13, kPlanAirSuperiority = 4;
 constexpr uintptr_t kVA_NetIsServer    = 0x0093E8C0;
 constexpr uintptr_t kVA_CurrentTurn    = 0x009A64D4;   // the game's turn number (the counters' turn)
 constexpr uintptr_t kVA_GameHaltedStat = 0x0068F21C;   // 1 = main menu / setup: no game turn is counted
@@ -127,7 +157,14 @@ constexpr uint32_t kNetBitReveal   = 1u << 5;          // parent-gated: a real c
 constexpr uint32_t kNetBitBombAi   = 1u << 6;          // parent-gated: the AI's bombard scan skips undetected stacks
 constexpr uint32_t kNetBitBombHuman = 1u << 7;         // always on: a human's bombard scan skips undetected stacks
 constexpr uint32_t kNetBitDuel     = 1u << 8;          // always on: the bombard's counter-battery duel is repaired
-                                                       // bits 9..31: future net-critical settings
+constexpr uint32_t kNetBitHumanZoc = 1u << 9;          // always on: unseen hidden units exert no zone of control on a
+                                                       // human mover (a new bit: bit 1 never meant this, see ZocRules)
+constexpr uint32_t kNetBitZocPath  = 1u << 10;         // parent-gated: an AI's routes ignore a human's unseen hidden units
+                                                       // (Path::zoc_path; a 1.0.x host sends bit 0 without this hook)
+constexpr uint32_t kNetBitAirdropL1 = 1u << 11;        // nested under bit 4: a human's drop onto an unseen stack shows the
+                                                       // empty target's refusal, or is spent where no neighbour takes it
+                                                       // (L1; a 1.0.x host sends bit 4 without it: the 1.0.x diversion)
+                                                       // bits 12..31: future net-critical settings
 
 // ---- call sites inside enemy_move (py _callers.py <fn> --range 0x56B5B0 0x579208, pristine) ------
 const uint32_t kSitesVehAt[] = {
@@ -255,15 +292,15 @@ bool PodRadiusActive()
 }
 
 // The airdrop diversion changes how a drop resolves for every faction, and action_airdrop runs on every peer, so a
-// network game follows the HOST's checkbox (the carrier below); single player follows the local one.
-bool AirdropActive()
-{
-    if (!g_airdropOk) return false;
-    if (Rd<int>(kVA_MultiplayerActive) == 0) return g_airdropOn != 0;
-    if (!g_netOk) return false;
-    if (Rd<int>(kVA_NetIsServer) != 0) return g_airdropOn != 0;
-    return g_netValid && (g_netMask & kNetBitAirdrop) != 0;
-}
+// network game follows the HOST's checkbox (the carrier below); single player follows the local one. The host itself
+// follows the mask it LAST BROADCAST, as for bit 11 (owner 2026-12-11, round 5): a host ticking or unticking the box
+// mid-turn changes nothing on any machine until the next upkeep carries it to every peer at once.
+bool NewRuleActive(uint32_t bit, bool localOn, bool installed);
+bool AirdropActive() { return NewRuleActive(kNetBitAirdrop, g_airdropOn != 0, g_airdropOk); }
+// L1 (owner 2026-12-11, A1): the fallback changes how a human's drop resolves on every peer, so it rides its own bit 11,
+// nested under bit 4 and advertised with it only by a build that has it. A 1.0.x host sends bit 4 alone: every machine
+// then runs the 1.0.x diversion (divert, else the engine).
+bool AirdropFallbackActive() { return AirdropActive() && NewRuleActive(kNetBitAirdropL1, g_airdropOn != 0, g_airdropOk); }
 
 // 1.0.1 groups: true once the half that runs (the engine's, or Thinker's under Thinker) is fully written.
 bool g_revealOk = false;          // fix 1: combat reveal
@@ -273,19 +310,43 @@ bool g_askOk = false;             // fix 4: #HASTY before a human's hasty Long R
 
 // Bit 6's precondition (the AI half of the bombard scan reads seen bits, so every machine must hold the same ones).
 // Without Thinker: the bombard group AND the combat reveal (fix 1), whose reveal writes the defender's seen bit on every
-// machine. Under the pinned Thinker (owner 2026-11-24, option B): the bombard group alone -- fix 1 is not installed
-// there, and Thinker 5.6 writes the attacker's seen bit for the defender on every machine itself (veh_combat.cpp:1711;
-// read from the code, the owner's network-game check confirms it). Off the pin the Thinker half never installs, so
-// g_bombardOk stays false and bit 6 stands down with it.
-bool BombAiInstalled() { return g_bombardOk && (g_revealOk || g_thinkerHalf); }
+// machine. Under Thinker (fixes 2 and 3 back on the pinned 5.6.2, owner 2026-12-23; fix 1 is Thinker's own there): the
+// Thinker half AND the duel group -- Thinker's own attacker reveal (veh_combat.cpp `visibility |= 1 << defender`) runs
+// wherever the battle runs past its `VehAttackFlags & 2` test, and fix 3 sets the flags to 2 around the
+// counter-battery battle, so the reveal runs on every machine (5.6 gated it the same way, owner 2026-11-24, option B;
+// the duel term is new: 5.6.1 leaves the flags stale per machine). The A1 gate:
+bool BombAiInstalled() { return g_bombardOk && (g_revealOk || (g_thinkerHalf && g_duelOk)); }
+// A1 RULED ON (owner 2026-12-23, "Approve all"): network games under Thinker run bit 6 too, on the same gate. The basis:
+// the in-game harness confirmed that Thinker's attacker reveal writes the same seen bits on both machines when the
+// flags agree, which the duel's VehAttackFlags = 2 ensures (work\briefs\thinker-562\ARTY-HARNESS-CLAIMS.md). Without
+// the duel group the flags are stale per machine, so bit 6 stays off under Thinker (test_artillery_101.py pins both).
+bool BombAiNetInstalled() { return g_bombardOk && (g_revealOk || (g_thinkerHalf && g_duelOk)); }
+
+// The human-mover zone-of-control rule (bit 9) is in force only where a human's move is decided by detoured primitives:
+// the engine's three (g_zocOk) and, under Thinker, Thinker's own three as well (its order_veh calls those).
+bool g_zocOk = false;             // the engine's zoc_any / zoc_veh / zoc_sea detoured (zone-of-control group below)
+bool g_thinkerZocOk = false;      // thinkeraivis.cpp: Thinker's zoc_any / zoc_veh / zoc_sea detoured (pinned build only)
+bool HumanZocInstalled() { return g_zocOk && (!ThinkerLoaded() || g_thinkerZocOk); }
+bool g_zocPathOk = false;         // the route-finder's Path::zoc_path detoured (bit 10; nested under the checkbox)
+bool g_thinkerZocPathOk = false;  // thinkeraivis.cpp: Thinker's own Path_zoc_path detoured instead (pinned build only)
+// Bit 10 only together with bit 9 (owner 2026-12-11, A2): the route-finder counts a hidden carrier's cargo as hidden
+// (kZocStackRule) and a human's moves do so only under bit 9, so a build whose zone-of-control group failed would plan
+// AI routes its moves then refuse. Single player follows the same pairing. Under Thinker the route-finder that runs is
+// Thinker's own, so only its detour counts (the engine's is never installed there).
+bool ZocPathInstalled() { return (ThinkerLoaded() ? g_thinkerZocPathOk : g_zocPathOk) && HumanZocInstalled(); }
+// Bit 1 (the human route fix) is advertised under Thinker only by a machine whose own route-finder applies it: the Thinker
+// half's three occupancy stubs (owner 2026-12-20). A client reads an absent bit 1 as vanilla routes, as from a pre-fix host.
+bool g_thinkerPathOk = false;     // thinkeraivis.cpp: the occupancy stubs in Thinker's own route-finder (pinned build only)
+bool HumanLeaksAdvertised() { return !ThinkerLoaded() || g_thinkerPathOk; }
 
 uint32_t LocalNetMask()
 {
     const bool family = ThinkerAllows();                    // the AI filter and the settings nested under it
-    return (g_local && family ? kNetBitAiVis : 0) | kNetBitHumanLeaks | (g_cargoOne && g_cargoOk && family ? kNetBitCargoOne : 0) |
+    return (g_local && family ? kNetBitAiVis : 0) | (HumanLeaksAdvertised() ? kNetBitHumanLeaks : 0) | (g_cargoOne && g_cargoOk && family ? kNetBitCargoOne : 0) |
            (g_local && g_podOk && family ? kNetBitPodRadius : 0) | (g_airdropOn && g_airdropOk ? kNetBitAirdrop : 0) |
-           (g_revealOk ? kNetBitReveal : 0) | (g_local && BombAiInstalled() ? kNetBitBombAi : 0) |
-           (g_bombardOk ? kNetBitBombHuman : 0) | (g_duelOk ? kNetBitDuel : 0);
+           (g_airdropOn && g_airdropOk ? kNetBitAirdropL1 : 0) | (g_revealOk ? kNetBitReveal : 0) | (g_local && BombAiNetInstalled() ? kNetBitBombAi : 0) |
+           (g_bombardOk ? kNetBitBombHuman : 0) | (g_duelOk ? kNetBitDuel : 0) |
+           (HumanZocInstalled() ? kNetBitHumanZoc : 0) | (g_local && ZocPathInstalled() && family ? kNetBitZocPath : 0);
 }
 
 // The 1.0.1 rules (bits 5..8). Single player: the local value. Network game: the host uses the mask it LAST
@@ -312,6 +373,23 @@ bool NewRuleActive(uint32_t bit, bool localOn, bool installed)
     return NetBitInForce(bit);
 }
 
+// Bit 6 (the AI firers' bombard scan rule) in force now: BombardSkip's test for an AI firer, and the counter-battery
+// watch's (AiVisDuelWatchT counts only while it holds, plan item A4). Single player and network games: the A1 gate
+// (ruled on, owner 2026-12-23), a network game through the host's bit.
+bool BombAiActive()
+{
+    return NewRuleActive(kNetBitBombAi, g_local != 0,
+                         Rd<int>(kVA_MultiplayerActive) == 0 ? BombAiInstalled() : BombAiNetInstalled());
+}
+
+// The same answer without NewRuleActive's single-player mask reset, for the turn's status (a log line changes nothing).
+// Keep the two in step.
+bool BombAiStateNow()
+{
+    if (Rd<int>(kVA_MultiplayerActive) == 0) return BombAiInstalled() && g_local != 0;
+    return BombAiNetInstalled() && g_netOk && NetBitInForce(kNetBitBombAi);
+}
+
 // ---- the per-turn counters (aivisstats_core.h): observation only ---------------------------------------------------
 // Enabled()'s answer, and why when it is false -- without Enabled()'s single-player mask reset: reading the state for a
 // log line changes nothing. Keep the two in step.
@@ -329,7 +407,10 @@ aivisstats::Stats g_stats;
 const int* g_curTurn = nullptr;        // CurrentTurn, resolved at install (null: not installed, nothing counted)
 
 // What a turn opens with: the state and the human-faction mask (FactionStatus' low byte) now.
-unsigned OpenNow() { return aivisstats::Pack(InForceState(), Rd<BYTE>(kVA_FactionStatus)); }
+// Under Thinker with bit 6 not in force the counter-battery watch does not count: the status line says so.
+unsigned OpenNow() { return aivisstats::Pack(InForceState(), Rd<BYTE>(kVA_FactionStatus), g_thinkerHalf && !BombAiStateNow()); }
+// The poll's view during a turn: the state and the watch's bit (a host's mask may turn bit 6 on after the turn opened).
+unsigned StateNow() { return aivisstats::Pack(InForceState(), 0, g_thinkerHalf && !BombAiStateNow()); }
 
 // One changed answer: a compare and an increment (aivisstats::Stats::Count).
 inline void Stat(int f, int kind)
@@ -796,7 +877,7 @@ int __cdecl WrapStackCheck(int veh, int type, int a3, int a4, int a5)
 {
     if (g_viewer >= 0 && veh >= 0 && veh < Rd<int>(kVA_VehCount) && VehFaction(veh) != g_viewer &&
         HiddenStack(veh, g_viewer)) {
-        // counted only when the answer changed: stack_check is a pure read (a walk of the stack; Thinker 5.6's port,
+        // counted only when the answer changed: stack_check is a pure read (a walk of the stack; Thinker's port,
         // veh.cpp mod_stack_check, asserts against it), so asking it changes nothing (owner 2026-11-27, option A)
         if (reinterpret_cast<FStackCk>(At(kVA_StackCheck))(veh, type, a3, a4, a5) != 0)
             Stat(g_viewer, aivisstats::kEnginePlanner);
@@ -1248,6 +1329,12 @@ void __cdecl PeekNextUpkeep(const uint32_t* m)
         _snprintf_s(s, sizeof s, _TRUNCATE, "[uimod] aivis: host settings mask=%08X (%s)\n",
                     mask, ours ? "mod host" : "vanilla host");
         UimodLog(s);
+        // a host bit 6 / 8 this machine cannot run under Thinker is ignored (NewRuleActive's `installed`); the line says
+        // the counter-fire may then resolve differently from the host's
+        char ign[400];
+        if (netsync::IgnoredHostArtyBits(ign, sizeof ign, mask, ThinkerLoaded(), g_thinkerHalf, BombAiNetInstalled(),
+                                         g_duelOk))
+            UimodLog(ign);
     }
     g_netMask = mask;
     g_netValid = true;
@@ -1412,9 +1499,13 @@ __declspec(naked) void StubVehDrawTail()
 // SCOPE (engine bytes, 0x4CC5CF..0x4CC5E3): action_airdrop applies zone of control ONLY to a non-combat unit
 // (weapon offense 0: colony pods, formers, probes, crawlers -> #NONCOMDROP), and the engine's zoc_sea 0x5C8BA0 lets
 // an unseen non-pact unit exert it in single player unless the unit carries VFLAG_INVISIBLE. Every neighbour of
-// the target is adjacent to the hidden stack, so a NON-COMBAT drop onto it is refused on all eight squares and
-// falls through to the base game's #DROPUNIT (no regression: the same stack already stops the unit's moves). The
-// diversion is in practice a COMBAT-unit feature, which is how the user describes it (2026-10-30).
+// the target is adjacent to the hidden stack, so a NON-COMBAT drop onto it is refused on all eight squares. The
+// diversion is in practice a COMBAT-unit feature, which is how the user describes it (2026-10-30). Since the
+// human-mover zone-of-control rule (owner 2026-12-06, "zone of control" below) an unseen CLOAKED stack exerts none on
+// a human's non-combat drop either, so such a drop is diverted too; an unseen stack that is merely out of sight
+// (fog of war) still exerts it on every neighbour. A HUMAN's drop that no neighbour takes ends in L1 (bit 11; see the
+// wrapper): the empty target's own refusal (NONCOMDROP / AIRDEFENSES), or the drop spent and the stack revealed --
+// never the base game's #DROPUNIT. An AI's ends in #DROPUNIT, as in 1.0.x.
 constexpr uintptr_t kVA_ActionAirdrop = 0x004CC360;
 constexpr uintptr_t kVA_Popp          = 0x0048C0A0;   // popp(filename, label, a3, pcx, fn): a script popup with a picture
 constexpr uintptr_t kVA_BaseAt        = 0x004E3A50;   // base_at(x, y): base id or -1
@@ -1425,10 +1516,19 @@ const BYTE kAirdropPrologue[6] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x1C };   // pu
 constexpr uintptr_t kVA_GameState     = 0x009A64C0;
 constexpr uint32_t  kStateOmniscient  = 0x80;         // STATE_OMNISCIENT_VIEW: the player sees every unit
 const char kAirdropFile[]     = "uimod_airdrop";
+constexpr uintptr_t kVA_VehAttackFlags = 0x0093E904;  // bit 0 = local interactive pass, bit 1 = execute
+constexpr int kVehState = 0x04, kVehMoves = 0x28;
+constexpr uintptr_t kVA_VehSkip        = 0x005C1D20;
 const char kAirdropLabel[]    = "DROPDIVERTED";
 const char kAirdropText[]     = "Our unit was diverted by a cloaked defender occupying the drop zone!";
 const char kAirdropLabelFog[] = "DROPDIVERTEDFOG";    // the defender was merely out of sight (fog of war)
 const char kAirdropTextFog[]  = "Our unit was diverted by an unseen defender occupying the drop zone!";
+// no square next to it could take the unit either (owner 2026-12-06, L1): the drop is spent where the unit stands
+const char kAirdropAbortLabel[]    = "DROPABORTED";
+const char kAirdropAbortText[]     = "Drop aborted: a cloaked defender holds the drop zone, and no site next to it was clear!";
+const char kAirdropAbortLabelFog[] = "DROPABORTEDFOG";
+const char kAirdropAbortTextFog[]  = "Drop aborted: an unseen defender holds the drop zone, and no site next to it was clear!";
+constexpr uint32_t kStateMadeAirdrop = 0x20;          // VSTATE_MADE_AIRDROP: this unit has dropped this turn
 using FAirdrop = int(__cdecl*)(int veh, int tx, int ty, int flags);
 using FPopp    = int(__cdecl*)(const char* file, const char* label, int a3, const char* pcx, void* fn);
 using FBaseAt  = int(__cdecl*)(int x, int y);
@@ -1461,11 +1561,22 @@ struct RangeWaiver
     RangeWaiver() : rule(reinterpret_cast<int*>(At(kVA_AirdropRule))), old(*rule) { *rule = old + 1; }
     ~RangeWaiver() { *rule = old; }
 };
+bool IsCombatUnit(int veh);                                         // below, with the zone-of-control helpers
+int  EmptyDropRefusal(int veh, int tx, int ty, int f, int* base);
+void ShowDropRefusal(int refusal, int base, int f);
 int AirdropWithRangeWaiver(int veh, int x, int y, int flags)
 {
     RangeWaiver w;
     return g_airdropNext(veh, x, y, flags);
 }
+// The target's units bit (MAP +8, bit 1: veh_who's and Thinker's MAP::veh_who's whole test) hidden for one call, so
+// the engine judges the square as if empty; put back by a destructor, as RangeWaiver is.
+struct UnitsBitHidden
+{
+    BYTE* sq; bool had;
+    explicit UnitsBitHidden(BYTE* s) : sq(s), had(s != nullptr && (s[8] & 2) != 0) { if (had) sq[8] &= ~2; }
+    ~UnitsBitHidden() { if (had) sq[8] |= 2; }
+};
 
 // Every unit of the stack is one the faction has NO current sight of: its sight bit (Veh +0x27, maintained by the
 // engine's spot_all on every move and masked back to the tile's observers) is clear on each, and none is the
@@ -1552,6 +1663,36 @@ int __cdecl WrapActionAirdrop(int veh, int tx, int ty, int flags)
             const int vx = *reinterpret_cast<const int16_t*>(Veh(veh) + kVehX);
             const int vy = *reinterpret_cast<const int16_t*>(Veh(veh) + kVehY);
             const bool inRange = MapRange(vx, vy, tx, ty) <= reinterpret_cast<FVeh1>(At(kVA_DropRange))(f);
+            // L1 (owner 2026-12-06/07/11; bit 11, nested under bit 4: AirdropFallbackActive): a HUMAN's drop (an AI's
+            // is the engine's, as in 1.0.x) onto a land target that is not a base (the engine decides there: its
+            // treaty question is modal). BEFORE any diversion the engine is asked silently, with the target's units
+            // bit hidden for that one PURE check (flags 0: no UI, no write, no random draw), whether an EMPTY target
+            // would take this drop. The bit is back, and VehAttackFlags as the engine's own entry leaves it, before
+            // anything else: no message is ever shown while the bit is hidden (a modal pumps the network and redraws).
+            //  - no: the refusal the empty square gets (owner 2026-12-11: no diversion then), named by our port of the
+            //    engine's next checks (EmptyDropRefusal: NONCOMDROP, or AIRDEFENSES with the base's name) and shown by
+            //    the engine's own ticker, text and picture, on the acting player's machine on its interactive pass --
+            //    single player and network alike; nothing is spent, and the order is never sent (a network check pass
+            //    returns 0, so no peer runs it).
+            //  - yes: the diversion below; if no neighbour takes the unit, the drop is spent where the unit stands, as a
+            //    drop spends it (VSTATE_MADE_AIRDROP; a non-combat unit's turn ends), the stack is revealed and its
+            //    square redrawn, with LV's popup. The check pass returns 1, so a network game sends the order and every
+            //    peer's execute reaches this same branch on the same squares. (A refusal our port cannot name -- a port
+            //    mismatch -- is treated as a yes: never silent.)
+            const bool l1 = inRange && IsHuman(f) && (*reinterpret_cast<const uint32_t*>(tsq + 8) & 1) == 0 &&
+                            AirdropFallbackActive();
+            if (l1) {
+                BYTE* sq = MapSq(tx, ty);
+                int empty;
+                { UnitsBitHidden h(sq); empty = g_airdropNext(veh, tx, ty, flags & ~3); }
+                *reinterpret_cast<int*>(At(kVA_VehAttackFlags)) = flags;     // as the engine's own entry leaves it
+                int base = -1;
+                const int refusal = empty == 0 ? EmptyDropRefusal(veh, tx, ty, f, &base) : 0;
+                if (refusal != 0) {
+                    if ((flags & 1) && f == Rd<int>(kVA_CurrentPlayer)) ShowDropRefusal(refusal, base, f);
+                    return 0;
+                }
+            }
             for (int d = 0; inRange && d < 8; ++d) {
                 const int ax = WrapMapX(tx + Rd<int>(kVA_DirDX + d * 4));
                 const int ay = ty + Rd<int>(kVA_DirDY + d * 4);
@@ -1575,6 +1716,26 @@ int __cdecl WrapActionAirdrop(int veh, int tx, int ty, int flags)
                 }
                 return r;
             }
+            // L1, no square next to the target took the human's unit: spent (see above)
+            if (l1) {
+                if (flags & 2) {
+                    *reinterpret_cast<uint32_t*>(Veh(veh) + kVehState) |= kStateMadeAirdrop;
+                    if (!IsCombatUnit(veh)) reinterpret_cast<FVeh1>(At(kVA_VehSkip))(veh);
+                    reinterpret_cast<FSpot>(At(kVA_SpotStack))(tgt, f);
+                    reinterpret_cast<void(__cdecl*)(int, int, int)>(At(kVA_DrawTile))(tx, ty, 2);
+                    if (f == Rd<int>(kVA_CurrentPlayer)) {
+                        if (!g_airdropFileOk) g_airdropFileOk = BuildAirdropFile();
+                        if (g_airdropFileOk) {
+                            const bool alien = (At(kVA_MFactionFlags)[f * kMFactionSize] & 0x80) != 0;
+                            reinterpret_cast<FPopp>(At(kVA_Popp))(kAirdropFile, cloaked ? kAirdropAbortLabel : kAirdropAbortLabelFog,
+                                                                  0, alien ? "al_drop_sm.pcx" : "airdp_sm.pcx", nullptr);
+                        }
+                    }
+                }
+                // as the engine's own entry leaves it -- written AFTER the popup, which is modal and pumps messages
+                *reinterpret_cast<int*>(At(kVA_VehAttackFlags)) = flags;
+                return 1;
+            }
         }
     }
     return g_airdropNext(veh, tx, ty, flags);
@@ -1586,12 +1747,15 @@ bool BuildAirdropFile()
     char path[MAX_PATH];
     FILE* fp = nullptr;
     if (!GameFilePath("uimod_airdrop.txt", path, sizeof path) || fopen_s(&fp, path, "wb") != 0 || !fp) return false;
-    char block[768];
+    char block[1280];
     _snprintf_s(block, sizeof block, _TRUNCATE,
                 "; generated by uimod.dll (Longevity Mod) -- rewritten at every start, safe to delete\r\n\r\n"
                 "#%s\r\n#xs 440\r\n#caption Operations Director\r\n%s\r\n\r\n"
+                "#%s\r\n#xs 440\r\n#caption Operations Director\r\n%s\r\n\r\n"
+                "#%s\r\n#xs 440\r\n#caption Operations Director\r\n%s\r\n\r\n"
                 "#%s\r\n#xs 440\r\n#caption Operations Director\r\n%s\r\n\r\n",
-                kAirdropLabel, kAirdropText, kAirdropLabelFog, kAirdropTextFog);
+                kAirdropLabel, kAirdropText, kAirdropLabelFog, kAirdropTextFog,
+                kAirdropAbortLabel, kAirdropAbortText, kAirdropAbortLabelFog, kAirdropAbortTextFog);
     const size_t n = strlen(block);
     const bool ok = fwrite(block, 1, n, fp) == n;
     fclose(fp);
@@ -1601,25 +1765,26 @@ bool BuildAirdropFile()
 // ===================================================================================================================
 // 1.0.1 -- four groups specified in work\briefs\cloak-filter-1.0.1-spec.md (the measurements, the audits and every
 // address live there; the history and the reasons in cloak-filter-1.0.1-design.md). Each group has an ENGINE half
-// (installed here, never under Thinker) and a THINKER half (thinkeraivis.cpp, the pinned build), sharing the C functions below.
+// (installed here, never under Thinker). Fixes 2, 3 and 4 have a THINKER half (thinkeraivis.cpp, the pinned build),
+// sharing the code below: under Thinker fix 1 is not installed and Thinker's own reveal decides (owner 2026-11-24); fixes 2
+// and 3 stood down under Thinker 5.6.1 (owner 2026-12-03) and are back on the pinned 5.6.2 on PR 18's design (owner
+// 2026-12-23).
 //   fix 1  a real combat reveals a hidden attacker's stack to the defending faction (bit 5)
 //   fix 2  the bombard redirect's scan skips stacks the firer has not detected (bits 6 AI, 7 human)
 //   fix 3  the redirect's counter-battery duel is repaired: fair, non-interactive, else blocked (bit 8)
-//   fix 4  #HASTY before a human's hasty Long Range Fire duel; DUELHASTY for the redirect's duel on one machine
+//   fix 4  #HASTY before a human's hasty Long Range Fire duel; DUELHASTY for the redirect's duel on one machine (the
+//          DUELHASTY half rides fix 3's duel, so it is asked only without Thinker)
 // ===================================================================================================================
 
-constexpr uintptr_t kVA_VehAttackFlags = 0x0093E904;  // bit 0 = local interactive pass, bit 1 = execute
 constexpr uintptr_t kVA_CurrentVehID   = 0x009A64DC;  // the unit battle_fight_2's tail treats as the attacker
 constexpr uintptr_t kVA_RoadRate       = 0x00949738;  // Rules->move_rate_roads
 constexpr uintptr_t kVA_ScriptFile     = 0x00691B0C;  // the script file name the engine passes to popp
-constexpr uintptr_t kVA_VehSkip        = 0x005C1D20;
 constexpr uintptr_t kVA_VehSpeed       = 0x005C1540;  // veh_speed(veh, a2)
 constexpr uintptr_t kVA_CanArty        = 0x005C0DB0;  // can_arty(unit, allow_sea): Thinker write_jumps it to its port
 constexpr uintptr_t kVA_BattleFight    = 0x00506A60;
 constexpr uintptr_t kVA_ParseSays      = 0x00625EC0;  // parse_says(slot, text, -1, -1)
 constexpr uintptr_t kVA_ParseNum       = 0x00625E30;  // parse_num(slot, value)
-constexpr int kVehState = 0x04, kVehMoves = 0x28;
-constexpr uint32_t kStateHasMoved = 0x4, kStateNoHaste = 0x1000, kStateUsedNerveGas = 0x80000;
+constexpr uint32_t kStateNoHaste = 0x1000, kStateUsedNerveGas = 0x80000, kStateHasMoved = 0x4;
 constexpr uint32_t kDiploPact = 0x1, kDiploTreaty = 0x2, kDiploTruce = 0x4, kDiploVendetta = 0x10;
 const int kTableOffsetX[25] = { 0, 1, 2, 1, 0, -1, -2, -1, 0, 2, 2, -2, -2, 1, 3, 3, 1, -1, -3, -3, -1, 4, -4, 0, 0 };
 const int kTableOffsetY[25] = { 0, -1, 0, 1, 2, 1, 0, -1, -2, -2, 2, 2, -2, -3, -1, 1, 3, 3, 1, -1, -3, 0, 0, 4, -4 };
@@ -1737,18 +1902,18 @@ int BombardSkip(int stack, int actor, int owner)
     // with the firer, or no fair duel against it -- a friendly unit of any kind on it, a base square, a firer that
     // cannot bombard) is passed by: the scan goes on, and with no stack left the bombardment lands (user 2026-11-15).
     // Runs only through the scan's own hook, so it relies on the duel group requiring the scan group
-    // (InstallArtilleryGroups / InstallThinkerArtilleryGroups): never decouple them.
+    // (InstallArtilleryGroups, and InstallThinkerArtilleryGroups under Thinker): never decouple them.
     if (DuelActive() && DuelIneligible(stack, actor, owner)) return aivisstats::kBombIneligible;
     // The hidden-stack half reads seen bits, so it may run only where every machine holds the same ones (review
     // 2026-11-15):
     //  - AI firers (bit 6): an AI's own discoveries (BumpCheck) run in the replicated order_veh, and the combat reveal
-    //    writes the defender's bit on every machine -- without Thinker ours (bit 5), so the half requires the reveal
-    //    group too; under the pinned Thinker Thinker 5.6's own (fix 1 is not installed there): BombAiInstalled();
+    //    writes the defender's bit on every machine -- ours (bit 5), or under Thinker Thinker's own with fix 3's
+    //    flags: BombAiInstalled() in single player, BombAiNetInstalled() in a network game (A1, ruled on: the same gate);
     //  - human firers (bit 7): single machine only. A human's bump discovery (order_veh 0x595206..0x595219 ->
     //    spot_stack 0x5B58E0, a local or-write at 0x5B5A40, no message) sets the bit on the mover's machine alone,
     //    and the 0x2413 bombard then runs on every machine: one would duel, the others land the shot. A network game
     //    keeps 1.0.0's scan for humans (bit 7 is still advertised; a network peer ignores it).
-    const bool on = IsFilteredAi(f) ? NewRuleActive(kNetBitBombAi, g_local != 0, BombAiInstalled())
+    const bool on = IsFilteredAi(f) ? BombAiActive()
                   : (f > 0 && f < 8 && IsHuman(f)) ? (Rd<int>(kVA_MultiplayerActive) == 0 &&
                                                       NewRuleActive(kNetBitBombHuman, true, g_bombardOk))
                   : false;
@@ -1756,7 +1921,7 @@ int BombardSkip(int stack, int actor, int owner)
     return IsFilteredAi(f) ? aivisstats::kBombAiHidden : aivisstats::kBombHumanHidden;
 }
 
-// The scan's stack_check, through `next` (the engine's, or Thinker's port): a stack the scan must not see answers 0.
+// The scan's stack_check, through `next` (the engine's): a stack the scan must not see answers 0.
 // Counted only when the skip changed the answer -- `next` would have answered nonzero (a stack with no counted
 // artillery is passed by in vanilla too). `next` is a pure read (a walk of the stack and can_arty; owner 2026-11-27,
 // option A), so asking it on the skipped path changes nothing.
@@ -1767,6 +1932,24 @@ int BombardScan(int stack, int type, int a3, int a4, int a5, int actor, FStackCk
     if (skip >= 0 && game != 0) Stat(VehFaction(actor), skip);
     NetSyncBombard(actor, stack, skip, game);         // a network game's decision line (netsync.cpp; observation only)
     return skip < 0 ? game : 0;
+}
+
+// Under Thinker (5.6.1 on) the scan is Thinker's own loop: stack_fix(veh_at(px, py)), then its allow_defend_arty
+// (inlined). The skip runs on stack_fix's answer instead (thinkeraivis.cpp BombDefendT, design: matikij's PR 18): 1 =
+// the scan passes this stack by (the stub answers -1, which Thinker's own `js` takes to the next tile). Thinker's own
+// rule is not re-asked (no copy of allow_defend_arty): a stack passed by is counted with its reason, whatever Thinker
+// would have answered, and the network line names the firer, the stack and the reason.
+int BombardPass(int stack, int actor, int owner)
+{
+    // the reason in the Thinker scan's own columns (passed_*: every stack passed by, not a changed answer)
+    const int why = BombardSkip(stack, actor, owner);
+    const int skip = why == aivisstats::kBombAiHidden    ? aivisstats::kBombPassAiHidden
+                   : why == aivisstats::kBombHumanHidden ? aivisstats::kBombPassHumanHidden
+                   : why == aivisstats::kBombIneligible  ? aivisstats::kBombPassUnfit
+                   : why;
+    if (skip >= 0) Stat(VehFaction(actor), skip);
+    NetSyncBombardThinker(actor, stack, skip);        // a network game's decision line (netsync.cpp; observation only)
+    return skip >= 0 ? 1 : 0;
 }
 
 int __cdecl BombardStackCheck(int stack, int type, int a3, int a4, int a5, int actor)
@@ -1796,6 +1979,7 @@ bool DuelActive() { return NewRuleActive(kNetBitDuel, true, g_duelOk); }
 struct DuelRec { int veh, unit, faction, x, y; BYTE moves; };
 DuelRec g_duel = { -1, 0, 0, 0, 0, 0 };
 int g_askHasty = 0;          // fix 4: 1 = a marked Long Range Fire call, 2 = the redirect's duel on one machine
+int g_askTx = -1, g_askTy = -1;   // fix 4: the marked fight's target square (-1: unknown -> no question)
 int g_duelDeclined = 0;      // fix 4: the redirect's DUELHASTY was answered "Await preparations and lose the turn"
 
 void DuelRecord(int veh)
@@ -1855,53 +2039,78 @@ bool DuelSafe(int veh, int tx, int ty)
     return count > 0;
 }
 
-// The redirect's combat call (engine 0x4CACFD; Thinker +0xA13C4 through WrapPillageFight). `next` is the original
-// battle_fight / mod_battle_fight, `restoreFlags` what VehAttackFlags must read afterwards (the engine's stale value;
-// Thinker's 0), `thinker` selects Thinker's BLOCK parity (its own flags-0 pass marks the firer HAS_MOVED, and
-// Thinker's veh_wake would otherwise hand a skipped human unit its moves back).
+// The redirect's combat call: the engine's 0x4CACFD (WrapBombardDuel), or under Thinker its action_destroy's one
+// mod_battle_fight call (thinkeraivis.cpp WrapDuelFightT, design: matikij's PR 18). `next` is the original battle_fight
+// / mod_battle_fight; VehAttackFlags reads its saved value again afterwards (the engine's stale one; Thinker 5.6.1 on
+// never writes it in action_destroy, owner's step 1 finding A2).
+// `t` is null for the engine's half. Under Thinker it carries what differs there:
+//  - the target: Thinker's scan walks TableRange[clamp(artillery_max_rng, 1, MaxTableRange)] of its own 289-entry
+//    offsets (path.h, generated into thinker_pin.h), so the offset is read in those tables and bounded by that count;
+//    the engine's half keeps the engine's 25 entries;
+//  - no moves record: 5.6.1 runs veh_skip after the scan, so the firer's moves are its own at the call, and the
+//    record / restore that undid the old entry veh_skip yields to Thinker's move (owner 2026-12-23, A3);
+//  - a BLOCK (and a declined DUELHASTY) spends the firer's moves with Thinker's own veh_skip (t->vehSkip: nothing has
+//    spent them yet) and marks it HAS_MOVED, or Thinker's veh_wake hands a skipped human unit its moves back
+//    (activate_skipped_units, its default).
+struct DuelThinker { const int* tableX; const int* tableY; int count; FVeh1 vehSkip; };
 
 void DuelNotice(int f);   // below, with the duel's script file
-int DuelRun(int veh, int offset, int a3, int a4, int a5, FFight5 next, bool thinker)
+// A BLOCK (or a declined duel) under Thinker: the firer's moves are spent and it is marked moved, as Thinker's own path
+// past the scan would have done (its veh_skip), so Thinker's veh_wake cannot refund them. HAS_MOVED is set for every
+// firer, an AI's included, and on a declined duel too: the engine half sets it on neither (there the engine's own
+// veh_skip after the call decides the state).
+void DuelSpendT(int veh, const DuelThinker* t)
+{
+    if (!t || veh < 0 || veh >= Rd<int>(kVA_VehCount)) return;
+    if (t->vehSkip) t->vehSkip(veh);
+    *reinterpret_cast<uint32_t*>(Veh(veh) + kVehState) |= kStateHasMoved;
+}
+
+int DuelRun(int veh, int offset, int a3, int a4, int a5, FFight5 next, const DuelThinker* t = nullptr)
 {
     const int n = Rd<int>(kVA_VehCount);
-    if (veh < 0 || veh >= n || offset <= 0 || offset >= 25) {            // repair active: a fair duel or BLOCK, never vanilla's
-        if (veh >= 0 && veh < n) Stat(VehFaction(veh), aivisstats::kDuelBlocked);
+    const int count = t ? t->count : 25;
+    if (veh < 0 || veh >= n || offset <= 0 || offset >= count) {         // repair active: a fair duel or BLOCK, never vanilla's
+        if (veh >= 0 && veh < n) {
+            DuelSpendT(veh, t);
+            Stat(VehFaction(veh), aivisstats::kDuelBlocked);
+        }
         return 0;
     }
     BYTE* v = Veh(veh);
-    const int tx = WrapMapX(*reinterpret_cast<const int16_t*>(v + kVehX) + kTableOffsetX[offset]);
-    const int ty = *reinterpret_cast<const int16_t*>(v + kVehY) + kTableOffsetY[offset];
-    if (!DuelSafe(veh, tx, ty) || !DuelRecordMatches(veh)) {                // BLOCK: no shot, no terrain damage
-        if (thinker) *reinterpret_cast<uint32_t*>(v + kVehState) |= kStateHasMoved;
+    const int tx = WrapMapX(*reinterpret_cast<const int16_t*>(v + kVehX) + (t ? t->tableX : kTableOffsetX)[offset]);
+    const int ty = *reinterpret_cast<const int16_t*>(v + kVehY) + (t ? t->tableY : kTableOffsetY)[offset];
+    if (!DuelSafe(veh, tx, ty) || (!t && !DuelRecordMatches(veh))) {       // BLOCK: no shot, no terrain damage
         g_duel.veh = -1;
+        DuelSpendT(veh, t);
         Stat(v[kVehFaction], aivisstats::kDuelBlocked);
         return 0;
     }
     const int savedFlags = Rd<int>(kVA_VehAttackFlags);
-    const int savedIn = g_aivisInDuel, savedAsk = g_askHasty;
+    const int savedIn = g_aivisInDuel, savedAsk = g_askHasty, savedTx = g_askTx, savedTy = g_askTy;
     const int f = v[kVehFaction];
     *reinterpret_cast<int*>(At(kVA_VehAttackFlags)) = 2;                     // execute, non-interactive (as 0x536893)
-    v[kVehMoves] = g_duel.moves;                                             // a direct duel's moves: undo the entry veh_skip
+    if (!t) v[kVehMoves] = g_duel.moves;                                     // a direct duel's moves: undo the entry veh_skip
     *reinterpret_cast<uint32_t*>(v + kVehState) &= ~kStateUsedNerveGas;      // no stale "used nerve gas"
     *reinterpret_cast<int*>(At(kVA_CurrentVehID)) = veh;                     // the tail's attacker (as order_veh does)
     g_aivisInDuel = 1;
     // fix 4: on one machine only, the human firer is asked DUELHASTY if the duel would be hasty (the stub decides)
     g_askHasty = (g_askOk && Rd<int>(kVA_MultiplayerActive) == 0 && f > 0 && f < 8 && IsHuman(f) &&
                   f == Rd<int>(kVA_CurrentPlayer)) ? 2 : 0;
+    g_askTx = tx; g_askTy = ty;
     g_duelDeclined = 0;
     DuelNotice(f);                                                           // a real duel, never a BLOCK
     const int r = next(veh, offset, a3, a4, a5);
     g_askHasty = savedAsk;
+    g_askTx = savedTx; g_askTy = savedTy;
     g_aivisInDuel = savedIn;
     *reinterpret_cast<int*>(At(kVA_VehAttackFlags)) = savedFlags;
     g_duel.veh = -1;
     Stat(f, g_duelDeclined ? aivisstats::kDuelDeclined : aivisstats::kDuelFought);
     if (g_duelDeclined) {                                                    // "lose the turn": nothing happened yet
         g_duelDeclined = 0;
-        if (veh < Rd<int>(kVA_VehCount)) {
-            reinterpret_cast<FVeh1>(At(kVA_VehSkip))(veh);
-            if (thinker) *reinterpret_cast<uint32_t*>(Veh(veh) + kVehState) |= kStateHasMoved;
-        }
+        if (t) DuelSpendT(veh, t);
+        else if (veh < Rd<int>(kVA_VehCount)) reinterpret_cast<FVeh1>(At(kVA_VehSkip))(veh);
     }
     return r;
 }
@@ -1916,7 +2125,7 @@ int __cdecl WrapBombardDuel(int veh, int offset, int a3, int a4, int a5)
 {
     const FFight5 next = reinterpret_cast<FFight5>(At(kVA_BattleFight));
     if (!DuelActive()) return next(veh, offset, a3, a4, a5);
-    return DuelRun(veh, offset, a3, a4, a5, next, false);
+    return DuelRun(veh, offset, a3, a4, a5, next);
 }
 
 void* g_ngSingle = nullptr;   // 0x5071BD: single player -> the nerve-gas block
@@ -1988,6 +2197,65 @@ bool BuildDuelFile()
     return ok;
 }
 
+// The marked fight's target square, computed as the fight computes it: battle_fight (0x506A60) adds the attacker's
+// square and the offset's entry in the engine's own tables -- TableOffset (289 entries, radius 8) when its table flag
+// is set, else BaseOffset (9) -- and Thinker's mod_battle_fight does the same with its copies of those tables, equal
+// to the engine's entry for entry (test_artillery_101_exec.py). -1 when the offset is outside its table.
+constexpr uintptr_t kVA_TableOffsetX = 0x0066EFBC, kVA_TableOffsetY = 0x0066F440;
+constexpr uintptr_t kVA_BaseOffsetX = 0x0066EF50, kVA_BaseOffsetY = 0x0066EF74;
+constexpr int kTableOffsetCount = 289, kBaseOffsetCount = 9;
+bool BytesAt(uintptr_t va, const char* hex);   // below, with the install helpers
+bool AskTablesOk()   // battle_fight's four loads name exactly these tables
+{
+    return BytesAt(0x506A70, "8B 14 BD BC EF 66 00") && BytesAt(0x506A79, "8B 14 BD 50 EF 66 00") &&
+           BytesAt(0x506AB8, "8B 14 BD 40 F4 66 00") && BytesAt(0x506AC1, "8B 14 BD 74 EF 66 00");
+}
+void AskTargetSet(int veh, int offset, int table)
+{
+    g_askTx = g_askTy = -1;
+    if (veh < 0 || veh >= Rd<int>(kVA_VehCount) || offset < 0 || offset >= (table ? kTableOffsetCount : kBaseOffsetCount))
+        return;
+    const uintptr_t xs = table ? kVA_TableOffsetX : kVA_BaseOffsetX, ys = table ? kVA_TableOffsetY : kVA_BaseOffsetY;
+    g_askTx = WrapMapX(*reinterpret_cast<const int16_t*>(Veh(veh) + kVehX) + Rd<int>(xs + offset * 4));
+    g_askTy = *reinterpret_cast<const int16_t*>(Veh(veh) + kVehY) + Rd<int>(ys + offset * 4);
+}
+
+// The #134 visibility rule (hasty-561, owner 2026-12-06): the question may appear only if it tells the firer nothing
+// it cannot see. Any failure: no question, the shot goes ahead as before. Read at ask time on this machine:
+//   the target square is known (map value), has no base, is explored by f (its sight bit, or PFLAG_MAP_REVEALED);
+//   its stack, re-read now (stack_fix(veh_at)), has f's sight bit on EVERY unit (walked from the top: in a network
+//   game stack_fix re-sorts stacks, so the head alone is not enough);
+//   the unit the map draws there (pick_top_veh) is of the battle's defender's unit type, and that type can bombard.
+// (The battle's defender VEHICLE is not in Thinker's pinned frame; its unit type is. The question can reveal no more
+// than that type, so the type is what is compared.)
+constexpr uintptr_t kVA_PickTopVeh = 0x005593E0;   // pick_top_veh(veh): the stack member the map draws
+constexpr uint32_t  kPflagMapRevealed = 0x200;
+bool AskTargetVisible(int f, int defUnit)
+{
+    const int tx = g_askTx, ty = g_askTy;
+    const BYTE* sq = tx >= 0 ? MapSq(tx, ty) : nullptr;
+    if (!sq) return false;
+    if ((*reinterpret_cast<const uint32_t*>(sq + 8) & 1) != 0) return false;                     // a base
+    const bool explored = ((sq[4] >> f) & 1) != 0 ||
+        (*reinterpret_cast<const uint32_t*>(At(kVA_Factions) + f * kFactionSize) & kPflagMapRevealed) != 0;
+    if (!explored) return false;
+    const int n = Rd<int>(kVA_VehCount);
+    const int tgt = reinterpret_cast<FVeh1>(At(kVA_StackFix))(reinterpret_cast<FTile2>(At(kVA_VehAt))(tx, ty));
+    if (tgt < 0 || tgt >= n) return false;
+    int top = tgt, guard = 0;
+    for (int p = *reinterpret_cast<int16_t*>(Veh(top) + kVehPrev); p >= 0 && p < n && guard++ < 4096;
+         p = *reinterpret_cast<int16_t*>(Veh(top) + kVehPrev))
+        top = p;
+    guard = 0;
+    for (int i = top; i >= 0; i = *reinterpret_cast<int16_t*>(Veh(i) + kVehNext)) {
+        if (i >= n || guard++ >= 4096) return false;
+        if (((Veh(i)[kVehVisibility] >> f) & 1) == 0) return false;
+    }
+    const int drawn = reinterpret_cast<FVeh1>(At(kVA_PickTopVeh))(tgt);
+    if (drawn < 0 || drawn >= n || *reinterpret_cast<const int16_t*>(Veh(drawn) + kVehUnit) != defUnit) return false;
+    return ByteB(reinterpret_cast<FCanArty>(At(kVA_CanArty))(defUnit, 1));
+}
+
 // The ask, shared by both halves. 1 = cancel ("Await preparations"), 0 = go on. One-shot: the mark is consumed at the
 // first non-odds pass, so the fight itself and any nested battle never ask. The haste block's own gates decide
 // whether the penalty WILL apply (a duel: combat_type 3; state 0x1000 clear; not natives; unit not 0xF / 0x8; moves
@@ -2005,14 +2273,19 @@ int AskHastyCore(int atk, int f, int local, int ctype, int movesLeft, int defUni
     if (ctype != 3) return 0;                                       // a duel, not a bombardment
     const BYTE* v = Veh(atk);
     const int unit = *reinterpret_cast<const int16_t*>(v + kVehUnit);
-    if ((*reinterpret_cast<const uint32_t*>(v + kVehState) & kStateNoHaste) || unit == 0xF || unit == 0x8 || unit < 0) return 0;
+    // 0x1000 (no haste): battle_fight_2 clears it on EVERY pass that reaches its haste block (0x5073EF: set, or not
+    // executing -> 0x5074F4 `and ch,0xEF`), so in a network game the flags-1 check pass clears it and the execute pass
+    // applies the penalty anyway: only single player may skip the question for it (Thinker's mod_battle_fight_2 too)
+    if ((Rd<int>(kVA_MultiplayerActive) == 0 && (*reinterpret_cast<const uint32_t*>(v + kVehState) & kStateNoHaste)) ||
+        unit == 0xF || unit == 0x8 || unit < 0) return 0;
     const int road = Rd<int>(kVA_RoadRate);
     if (movesLeft >= road) return 0;                                // no penalty: no question
+    if (defUnit < 0 || defUnit >= 0x200 || !AskTargetVisible(f, defUnit)) return 0;   // #134: nothing it cannot see
     const char* file;
     const char* label;
     if (ask == 2) {
         if (!g_duelFileOk) g_duelFileOk = BuildDuelFile();
-        if (!g_duelFileOk || defUnit < 0 || defUnit >= 0x200) return 0;   // no file / no defender: fight unasked
+        if (!g_duelFileOk) return 0;                                // no file: fight unasked
         file = kDuelFile; label = kDuelLabel;
     } else {
         file = Rd<const char*>(kVA_ScriptFile); label = "HASTY";
@@ -2040,10 +2313,12 @@ int __cdecl AskHastyEngine(int atk, int f, int ctype, int movesLeft, int defUnit
 
 int __cdecl WrapArtyFight(int veh, int offset, int a3, int a4, int a5)
 {
-    const int saved = g_askHasty;
+    const int saved = g_askHasty, savedTx = g_askTx, savedTy = g_askTy;
     g_askHasty = 1;
+    AskTargetSet(veh, offset, a3);                       // a3: battle_fight's table flag
     const int r = reinterpret_cast<FFight5>(At(kVA_BattleFight))(veh, offset, a3, a4, a5);
     g_askHasty = saved;
+    g_askTx = savedTx; g_askTy = savedTy;
     return r;
 }
 
@@ -2238,7 +2513,8 @@ bool BytesAt(uintptr_t va, const char* hex)   // "8B 45 18 ..." against the live
 }
 
 // The four 1.0.1 groups' ENGINE halves (cloak-filter-1.0.1-spec.md). Never under Thinker: there the engine's
-// battle_fight_2 / action_destroy / action_arty are dead code and thinkeraivis.cpp installs the Thinker halves.
+// battle_fight_2 / action_destroy / action_arty are dead code; thinkeraivis.cpp installs the Thinker halves of fixes 2, 3
+// and 4 (5.6.2), and fix 1 is Thinker's own.
 void InstallArtilleryGroups()
 {
     char s[640];
@@ -2296,7 +2572,8 @@ void InstallArtilleryGroups()
                         IsCallTo(0x595B82, kVA_Popp) && BytesAt(0x595B8A, "85 C0 0F 85") &&
                         BytesAt(0x595B6E, "A1 0C 1B 69 00") && BytesAt(0x595B75, "68 40 FE 68 00") &&
                         BytesAt(0x595B7C, "68 4C FE 68 00") && BytesAt(0x68FE4C, "48 41 53 54 59 00") &&
-                        BytesAt(0x68FE40, "62 61 64 5F 73 6D 2E 70 63 78 00");
+                        BytesAt(0x68FE40, "62 61 64 5F 73 6D 2E 70 63 78 00") &&
+                        AskTablesOk();
         if (ok) {
             g_askResume = At(0x5070CE);
             g_askCancel = At(0x507E72);
@@ -2318,45 +2595,87 @@ void InstallArtilleryGroups()
     UimodLog(s);
 }
 
-// ---- zone of control: the hidden-unit exemption (THE RULE, user 2026-10-30) --------------------------------------
+// ---- zone of control: the hidden-unit exemptions (THE RULES, user 2026-10-30 and owner 2026-12-06) ------------------
 // zoc_any / zoc_veh / zoc_sea decide whether faction X faces a zone of control at (x,y) from the eight neighbours.
 // zoc_sea tests each unit of a neighbour stack: X's sight bit, else (single player only) any unit without
 // VFLAG_INVISIBLE exerts; zoc_any / zoc_veh test only the tile's owner nibble, so even in multiplayer a stack X has
 // never seen exerts. A human player's boxed-in unit is refused and SHOWN the blockers (order_veh reveals them); an
 // AI's is refused silently and re-plans the same step until its iteration cap (probe 2026-10-30).
-// THE RULE: a HUMAN faction's unit that is hidden-kind (Cloaking Device, Deep Pressure Hull, scenario-invisible) and
-// not yet revealed to X exerts no zone of control on X -- X human or AI, never the natives (faction 0 keeps the
-// engine's answer: owner 2026-11-27, "maximum compatibility", as the header says); once X has seen it, it
-// exerts as before. Each primitive is entry-detoured: the ORIGINAL answers first, and only a nonzero answer with the
-// setting on is recomputed by the ports below, which repeat the original's tests and add the exemption -- so they can
-// turn a zone of control into none, never the reverse, and with the setting off the engine's bytes decide alone.
-// The Thinker half detours Thinker's own ports (path.cpp mod_zoc_any / _veh / _sea) onto the same adjustment.
+// Two rules exempt a unit that is hidden-kind (Cloaking Device, Deep Pressure Hull, scenario-invisible), not yet
+// revealed to X, and not on a base tile (a base's garrison always exerts). Never for the natives as X (faction 0 keeps
+// the engine's answer: owner 2026-11-27, "maximum compatibility"); once X has seen the unit, it exerts as before.
+//   OWNER rule (user 2026-10-30; the AI-perception checkbox / host bit 0): the unit's owner is HUMAN -- X human or AI.
+//   MOVER rule (owner 2026-12-06, the Thinker fix ported back; always on, host bit 9): X is HUMAN -- any owner. Before
+//     it a player's move between two tiles next to an AI's unseen cloaked unit was refused, and the refusal showed it.
+//     Bit 9 is new on purpose: bit 1 (the always-on path fix) is sent by every 1.0.x host, which does NOT apply this
+//     rule, so a new client reading bit 1 would allow moves its host refuses.
+// Each primitive is entry-detoured: the ORIGINAL answers first, and only a nonzero answer with a rule in force is
+// recomputed by the ports below, which repeat the original's tests and add the exemption -- so they can turn a zone
+// of control into none, never the reverse, and with neither rule in force the engine's bytes decide alone.
+// The Thinker half detours Thinker's own ports (path.cpp zoc_any / _veh / _sea) onto the same adjustment.
+// order_veh's reveal after a refused move skips a neighbour stack whose units are ALL exempt for the mover (both
+// halves: the engine's spot_loc call here, Thinker's in thinkeraivis.cpp), and the route-finder's own test
+// (Path::zoc_path) applies the owner rule to an AI's routes (it already counts only seen units for a human's).
 using FZoc = int(__cdecl*)(int x, int y, int f);
 FZoc g_zocAnyTramp = nullptr, g_zocVehTramp = nullptr, g_zocSeaTramp = nullptr;
-bool g_zocOk = false;
+constexpr int kZocOwnerRule = 1, kZocMoverRule = 2;
+// kZocStackRule (owner 2026-12-07, F): "hidden" is LV's one stack definition (HiddenStack): a hidden-kind unit, or a
+// unit riding a hidden-kind carrier on its square. It rides bit 9 (in force with the mover rule's group): a 1.0.x host
+// sends no bit 9, and its owner rule counted each unit's own kind only, so every machine keeps that under such a host.
+constexpr int kZocStackRule = 4;
 
-inline bool PactWith(int f, int g)
+// the mover rule in force: single player always (once installed); a network game per the host's bit 9 (NewRuleActive)
+bool HumanZocActive() { return NewRuleActive(kNetBitHumanZoc, true, HumanZocInstalled()); }
+// the rules in force for a mover of faction f (0 = neither: the engine's answer stands)
+int ZocRules(int f)
 {
-    return (*reinterpret_cast<const uint32_t*>(At(kVA_Factions) + f * kFactionSize + kFactionDiplo + g * 4) & 1) != 0;   // DIPLO_PACT
+    if (f <= 0 || f >= 8) return 0;                                    // natives (0): vanilla
+    const bool v11 = HumanZocActive();                                 // bit 9: the 1.1 zone-of-control rules
+    const int r = (Enabled() ? kZocOwnerRule : 0) | (IsHuman(f) && v11 ? kZocMoverRule : 0);
+    return r != 0 && v11 ? r | kZocStackRule : r;
 }
-// the unit exerts no zone of control on f
-bool ZocExempt(const BYTE* v, int f)
+
+inline uint32_t Diplo(int f, int g)
 {
-    return HiddenKind(v) && ((v[kVehVisibility] >> f) & 1) == 0 && IsHuman(v[kVehFaction]);
+    return *reinterpret_cast<const uint32_t*>(At(kVA_Factions) + f * kFactionSize + kFactionDiplo + g * 4);
+}
+inline bool PactWith(int f, int g) { return (Diplo(f, g) & 1) != 0; }   // DIPLO_PACT
+// The stack a zone-of-control rule looks at: its top, and what HiddenStack's cargo test needs.
+struct ZocStack { int top, n, x, y; bool ocean, carrier; };
+ZocStack ZocStackAt(int x, int y, const BYTE* sq, int k)
+{
+    ZocStack s{ -1, Rd<int>(kVA_VehCount), x, y, (sq[0] & 0xE0) < 0x60, false };
+    if (k < 0 || k >= s.n) return s;
+    int guard = 0;
+    for (int p = *reinterpret_cast<int16_t*>(Veh(k) + kVehPrev); p >= 0 && p < s.n && guard++ < 4096;
+         p = *reinterpret_cast<int16_t*>(Veh(k) + kVehPrev))
+        k = p;
+    s.top = k;
+    s.carrier = StackHasHiddenCarrier(k, s.n);
+    return s;
+}
+// unit i of stack s exerts no zone of control on f under `rules`
+bool ZocExempt(int i, int f, int rules, const ZocStack& s)
+{
+    const BYTE* v = Veh(i);
+    if (((v[kVehVisibility] >> f) & 1) != 0) return false;
+    const bool hidden = HiddenKind(v) ||
+        ((rules & kZocStackRule) != 0 && RidesHiddenTransport(i, s.n, s.x, s.y, s.ocean, s.carrier));
+    if (!hidden) return false;
+    return ((rules & kZocOwnerRule) && IsHuman(v[kVehFaction])) || (rules & kZocMoverRule) != 0;
 }
 // every unit standing on (x,y) is exempt for f. Never on a base tile (a base is in plain view, and the stack rule
 // never hides a base's garrison -- all three ports agree, audit 2026-10-30); never when the engine's veh_at finds
 // nothing (the caller saw the tile's unit bit, so the engine's own answer stands then); never on a broken stack link.
-bool StackAllExempt(int x, int y, int f, const BYTE* sq)
+bool StackAllExempt(int x, int y, int f, const BYTE* sq, int rules)
 {
     if ((*reinterpret_cast<const uint32_t*>(sq + 8) & 1) != 0) return false;
-    const int n = Rd<int>(kVA_VehCount);
-    int k = reinterpret_cast<FTile2>(At(kVA_VehAt))(x, y);
-    if (k < 0) return false;
+    const ZocStack s = ZocStackAt(x, y, sq, reinterpret_cast<FTile2>(At(kVA_VehAt))(x, y));
+    if (s.top < 0) return false;
     int guard = 0;
-    for (; k >= 0; k = *reinterpret_cast<int16_t*>(Veh(k) + kVehNext)) {
-        if (k >= n || guard++ >= 4096) return false;
-        if (!ZocExempt(Veh(k), f)) return false;
+    for (int k = s.top; k >= 0; k = *reinterpret_cast<int16_t*>(Veh(k) + kVehNext)) {
+        if (k >= s.n || guard++ >= 4096) return false;
+        if (!ZocExempt(k, f, rules, s)) return false;
     }
     return true;
 }
@@ -2374,7 +2693,7 @@ const BYTE* ZocNeighbour(int x, int y, int d, int* nx, int* ny)
 }
 inline bool ForeignOwner(int owner, int f) { return owner >= 0 && owner < 8 && owner != f && !PactWith(f, owner); }
 
-int ZocAnyRule(int x, int y, int f)      // zoc_any: units or a base on the neighbour; first foreign non-pact owner -> owner+1
+int ZocAnyRule(int x, int y, int f, int rules)   // zoc_any: units or a base on the neighbour; first foreign non-pact owner -> owner+1
 {
     for (int d = 0; d < 8; ++d) {
         int nx, ny;
@@ -2384,12 +2703,12 @@ int ZocAnyRule(int x, int y, int f)      // zoc_any: units or a base on the neig
         if ((items & 3) == 0) continue;
         const int owner = sq[2] & 0xF;
         if (!ForeignOwner(owner, f)) continue;
-        if ((items & 2) != 0 && StackAllExempt(nx, ny, f, sq)) continue;
+        if ((items & 2) != 0 && StackAllExempt(nx, ny, f, sq, rules)) continue;
         return owner + 1;
     }
     return 0;
 }
-int ZocVehRule(int x, int y, int f)      // zoc_veh: units on the neighbour; the highest foreign non-pact owner+1
+int ZocVehRule(int x, int y, int f, int rules)   // zoc_veh: units on the neighbour; the highest foreign non-pact owner+1
 {
     int value = 0;
     for (int d = 0; d < 8; ++d) {
@@ -2399,12 +2718,12 @@ int ZocVehRule(int x, int y, int f)      // zoc_veh: units on the neighbour; the
         if ((*reinterpret_cast<const uint32_t*>(sq + 8) & 2) == 0) continue;
         const int owner = sq[2] & 0xF;
         if (!ForeignOwner(owner, f)) continue;
-        if (StackAllExempt(nx, ny, f, sq)) continue;
+        if (StackAllExempt(nx, ny, f, sq, rules)) continue;
         if (owner + 1 > value) value = owner + 1;
     }
     return value;
 }
-int ZocSeaRule(int x, int y, int f)      // zoc_sea: neighbours on the same land/sea; per unit: seen, or (single player) not invisible -- and not exempt
+int ZocSeaRule(int x, int y, int f, int rules)   // zoc_sea: neighbours on the same land/sea; per unit: seen, or (single player) not invisible -- and not exempt
 {
     const BYTE* here = MapSq(x, y);
     if (!here) return 0;
@@ -2422,32 +2741,243 @@ int ZocSeaRule(int x, int y, int f)      // zoc_sea: neighbours on the same land
         if (((sq[0] & 0xE0) < 0x60) != ocean) continue;
         if (PactWith(f, owner)) continue;
         const bool baseTile = (items & 1) != 0;          // a base's garrison always exerts (see StackAllExempt)
-        int k = reinterpret_cast<FTile2>(At(kVA_VehAt))(nx, ny);
+        const ZocStack s = ZocStackAt(nx, ny, sq, reinterpret_cast<FTile2>(At(kVA_VehAt))(nx, ny));
         int guard = 0;
-        for (; k >= 0 && k < n && guard++ < 4096; k = *reinterpret_cast<int16_t*>(Veh(k) + kVehNext)) {
+        for (int k = s.top; k >= 0 && k < n && guard++ < 4096; k = *reinterpret_cast<int16_t*>(Veh(k) + kVehNext)) {
             const BYTE* v = Veh(k);
             if (v[kVehFaction] == f) continue;
             if ((v[kVehVisibility] >> f) & 1) return owner + 1;
-            if (!mp && (*reinterpret_cast<const uint16_t*>(v + kVehFlags) & kVflagInvisible) == 0 && (baseTile || !ZocExempt(v, f))) return owner + 1;
+            if (!mp && (*reinterpret_cast<const uint16_t*>(v + kVehFlags) & kVflagInvisible) == 0 && (baseTile || !ZocExempt(k, f, rules, s))) return owner + 1;
         }
     }
     return 0;
 }
-// `r` = the original's answer; recomputed only when it says ZOC and the setting is on
+// > 0 while a zone-of-control question is asked a second time about one decision (EmptyDropRefusal): not counted again
+int g_zocStatMute = 0;
+// `r` = the original's answer; recomputed only when it says ZOC and a rule is in force
 int ZocAdjust(int kind, int r, int x, int y, int f)
 {
-    if (r == 0 || f <= 0 || f >= 8 || !Enabled()) return r;     // natives (0): vanilla
-    const int a = kind == 0 ? ZocAnyRule(x, y, f) : kind == 1 ? ZocVehRule(x, y, f) : ZocSeaRule(x, y, f);
-    if (a == 0) Stat(f, aivisstats::kZoc);           // removed (r was nonzero); a different owner still exerts it
+    if (r == 0) return r;
+    const int rules = ZocRules(f);
+    if (rules == 0) return r;                                           // natives (0), or neither rule in force: vanilla
+    const int a = kind == 0 ? ZocAnyRule(x, y, f, rules) : kind == 1 ? ZocVehRule(x, y, f, rules) : ZocSeaRule(x, y, f, rules);
+    if (a == 0 && g_zocStatMute == 0) Stat(f, aivisstats::kZoc);   // removed (r was nonzero); another owner still exerts it
     return a;
 }
 int __cdecl HookZocAny(int x, int y, int f) { return ZocAdjust(0, g_zocAnyTramp(x, y, f), x, y, f); }
 int __cdecl HookZocVeh(int x, int y, int f) { return ZocAdjust(1, g_zocVehTramp(x, y, f), x, y, f); }
 int __cdecl HookZocSea(int x, int y, int f) { return ZocAdjust(2, g_zocSeaTramp(x, y, f), x, y, f); }
 
+// order_veh's reveal after a refused move (spot_loc on each unseen non-pact stack next to the target): a stack whose
+// units are ALL exempt for the mover under the rules in force is left unrevealed -- it exerted no zone of control, so
+// revealing it would show the player units the refusal was not about. A stack with one unit that is not exempt (seen,
+// or not hidden-kind) is revealed as before: that unit may be the cause. Base tiles: revealed as before.
+bool ZocRevealSkips(int x, int y, int f)
+{
+    const int rules = ZocRules(f);
+    if (rules == 0) return false;
+    const BYTE* sq = MapSq(x, y);
+    if (!sq || (*reinterpret_cast<const uint32_t*>(sq + 8) & 2) == 0) return false;
+    return StackAllExempt(x, y, f, sq, rules);
+}
+using FSpotLoc = void(__cdecl*)(int x, int y, int f);
+FSpotLoc g_zocRevealNext = nullptr;   // the engine's spot_loc
+bool g_zocRevealOk = false;
+void __cdecl WrapZocRevealSpot(int x, int y, int f)
+{
+    if (!ZocRevealSkips(x, y, f)) g_zocRevealNext(x, y, f);
+}
+
+// order_veh's reveal after a FAILED partial move (owner 2026-12-06, R3): a human's land unit with less than a full move
+// (or entering fungus) loses the engine's roll (random(cost) >= moves left), lurches back, and spot_loc reveals every
+// stack on the target's 8 neighbours -- up to two tiles from the unit, cloaked units included, which adjacency reveals
+// only in spot_all's cases (deep radar, a stack of more than one unit, or no commlink). A hidden stack (LV's one
+// definition: every unit an unseen hidden-kind unit or the cargo of one), outside a base, is now left unrevealed, but its
+// SQUARE is still explored as spot_loc explores it (owner 2026-12-07, A: else the one black square among eight explored
+// ones would mark the stack); any other stack is revealed as before. The branch runs on the mover's machine only, on
+// its check / interactive pass (the local player, VehAttackFlags & 1), and what it writes -- sight bits and the invisible/lurker flags of the revealed
+// units -- is never sent (synch_bit copies the square's bits into that faction's own map copy; the network game then
+// synchs only the mover's vehicle), so skipping it changes nothing another machine holds: no net bit.
+bool RollRevealSkips(int x, int y, int f)
+{
+    if (f <= 0 || f >= 8 || !IsHuman(f)) return false;
+    const BYTE* sq = MapSq(x, y);
+    if (!sq || (*reinterpret_cast<const uint32_t*>(sq + 8) & 2) == 0) return false;
+    return StackAllExempt(x, y, f, sq, kZocMoverRule | kZocStackRule);
+}
+// spot_loc's SQUARE half (0x5B5AD0..0x5B5B92; Thinker 5.6.1's spot_loc does the same): for the local player a square
+// it had not explored gets the "newly seen" landmark and the redraw flag (not in the omniscient view, nor with the map
+// revealed); then f's explored bit, and synch_bit copies the square into f's own map copy. Its STACK half (spot_stack)
+// is what a skip leaves out.
+void SpotLocSquare(int x, int y, int f)
+{
+    BYTE* sq = MapSq(x, y);
+    if (!sq || f < 0 || f >= 8) return;
+    if (f == Rd<int>(kVA_CurrentPlayer) && ((sq[4] >> f) & 1) == 0 && (Rd<uint32_t>(kVA_GameState) & kStateOmniscient) == 0 &&
+        (Rd<uint32_t>(kVA_Factions + f * kFactionSize) & kPflagMapRevealed) == 0) {
+        *reinterpret_cast<uint32_t*>(sq + 0xC) |= kLmNewlySeen;
+        *reinterpret_cast<uint32_t*>(At(kVA_GameDrawState)) |= 1;
+    }
+    sq[4] = static_cast<BYTE>(sq[4] | (1 << f));
+    reinterpret_cast<void(__cdecl*)(int, int, int)>(At(kVA_SynchBit))(x, y, f);
+}
+FSpotLoc g_rollRevealNext = nullptr;  // the engine's spot_loc
+bool g_rollRevealOk = false;
+void __cdecl WrapRollRevealSpot(int x, int y, int f)
+{
+    if (RollRevealSkips(x, y, f)) SpotLocSquare(x, y, f);
+    else g_rollRevealNext(x, y, f);
+}
+
+// ---- the air drop's empty-square refusal (owner 2026-12-07, B) ----------------------------------------------------
+bool IsCombatUnit(int veh)   // Weapon[Units[unit].weapon].offense_value != 0, the test action_airdrop makes (0x4CC5B6)
+{
+    const int unit = *reinterpret_cast<const int16_t*>(Veh(veh) + kVehUnit);
+    if (unit < 0) return true;
+    const int w = At(kVA_Units)[unit * kUnitSize + kUnitWeapon];
+    return static_cast<int8_t>(At(kVA_Weapons)[w * kWeaponSize + kWeaponOffense]) != 0;
+}
+// The refusal action_airdrop gives an EMPTY target after its DROPUNIT test (engine 0x4CC5B6..0x4CC95F; Thinker 5.6.1
+// veh_action.cpp action_airdrop), in its order: 1 = NONCOMDROP, a non-combat unit whose target is in zone of control
+// (zoc_move); 2 = AIRDEFENSES, the first base in TableOffset's 25 squares of radius 2 of a faction at vendetta with f
+// (the engine counts factions 1..7; Thinker 5.6.1 natives' bases too) holding an Aerospace Complex -- built, or its owner
+// holding the Cloudbase Academy -- or an air-superiority unit (stack_check(veh_at, 2, PLAN_AIR_SUPERIORITY)); 0 = none.
+// (The enemy-base check between the two never applies: L1 leaves a base target to the engine.) Called only after the
+// engine's own silent check refused the empty target, so it names a reason and never refuses a square the engine takes.
+int EmptyDropRefusal(int veh, int tx, int ty, int f, int* baseOut)
+{
+    if (!IsCombatUnit(veh)) {
+        ++g_zocStatMute;                                   // the silent check already asked (and counted) this question
+        const int zoc = reinterpret_cast<int(__cdecl*)(int, int, int)>(At(kVA_ZocMove))(tx, ty, f);
+        --g_zocStatMute;
+        if (zoc != 0) return 1;
+    }
+    const int lowest = ThinkerLoaded() ? 0 : 1;
+    for (int i = 0; i < 25; ++i) {
+        const int px = WrapMapX(tx + Rd<int>(kVA_TableOffsetX + i * 4));
+        const int py = ty + Rd<int>(kVA_TableOffsetY + i * 4);
+        const BYTE* sq = MapSq(px, py);
+        if (!sq || (*reinterpret_cast<const uint32_t*>(sq + 8) & 1) == 0) continue;
+        const int owner = sq[2] & 0xF;
+        if (owner < lowest || owner >= 8 || owner == f || (Diplo(f, owner) & 0x10) == 0) continue;   // DIPLO_VENDETTA
+        const int base = reinterpret_cast<FBaseAt>(At(kVA_BaseAt))(px, py);
+        if (base < 0) continue;
+        const int proj = Rd<int>(kVA_SecretProjects + kSpCloudbase * 4);
+        const bool complex = (At(kVA_Bases)[base * kBaseSize + kBaseFacilities + kFacAerospace / 8] & (1 << (kFacAerospace % 8))) != 0 ||
+                             (proj >= 0 && At(kVA_Bases)[proj * kBaseSize + kBaseFaction] == owner);
+        const int air = complex ? 0 : reinterpret_cast<int(__cdecl*)(int, int, int, int, int)>(At(kVA_StackCheck))(
+            reinterpret_cast<FTile2>(At(kVA_VehAt))(px, py), 2, kPlanAirSuperiority, -1, -1);
+        if (complex || air != 0) { *baseOut = base; return 2; }
+    }
+    return 0;
+}
+// The engine's own ticker line for that refusal, as action_airdrop shows it (NetMsg_pop, 5000 ms, its picture).
+void ShowDropRefusal(int refusal, int base, int f)
+{
+    const bool alien = (At(kVA_MFactionFlags)[f * kMFactionSize] & 0x80) != 0;
+    if (refusal == 2) reinterpret_cast<FSays>(At(kVA_ParseSays))(0, reinterpret_cast<const char*>(At(kVA_Bases) + base * kBaseSize + kBaseName), -1, -1);
+    using FPop = int(__fastcall*)(void* self, int edx, const char* label, int delayMs, int a4, const char* pcx);
+    reinterpret_cast<FPop>(At(kVA_NetMsgPop))(At(kVA_NetMsg), 0, refusal == 1 ? "NONCOMDROP" : "AIRDEFENSES", -5000, 0,
+        refusal == 1 ? (alien ? "al_drop_sm.pcx" : "airdp_sm.pcx") : (alien ? "alair_sm.pcx" : "air_sm.pcx"));
+}
+
+// quick_zoc (0x593830; owner 2026-12-06, R4): after a refused move the ZOCMSG tutorial (tutorial messages on, or
+// difficulty <= 1 every 4th refusal; single player only -- a network game leaves before it) points the map at the unit
+// exerting zone of control on each side. quick_zoc picks, among (x,y)'s 8 neighbours, a square holding a non-pact
+// foreign unit on the same land/sea, the one farthest from the other square -- with no sight test, so the pointer could
+// land on an unseen cloaked stack the refusal never counted. For a mover under the rules in force, the port below skips
+// a neighbour whose stack is all exempt (the same test as the refusal and its reveal); otherwise the engine's answer.
+// Port of 0x593830..0x5939FB: BaseOffset neighbours (x wrapped unless the map is flat), units bit, owner < 8 and != f,
+// the same ocean flag as (x,y), no DIPLO_PACT, then the engine's vector distance to (ox,oy); ties go to the LATER
+// neighbour (>=). The outputs are written only on a pick, as the original does.
+int VectorDist(int x1, int y1, int x2, int y2)
+{
+    int dx = x1 - x2;
+    dx = dx < 0 ? -dx : dx;
+    if ((Rd<uint32_t>(kVA_MapToggleFlat) & 1) == 0 && dx > Rd<int>(kVA_MapHalfX)) dx = Rd<int>(kVA_MapAreaX) - dx;
+    int dy = y1 - y2;
+    dy = dy < 0 ? -dy : dy;
+    const int hi = dx > dy ? dx : dy, lo = dx < dy ? dx : dy;
+    return hi - ((((dx + dy) >> 1) - lo + 1) >> 1);
+}
+using FQuickZoc = void(__cdecl*)(int x, int y, int f, int ox, int oy, int* px, int* py);
+FQuickZoc g_quickZocTramp = nullptr;
+bool g_quickZocOk = false;
+constexpr BYTE kQuickZocPrologue[6] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x10 };   // push ebp ; mov ebp,esp ; sub esp,0x10
+void __cdecl HookQuickZoc(int x, int y, int f, int ox, int oy, int* px, int* py)
+{
+    const int rules = f > 0 && f < 8 && IsHuman(f) ? ZocRules(f) : 0;
+    const BYTE* here = rules ? MapSq(x, y) : nullptr;
+    if (!here) { g_quickZocTramp(x, y, f, ox, oy, px, py); return; }
+    const bool ocean = (here[0] & 0xE0) < 0x60;
+    int best = -1;
+    for (int d = 0; d < 8; ++d) {
+        int nx, ny;
+        const BYTE* sq = ZocNeighbour(x, y, d, &nx, &ny);
+        if (!sq || (*reinterpret_cast<const uint32_t*>(sq + 8) & 2) == 0) continue;
+        const int owner = sq[2] & 0xF;
+        if (owner >= 8 || owner == f) continue;
+        if (((sq[0] & 0xE0) < 0x60) != ocean) continue;
+        if ((Diplo(f, owner) & 1) != 0) continue;                          // DIPLO_PACT
+        if (StackAllExempt(nx, ny, f, sq, rules)) continue;                // exerted nothing on this mover
+        const int dist = VectorDist(nx, ny, ox, oy);
+        if (dist >= best) { best = dist; *px = nx; *py = ny; }
+    }
+}
+
+// The route-finder's zone-of-control test, Path::zoc_path (Path_find's four calls). Its rule differs from zoc_sea's:
+// no zone of control on a base tile; a neighbour stack of a faction at pact OR vendetta with X never counts; for a
+// HUMAN X only units X has seen count (so neither exemption can remove anything there: an unseen unit never counts);
+// for an AI X every unit counts. So the AI's routes bent around a human's unseen cloaked units that the owner rule
+// lets it walk past -- a planner leak, and routes order_veh would allow differently. With the owner rule in force the
+// AI branch is recomputed with that exemption; the human branch and the natives keep the engine's answer.
+using FZocPath = int(__stdcall*)(int x, int y, int f);
+FZocPath g_zocPathTramp = nullptr;
+int ZocPathRule(int x, int y, int f)     // zoc_path's AI branch, with the owner rule's exemption
+{
+    const BYTE* here = MapSq(x, y);
+    if (!here) return 0;
+    if ((*reinterpret_cast<const uint32_t*>(here + 8) & 1) != 0 && (here[2] & 0xF) < 8) return 0;   // a base tile
+    const bool ocean = (here[0] & 0xE0) < 0x60;
+    for (int d = 0; d < 8; ++d) {
+        int nx, ny;
+        const BYTE* sq = ZocNeighbour(x, y, d, &nx, &ny);
+        if (!sq) continue;
+        if ((*reinterpret_cast<const uint32_t*>(sq + 8) & 2) == 0) continue;
+        const int owner = sq[2] & 0xF;
+        if (owner >= 8 || owner == f) continue;
+        if (((sq[0] & 0xE0) < 0x60) != ocean) continue;
+        if ((Diplo(f, owner) & 0x11) != 0) continue;                    // DIPLO_PACT | DIPLO_VENDETTA
+        if (StackAllExempt(nx, ny, f, sq, kZocOwnerRule | kZocStackRule)) continue;   // bit 10 is new: LV's stack rule
+        return owner + 1;
+    }
+    return 0;
+}
+int ZocPathAdjust(int r, int x, int y, int f)
+{
+    // the owner rule's AI half (the checkbox: bit 0 in a network game) AND this hook's own bit 10, which a host advertises
+    // only with its checkbox on, the hook installed and bit 9 -- so a 1.0.x host (bit 0, no hook) keeps every machine vanilla
+    if (r == 0 || f <= 0 || f >= 8 || IsHuman(f) || !Enabled() ||
+        !NewRuleActive(kNetBitZocPath, g_local != 0, ZocPathInstalled())) return r;
+    const int a = ZocPathRule(x, y, f);
+    if (a == 0) Stat(f, aivisstats::kPath);
+    return a;
+}
+int __stdcall HookZocPath(int x, int y, int f) { return ZocPathAdjust(g_zocPathTramp(x, y, f), x, y, f); }
+
 } // namespace
 
 int  AiVisZocAdjust(int kind, int r, int x, int y, int f) { return ZocAdjust(kind, r, x, y, f); }
+bool AiVisZocRevealSkips(int x, int y, int f) { return ZocRevealSkips(x, y, f); }
+bool AiVisRollRevealSkips(int x, int y, int f) { return RollRevealSkips(x, y, f); }
+void AiVisRollRevealSquare(int x, int y, int f) { SpotLocSquare(x, y, f); }
+void AiVisThinkerZocInstalled() { g_thinkerZocOk = true; }
+// (the flag: a stub written before a later write failed answers "not hidden" -- the rule is in at all three sites or off)
+int  AiVisPathTileHidden(const unsigned char* tile, int faction) { return g_thinkerPathOk ? PathTileHidden(tile, faction) : 0; }
+void AiVisThinkerPathInstalled() { g_thinkerPathOk = true; }
+bool AiVisNetCarrierInstalled() { return g_netOk; }
+int  AiVisZocPathAdjust(int r, int x, int y, int f) { return ZocPathAdjust(r, x, y, f); }
+void AiVisThinkerZocPathInstalled() { g_thinkerZocPathOk = true; }
 
 int AiVisGetLocal() { return g_local; }
 
@@ -2543,6 +3073,12 @@ void InstallAiVisibility()
     // entered through Thinker's own function pointer and its order_veh never runs, so thinkeraivis.cpp wraps the
     // pointer and detours Thinker's order_veh instead; here only Console_veh_turn's call is re-pointed.
     const bool thinker = ThinkerLoaded();
+    const bool onPin = thinker && ThinkerOnPin();
+    // the human route fix goes in after the core group (its engine half, without Thinker): an early return says it is off
+    auto routeFixOff = [thinker] {
+        if (!thinker) UimodLog("[uimod] aivis: the human route fix is OFF too (it installs after the group that failed): routes "
+                               "still bend around unseen hidden units\n");
+    };
     // 1.0.1 groups (reveal, bombard scan, duel, hasty ask): the engine halves, independent of the filter's core sites
     // below; under Thinker, thinkeraivis.cpp installs the Thinker halves of fixes 2..4 instead (fix 1 is Thinker's own)
     if (!thinker) InstallArtilleryGroups();
@@ -2554,12 +3090,14 @@ void InstallAiVisibility()
         !CheckSites(kSitesAnythingAt, kVA_AnythingAt) || !CheckSites(kSitesStackCheck, kVA_StackCheck) || !hostsOk) {
         UimodLog("[uimod] aivis: core byte check FAILED (foreign patch on the AI move code?) -> "
                  "AI perception filter disabled\n");
+        routeFixOff();
         return;
     }
     if (!thinker) {
         g_orderVehTramp = reinterpret_cast<FOrder>(DetourEntry(kVA_OrderVeh, &HookOrderVeh));
         if (!g_orderVehTramp) {
             UimodLog("[uimod] aivis: trampoline alloc failed -> AI perception filter disabled\n");
+            routeFixOff();
             return;
         }
     }
@@ -2581,11 +3119,15 @@ void InstallAiVisibility()
         }
     }
 
-    // path group: the pathfinder's inline occupied-tile tests (see header, half 3)
+    // path group: the pathfinder's inline occupied-tile tests (see header, half 3). Without Thinker only: under Thinker
+    // 5.6.2 no engine caller reaches Path_find / Path_move (Thinker's own route-finder runs, and the Thinker half carries
+    // the rule there), and off the pin nothing of the route rule is installed (neither half).
     static const BYTE pfExpect[11] = { 0xF6, 0x40, 0x08, 0x02, 0x75, 0x05, 0x83, 0xCB, 0xFF, 0xEB, 0x3D };
     static const BYTE pmExpect[8]  = { 0x8A, 0x44, 0x90, 0x08, 0xA8, 0x03, 0x74, 0x39 };
     bool pathOk = false;
-    if (memcmp(At(kVA_PathFindOcc1), pfExpect, sizeof pfExpect) == 0 &&
+    if (thinker) {
+        // nothing written: the summary line below names the Thinker half's line (the pin) or says the fix is off
+    } else if (memcmp(At(kVA_PathFindOcc1), pfExpect, sizeof pfExpect) == 0 &&
         memcmp(At(kVA_PathFindOcc2), pfExpect, sizeof pfExpect) == 0 &&
         memcmp(At(kVA_PathMoveOcc), pmExpect, sizeof pmExpect) == 0) {
         g_pf1Empty = At(kVA_PathFindOcc1 + 6);  g_pf1Occupied = At(kVA_PathFindOcc1 + 11);
@@ -2596,7 +3138,8 @@ void InstallAiVisibility()
         DetourSite6(kVA_PathMoveOcc, &StubPathMove);
         pathOk = true;
     } else {
-        UimodLog("[uimod] aivis: pathfinder byte check FAILED -> AI routes will still avoid unseen stacks\n");
+        UimodLog("[uimod] aivis: pathfinder byte check FAILED -> the human route fix is OFF and AI routes will still avoid "
+                 "unseen stacks\n");
     }
 
     // diplomacy group: territory()'s intruder count + do_withdrawal's teleport. Thinker 5.6 replaces territory and
@@ -2679,6 +3222,74 @@ void InstallAiVisibility()
         UimodLog("[uimod] aivis: zoc_* prologue byte check FAILED -> undetected hidden units still exert zone of control\n");
     }
 
+    // zone of control, the two consumers that must agree with the primitives above (so only once those are in):
+    //  - order_veh's reveal after a refused move (engine only: under Thinker the engine's order_veh never runs, and
+    //    thinkeraivis.cpp re-points Thinker's own reveal call): its one spot_loc call, in the loop over the target's
+    //    neighbours -- `mov cl,[ebp-0x38] ; mov bl,[eax+Vehs+0x27] ; test cl,bl ; jne skip ; push edx ; push edi ;
+    //    push esi ; call spot_loc` (the top unit's sight bit, then spot_loc(x, y, faction));
+    //  - the route-finder's own test, Path::zoc_path (engine only: its callers sit in the engine's Path_find, which never
+    //    runs under Thinker 5.6.2; thinkeraivis.cpp detours Thinker's own Path_zoc_path), entry-detoured over its 6-byte
+    //    prologue, its four Path_find calls checked.
+    // order_veh's reveal after a failed partial-move roll (engine only: under Thinker thinkeraivis.cpp re-points
+    // Thinker's own call). Its loop over the target's 8 BaseOffset neighbours: `mov eax,[esi+BaseOffsetX]` ... `mov
+    // ecx,[esi+BaseOffsetY]` ... `mov edx,[ebp+0x10] ; push edx ; push ecx ; push eax ; call spot_loc` ... `add esi,4 ;
+    // cmp esi,0x20 ; jl`. Independent of the zone-of-control group: it reads no zoc_* answer.
+    if (!thinker) {
+        if (IsCallTo(kVA_RollRevealSite, kVA_SpotLoc) && BytesAt(0x5978FB, "8B 86 50 EF 66 00") &&
+            BytesAt(0x59791F, "8B 8E 74 EF 66 00") && BytesAt(kVA_RollRevealSite - 6, "8B 55 10 52 51 50") &&
+            BytesAt(0x59794D, "83 C6 04 83 FE 20 7C A6")) {
+            g_rollRevealNext = reinterpret_cast<FSpotLoc>(At(kVA_SpotLoc));
+            g_rollRevealOk = RetargetOk(kVA_RollRevealSite, &WrapRollRevealSpot);
+        }
+        if (!g_rollRevealOk)
+            UimodLog("[uimod] aivis: order_veh's failed-move reveal byte check FAILED -> a failed partial move still "
+                     "reveals unseen cloaked units around its target\n");
+    }
+    if (g_zocOk) {
+        if (!thinker) {
+            if (IsCallTo(kVA_ZocRevealSite, kVA_SpotLoc) &&
+                BytesAt(kVA_ZocRevealSite - 0x10, "8A 4D C8 8A 98 4F 28 95 00 84 D9 75 1D 52 57 56")) {
+                g_zocRevealNext = reinterpret_cast<FSpotLoc>(At(kVA_SpotLoc));
+                g_zocRevealOk = RetargetOk(kVA_ZocRevealSite, &WrapZocRevealSpot);
+            }
+            if (!g_zocRevealOk)
+                UimodLog("[uimod] aivis: order_veh's zone-of-control reveal byte check FAILED -> a refused move still reveals "
+                         "unseen cloaked units next to its target\n");
+        }
+        // (without Thinker only: under Thinker its four callers, in the engine's Path_find, never run; the Thinker half
+        // detours Thinker's own Path_zoc_path instead)
+        if (!thinker && memcmp(At(kVA_ZocPath), kZocPathPrologue, sizeof kZocPathPrologue) == 0 && IsCallTo(0x59A937, kVA_ZocPath) &&
+            IsCallTo(0x59AF1A, kVA_ZocPath) && IsCallTo(0x59B45F, kVA_ZocPath) && IsCallTo(0x59B7B1, kVA_ZocPath)) {
+            g_zocPathTramp = reinterpret_cast<FZocPath>(DetourEntryBytes(kVA_ZocPath, sizeof kZocPathPrologue, &HookZocPath));
+            g_zocPathOk = g_zocPathTramp != nullptr;
+        }
+        if (!thinker && !g_zocPathOk)
+            UimodLog("[uimod] aivis: Path::zoc_path byte check FAILED -> AI routes still avoid the zone of control of "
+                     "unseen hidden units the setting exempts\n");
+        // the ZOCMSG tutorial pointer (both halves: Thinker's order_veh calls the engine's quick_zoc): entry-detoured
+        // over its 6-byte prologue, the engine order_veh's two calls checked when the engine's order_veh runs
+        if (memcmp(At(kVA_QuickZoc), kQuickZocPrologue, sizeof kQuickZocPrologue) == 0 &&
+            (thinker || (IsCallTo(0x5969B7, kVA_QuickZoc) && IsCallTo(0x5969D2, kVA_QuickZoc)))) {
+            g_quickZocTramp = reinterpret_cast<FQuickZoc>(DetourEntryBytes(kVA_QuickZoc, sizeof kQuickZocPrologue, &HookQuickZoc));
+            g_quickZocOk = g_quickZocTramp != nullptr;
+        }
+        if (!g_quickZocOk)
+            UimodLog("[uimod] aivis: quick_zoc byte check FAILED -> the zone-of-control tutorial may point at an unseen "
+                     "cloaked unit\n");
+        UimodDbg(thinker
+                     ? (onPin ? "[uimod] aivis: zone of control: the engine primitives' half of the hidden-unit exemptions is in; they "
+                                "are in force only with the Thinker half's (its lines say whether Thinker's own zoc_*, "
+                                "order_veh reveal and Path_zoc_path are detoured)\n"
+                              : "[uimod] aivis: zone of control: the engine primitives are detoured, but no hidden-unit exemption is in "
+                                "force (not the supported Thinker build)\n")
+                     : g_zocRevealOk
+                     ? "[uimod] aivis: zone of control: unseen hidden units exert none on a human mover (any owner; host bit 9 "
+                       "in a network game); a refused move no longer reveals a stack of only such units; Path::zoc_path follows "
+                       "the AI rule\n"
+                     : "[uimod] aivis: zone of control: unseen hidden units exert none on a human mover (any owner; host bit 9 "
+                       "in a network game)\n");
+    }
+
     // net group: without it the filter stays OFF in network games (peers could not agree)
     // Both halves or neither: a send without the receive (or the reverse) would leave host and clients disagreeing.
     if (memcmp(At(kVA_MessageData), kMsgDataPrologue, sizeof kMsgDataPrologue) == 0 && HasSehPrologue(kVA_ProcessMessage)) {
@@ -2695,16 +3306,21 @@ void InstallAiVisibility()
     }
     if (!g_netOk) UimodLog("[uimod] aivis: message_data / NetDaemon_process_message byte check FAILED -> no net carrier\n");
 
-    char s[640];                             // worst case over every branch: 512 chars incl. the newline, + NUL (2026-11-24)
+    char s[768];                             // at most 599 chars incl. the newline, + NUL (each field's longest text together)
     _snprintf_s(s, sizeof s, _TRUNCATE,
                 "[uimod] aivis: AI perception filter installed (128 sites%s; paths %s; diplomacy %s; airdrop diversion %s; "
                 "hidden units exert no ZOC until seen %s; net carrier %s; setting %s)\n",
                 thinker ? "; bump + Thinker's planner: see the thinker lines -- under Thinker the filter and the settings "
                           "nested under it are in force only when that half installs" : " + bump",
-                pathOk ? "on" : "OFF", diploOk ? "on" : thinker ? "left to Thinker" : "OFF",
-                thinker ? "left to the Thinker half (its own line says whether Thinker's entry was detoured)"
+                onPin ? "left to the Thinker half (its route-finder line says whether the human route fix is on)"
+                      : thinker ? "OFF, the human route fix is OFF (not the supported Thinker build)"
+                                : (pathOk ? "on" : "OFF, the human route fix is OFF"),
+                diploOk ? "on" : thinker ? "left to Thinker" : "OFF",
+                onPin ? "left to the Thinker half (on only if its line says Thinker's entry was detoured)"
+                      : thinker ? "OFF (not the supported Thinker build)"
                         : (g_airdropOk ? (g_airdropOn ? "on" : "installed, setting off") : "OFF"),
-                g_zocOk ? (thinker ? "on (engine primitives; Thinker's own ports: see the thinker line)" : "on")
+                g_zocOk ? (onPin ? "on only if the thinker line says Thinker's own ports are detoured too"
+                                 : thinker ? "OFF (not the supported Thinker build)" : "on")
                         : (g_zocAnyTramp ? "PARTIAL (see the zoc_* line)" : "OFF"),
                 g_netOk ? "on" : "OFF -> disabled in network games", g_local ? "on" : "off");
     UimodLog(s);
@@ -2724,7 +3340,7 @@ void AiVisStatsPoll()
 {
     NetSyncFlush();                     // the network sync lines (netsync.cpp) buffered since the last write
     if (!g_curTurn) return;
-    g_stats.Poll(*g_curTurn, Rd<int>(kVA_GameHaltedStat) != 0, OpenNow, InForceState);
+    g_stats.Poll(*g_curTurn, Rd<int>(kVA_GameHaltedStat) != 0, OpenNow, StateNow);
     WriteStats();
 }
 
@@ -2766,38 +3382,62 @@ void  AiVisAirdropSetNext(void* next)
     g_airdropOk = next != nullptr;
 }
 
-// ---- 1.0.1 groups, for the Thinker halves (thinkeraivis.cpp) -------------------------------------------------------
-int   AiVisBombardScan(int stack, int type, int a3, int a4, int a5, int actor, void* next)
-{
-    return BombardScan(stack, type, a3, a4, a5, actor, reinterpret_cast<FStackCk>(next));
-}
-void  AiVisDuelRecord(int veh) { DuelRecord(veh); }
+// ---- 1.0.1 groups, for the Thinker half (thinkeraivis.cpp: fixes 2, 3 and 4; fix 1 is Thinker's own there) ----------
+int   AiVisBombardPass(int stack, int actor, int owner) { return BombardPass(stack, actor, owner); }
 bool  AiVisDuelActive() { return DuelActive(); }
-int   AiVisDuelRun(int veh, int offset, int a3, int a4, int a5, void* next)
+// The debug counter at Thinker's counter-battery call (plan item 2): a call for a filtered AI firer whose target stack
+// it has never seen. Counted only while bit 6 is in force (plan item A4): then fix 2's scan passes such a stack by
+// before the call, so a count is a leak. Elsewhere -- under Thinker without the duel group bit 6 is off -- Thinker's own
+// rule may pick such a stack by design, and nothing is counted (the status line says so). In the kPillage column, the
+// 1.0.0 refusal's (that refusal stays stood down); nothing reads it back.
+void  AiVisDuelWatchT(int veh, int offset, const int* tableX, const int* tableY, int count)
 {
-    return DuelRun(veh, offset, a3, a4, a5, reinterpret_cast<FFight5>(next), true);
+    if (veh < 0 || veh >= Rd<int>(kVA_VehCount) || offset <= 0 || offset >= count) return;
+    if (!BombAiActive()) return;
+    const int f = VehFaction(veh);
+    if (!AiVisFactionFiltered(f)) return;
+    const int tx = WrapMapX(*reinterpret_cast<const int16_t*>(Veh(veh) + kVehX) + tableX[offset]);
+    const int ty = *reinterpret_cast<const int16_t*>(Veh(veh) + kVehY) + tableY[offset];
+    if (TileHidden(tx, ty, f)) Stat(f, aivisstats::kPillage);
+}
+int   AiVisDuelRun(int veh, int offset, int a3, int a4, int a5, void* next, void* vehSkip, const int* tableX,
+                   const int* tableY, int count)
+{
+    const DuelThinker t = { tableX, tableY, count, reinterpret_cast<FVeh1>(vehSkip) };
+    return DuelRun(veh, offset, a3, a4, a5, reinterpret_cast<FFight5>(next), &t);
 }
 int   AiVisAskHasty(int atk, int f, int local, int ctype, int movesLeft, int defUnit)
 {
     return AskHastyCore(atk, f, local, ctype, movesLeft, defUnit);
 }
 int*  AiVisAskHastyMark() { return &g_askHasty; }
+bool  AiVisAskTablesOk() { return AskTablesOk(); }
+void  AiVisAskTargetSet(int veh, int offset, int table, int saved[2])
+{
+    saved[0] = g_askTx; saved[1] = g_askTy;
+    AskTargetSet(veh, offset, table);
+}
+void  AiVisAskTargetRestore(const int saved[2]) { g_askTx = saved[0]; g_askTy = saved[1]; }
 void  AiVisSetThinkerGroups(bool reveal, bool bombard, bool duel, bool ask)
 {
     g_revealOk = reveal;
     g_bombardOk = bombard;
     g_duelOk = duel;
     g_askOk = ask;
-    if ((ask || duel) && !g_duelFileOk) g_duelFileOk = BuildDuelFile();   // DUELHASTY + the DUELFIRE ticker
+    // uimod_duel.txt (DUELHASTY + the DUELFIRE ticker) belongs to the repaired duel: written only when it installed
+    if (duel && !g_duelFileOk) g_duelFileOk = BuildDuelFile();
     if (ask && duel && !g_duelFileOk)
         UimodLog("[uimod] thinker: uimod_duel.txt could not be written -> the bombard's hasty duel is fought unasked\n");
-    char s[256];
+    char s[400];
     // under Thinker fix 1 is not installed (owner 2026-11-24): the combat reveal is Thinker's own, never a failure.
-    // Called on every Thinker path (the pinned build's install, and every stand-down with all four false), so it names
-    // no build.
-    _snprintf_s(s, sizeof s, _TRUNCATE, "[uimod] thinker: 1.0.1 groups under Thinker: combat reveal %s, bombard scan %s, duel %s, hasty ask %s\n",
-                reveal ? "on" : "Thinker's own (not installed under Thinker)", bombard ? "on" : "OFF", duel ? "on" : "OFF",
-                ask ? "on" : "OFF");
+    // Fixes 2 and 3 are back on the pinned 5.6.2 (owner 2026-12-23); OFF there means their checks or writes failed
+    // (thinkeraivis.cpp says which), or another Thinker build. Called on every Thinker path, so it names no build.
+    _snprintf_s(s, sizeof s, _TRUNCATE, "[uimod] thinker: 1.0.1 groups under Thinker: combat reveal %s, bombard scan %s "
+                "(AI firers: %s), duel %s, hasty ask %s\n",
+                reveal ? "on" : "Thinker's own (not installed under Thinker)", bombard ? "on" : "OFF",
+                !bombard ? "OFF" : duel ? "on (single player and network games)"
+                                        : "OFF (it needs the duel group)",
+                duel ? "on" : "OFF", ask ? "on" : "OFF");
     UimodLog(s);
 }
 

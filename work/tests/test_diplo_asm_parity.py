@@ -758,9 +758,10 @@ def _saveunder_world(g, big=0, seeds=None):
             e.uc.mem_map(base, size)
         except Exception:  # noqa: BLE001
             pass
-    # tiny seed world: gap column x [16..36), rows [0..12)
-    e.seeds(seeds or {"D80": (2, 4, 16, 60), "D90": (36, 4, 58, 60), "DB0": (16, 10, 36, 60),
+    # tiny seed world: column x [15..36) (DB0.left = the bezel's x), rows [0..12) (the canvas height, stored negative)
+    e.seeds(seeds or {"D80": (2, 4, 16, 60), "D90": (36, 4, 58, 60), "DB0": (15, 8, 36, 60),
                       "DC0": (14, 2, 40, 44), "A8C": (40, 40, 50, 50), "A9C": (50, 40, 58, 50)})
+    e.w32(AD.CANVAS_H, -12)
     e.w32(AD.CANVAS_DATA, CV_DATA)
     e.w32(AD.CANVAS_STRIDE, CR_STRIDE)
     e.w32(AD.G_BIG, big)
@@ -785,7 +786,7 @@ def test_saveunder_snapshot():
     e.run("t_cr_snap", regs={"ecx": AD.TW + 0xA14}, stack=[RET_SITE, 1], extra_landing=(AD.ONMODE,))
     assert e.stopped_at == AD.ONMODE and e.reg("esp") == e.sp_in
     buf, L, Rr, B, armed = _cells(e)
-    # v4: L = D80.right - 1 (the D80 right frame column the 1:1 centre sprite overwrites)
+    # v5: the law scaling_laws.console_save_under_rect -- [DB0.left, D90.left) x [0, canvas height)
     assert (buf, L, Rr, B, armed) == (CV_BUF, 15, 36, 12, 1)
     for y in range(12):     # buffer holds canvas rows [L..R) x [0..B)
         row = bytes(e.uc.mem_read(CV_BUF + y * 21, 21))

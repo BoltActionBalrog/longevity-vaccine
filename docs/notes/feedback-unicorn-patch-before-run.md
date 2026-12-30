@@ -22,5 +22,5 @@ survive. `image_emu` `Emu.call` runs uncounted (`count=0`) by default; a call wi
 instruction-count hook, and the next UNCOUNTED `emu_start` removes it and drops every translation. So a late patch
 does execute when an uncounted call follows a counted one, and is ignored otherwise. `uc.ctl_flush_tb()` after the
 write makes it certain either way. **How to apply:** before telling anyone "this late patch never runs", replicate
-their exact call ORDER including which calls are counted (I told a contributor his test "should fail here" from a
+their exact call ORDER including which calls are counted (I told a contributor their test "should fail here" from a
 replication in a different order, and it was wrong: (a private note)).

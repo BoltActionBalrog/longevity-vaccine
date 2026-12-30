@@ -13,10 +13,19 @@
 # LONGEVITY_REQUIRE_E2E=1, so a missing end-to-end prerequisite fails instead of skipping silently.
 #
 # Cost: the guards are ~0.05s and always run (serially: a named file this cheap starts no xdist workers). The
-# full sweep (~1.5 min on 64 xdist workers) runs only when a staged file can
-# actually change scaling behaviour.
+# full sweep (~7-10 min on at most 8 xdist workers, under the machine-wide run lock) runs only when a staged
+# file can actually change scaling behaviour.
 
 set -e
+
+# The machine is shared with another project (owner, 2026-12-24): the sweep never takes more than 8 xdist
+# workers (xdist_sched.XDIST_WORKERS, run_lock.MAX_WORKERS), whatever the branch's own default says (an older
+# branch may still say 16 or 64). An explicit SMACX_XDIST_WORKERS of 8 or less is kept.
+case "$SMACX_XDIST_WORKERS" in
+    ''|*[!0-9]*) SMACX_XDIST_WORKERS=8 ;;
+    *) [ "$SMACX_XDIST_WORKERS" -le 8 ] || SMACX_XDIST_WORKERS=8 ;;
+esac
+export SMACX_XDIST_WORKERS
 
 if [ -n "$SKIP_SCALING_TESTS" ]; then
     echo "pre-commit: SKIP_SCALING_TESTS set - scaling laws NOT verified" >&2
@@ -60,7 +69,7 @@ $PY -m pytest test_scaling_law_guards.py -q -p no:cacheprovider -p no:faulthandl
 }
 
 if [ -n "$touches_scaling" ]; then
-    echo "pre-commit: staged files touch scaling - running the full sweep (~1.5 min, parallel)..."
+    echo "pre-commit: staged files touch scaling - running the full sweep (at most $SMACX_XDIST_WORKERS workers)..."
     $PY -m pytest -k scaling -q -p no:cacheprovider -p no:faulthandler >/dev/null || {
         echo "" >&2
         echo "pre-commit: SCALING SWEEP FAILED. Run:" >&2

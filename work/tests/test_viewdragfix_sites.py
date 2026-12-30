@@ -65,7 +65,7 @@ def test_modernctl_anchors_untouched():
     assert SITE + 5 <= 0x50F296
 
 
-def test_nothing_else_patches_go_timer(loaded, need_local):
+def test_nothing_else_patches_go_timer(loaded, need_local, thinker_clone):
     for s in loaded["sites"]:
         va, ln = s.get("virtual_addr"), s.get("length")
         if va is not None and ln:

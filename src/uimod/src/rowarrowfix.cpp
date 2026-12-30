@@ -18,9 +18,15 @@
 // leave, hides the three row arrows through their own hide (FlatButton vtbl+8 0x406860 -> Win_hide), then runs the
 // engine's handler unchanged. Byte-checked (slot value, handler prologue, FlatButton hide slot); each button's vtable
 // is checked before the call. Works on the unpatched and the PRACX exe alike (no cave, no patcher artifact).
+//
+// THINKER 5.6.2 carries the same fix: it runs its own BaseWin_on_status (the slot holds its function), which hides
+// the same three buttons through the same call before the slide-out (basewin.cpp, "Fix: hide unit row scroll arrows
+// when leaving BaseWin"). Ours then stands down -- one fix, not two (owner ruling "same bug: yield"; the yield is
+// final only after the owner's visual check) -- and the log says whose fix is in force instead of a failure.
 
 #include "rowarrowfix.h"
-#include "thinkercompat.h"   // ThinkerChainWitness: the chained base-screen sites report at the leave
+#include "thinkercompat.h"   // ThinkerChainWitness: the chained base-screen sites report at the leave; ThinkerRange
+#include "thinkerversion.h"  // ThinkerOnPin
 #include "uimodlog.h"
 
 #include <windows.h>
@@ -83,17 +89,30 @@ void InstallRowArrowFix()
 {
     uintptr_t* slot = reinterpret_cast<uintptr_t*>(At(kVA_BaseIfaceOnStatusSlot));
     const uintptr_t flatHide = *reinterpret_cast<const uintptr_t*>(At(kVA_FlatButtonVtbl + 8));
+    uintptr_t tlo = 0, thi = 0;
+    if (ThinkerRange(&tlo, &thi) && *slot >= tlo && *slot < thi) {
+        // Thinker's own handler is in the slot: nothing of ours is wrapped around it
+        if (ThinkerOnPin())
+            UimodLog("[uimod] rowarrowfix: Thinker's fix in force (its own base screen handler hides the unit-row arrows when "
+                     "it hands over the console) -> ours is not installed\n");
+        else
+            UimodLog("[uimod] rowarrowfix: the base screen handler belongs to a Thinker Mod build this version was not "
+                     "measured against -> the unit-row arrow fix is not installed (whether that build hides the arrows is "
+                     "not known)\n");
+        ThinkerChainWitnessUnavailable(true);
+        return;
+    }
     if (*slot != reinterpret_cast<uintptr_t>(At(kVA_BaseWinOnStatus)) ||
         memcmp(At(kVA_BaseWinOnStatus), kOnStatusPrologue, sizeof kOnStatusPrologue) != 0 ||
         flatHide != reinterpret_cast<uintptr_t>(At(kVA_FlatButtonHide))) {
         UimodLog("[uimod] rowarrowfix: base screen handler bytes differ -> the unit-row arrow fix is not installed\n");
-        ThinkerChainWitnessUnavailable();
+        ThinkerChainWitnessUnavailable(false);
         return;
     }
     DWORD old;
     if (!VirtualProtect(slot, sizeof *slot, PAGE_READWRITE, &old)) {
         UimodLog("[uimod] rowarrowfix: VirtualProtect failed -> the unit-row arrow fix is not installed\n");
-        ThinkerChainWitnessUnavailable();
+        ThinkerChainWitnessUnavailable(false);
         return;
     }
     g_origOnStatus = reinterpret_cast<FOnStatus>(*slot);

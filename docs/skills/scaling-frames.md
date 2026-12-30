@@ -13,7 +13,7 @@ levers — don't conflate them.
 ## ⚠ READ FIRST — three laws that are non-obvious and get silently regressed
 
 The arithmetic below lives in `work\scripts\scaling_laws.py` and is swept by
-`work\tests\test_scaling_laws.py` (5,200+ assertions, no game launch, <25s).
+`work\tests\test_scaling_laws.py` (8,800+ tests, no game launch, about a minute serial).
 **That module is the source of truth**; the Frida hooks and cave thunks are ports of it.
 Changing frame arithmetic without running that sweep is how the 2-vs-3px stroke wobble,
 the corner-bevel weight, and the fractional-`g` banding each came back. See

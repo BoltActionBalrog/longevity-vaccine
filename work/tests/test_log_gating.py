@@ -61,6 +61,9 @@ JUDGED = {
         "off the pin: the reduced-mode decision",
     ("thinkerversion.cpp", "[uimod] thinker: dialog: app themed %d, theme active %d, com"):
         "the off-pin dialog's look, measured (thinker-ingame-checklist.md)",
+    ("thinkerport.cpp", "<kLine[port]>"):
+        "once a launch per port (three lines at most): the only sign in a player's log that a hook at the entry of "
+        "Thinker's OWN function ever ran, i.e. that the game calls the port on the thread the hooks act on",
     ("aivis.cpp", "[uimod] aivis: Thinker loaded -> the cloaked-transport cargo"): "a stand-down (5.6 checklist)",
     ("aivis.cpp", "[uimod] aivis: Thinker loaded -> the diplomacy half of the p"): "a stand-down (5.6 checklist)",
     ("init.cpp", "<codecLog>"): "the codec check: the OK line names the install folder; install.py reads its failures",
@@ -85,6 +88,9 @@ KEPT = {
     # failures, stand-downs, the group summaries, the two mask lines and the AiVisDebug tracers (g_debug: DebugLog
     # and AiVisDebug) (<s>); the stats writer (<line>) runs only with g_curTurn set, i.e. DebugLog=1
     "aivis.cpp": {
+        # the client's line for a host bit 7 / 8 its own Thinker-half install could not run (netsync_core.h
+        # IgnoredHostArtyBits): counter-fire may then resolve differently from the host -- support needs it
+        '<ign>': 1,
         '<line>': 1,
         '<r>': 1,
         '<s>': 10,
@@ -92,12 +98,16 @@ KEPT = {
         '[uimod] aivis dbg: spot_all site check FAILED -> no spotting': 1,
         '[uimod] aivis dbg: spot_all tracer armed\\n': 1,
         '[uimod] aivis: GETOUT byte check FAILED -> no \\"withdraw und': 1,
+        '[uimod] aivis: Path::zoc_path byte check FAILED -> AI routes': 1,
+        "[uimod] aivis: order_veh's failed-move reveal byte check FAI": 1,
+        '[uimod] aivis: quick_zoc byte check FAILED -> the zone-of-co': 1,
         '[uimod] aivis: Thinker loaded -> the cloaked-transport cargo': 1,
         '[uimod] aivis: Thinker loaded -> the diplomacy half of the p': 1,
         '[uimod] aivis: action_airdrop entry byte check FAILED -> a d': 1,
         "[uimod] aivis: action_airdrop entry is neither the engine's ": 1,
         '[uimod] aivis: action_airdrop trampoline alloc failed -> air': 1,
         '[uimod] aivis: action_arty / battle_fight_2 check FAILED -> ': 1,
+        "[uimod] aivis: order_veh's zone-of-control reveal byte check": 1,
         '[uimod] aivis: action_destroy scan byte check FAILED -> the ': 1,
         '[uimod] aivis: battle_fight_2 branch-split byte check FAILED': 1,
         '[uimod] aivis: bombard duel: a code WRITE failed after the b': 1,
@@ -106,9 +116,10 @@ KEPT = {
         '[uimod] aivis: diplomacy byte check FAILED -> withdrawal dem': 1,
         '[uimod] aivis: hasty ask: a code WRITE failed after the byte': 1,
         '[uimod] aivis: message_data / NetDaemon_process_message byte': 1,
-        '[uimod] aivis: pathfinder byte check FAILED -> AI routes wil': 1,
+        '[uimod] aivis: pathfinder byte check FAILED -> the human rou': 1,
         '[uimod] aivis: spot_all sensor-site byte check FAILED -> Sur': 1,
         '[uimod] aivis: spot_all stack-count byte check FAILED -> clo': 1,
+        '[uimod] aivis: the human route fix is OFF too (it installs a': 1,
         '[uimod] aivis: the bombard duel stays as in the base game (s': 1,
         '[uimod] aivis: trampoline alloc failed -> AI perception filt': 1,
         '[uimod] aivis: veh_draw tail byte check FAILED -> no spotted': 1,
@@ -172,21 +183,28 @@ KEPT = {
         '<buf>': 1,
         '[uimod] hudmovesfix: VirtualProtect failed -> HUD moves fix ': 1,
         "[uimod] hudmovesfix: action()'s entry is not the engine's an": 1,
-        '[uimod] hudmovesfix: the HUD unit panel repaints when a go-t': 1,
+        '[uimod] hudmovesfix: the HUD unit panel repaints when a go-t': 2,   # both give-ups / the one Thinker leaves to us
         '[uimod] hudmovesfix: unexpected bytes in action_go_to / Cons': 1,
+        # under a Thinker that runs its own Console_veh_turn / action(): which give-up repaints are NOT in force
+        '[uimod] hudmovesfix: another Thinker Mod build runs its own ': 1,
     },
     # the install line and its failures
     "hudsync.cpp": {
+        '<buf>': 1,                          # Logf: the two "not hooked (cause)" lines below carry the cause met
         '[uimod] hudsync: VirtualProtect failed -> HUD unit-panel syn': 1,
         '[uimod] hudsync: VirtualProtect failed on Console_human_turn': 1,
-        '[uimod] hudsync: the HUD unit panel follows the unit awaitin': 1,
+        # a Thinker that runs its own function and is not hooked there: the fix is not in force
+        '[uimod] hudsync: Thinker runs its own Console_human_turn and': 1,
+        '[uimod] hudsync: Thinker runs its own Console_veh_turn and i': 1,
+        '[uimod] hudsync: the HUD unit panel follows the unit awaitin': 2,   # the engine's entry / Thinker's own
         '[uimod] hudsync: unexpected bytes in Console_human_turn -> a': 1,
         '[uimod] hudsync: unexpected bytes in Console_veh_turn / Stat': 1,
     },
     # the version, PreInit, DPI, ghosting, PRACX mode, the movie hook, the codec check; the shared helpers (<msg>,
-    # <s>)
+    # <s>). The two <msg> are DPI lines built with who set the awareness first (Thinker's setting named)
     "init.cpp": {
         '<codecLog>': 2,
+        '<msg>': 2,
         '[uimod] DPI: SetProcessDPIAware unavailable\\n': 1,
         '[uimod] DPI: [UIMod] DpiAware=0 -> left to Windows\\n': 1,
         '[uimod] DPI: process set system-DPI-aware\\n': 1,
@@ -259,9 +277,14 @@ KEPT = {
     },
     # the install line and its failures
     "modernctl.cpp": {
-        '<m>': 1,
+        '<buf>': 1,                          # Logf
+        '<m>': 2,                            # the camera's byte-check failure: the engine's sites / under Thinker
         '<msg>': 1,
         '[uimod] modernctl: Console_editor_paints byte check FAILED @': 1,
+        # a Thinker that runs its own MapWin_set_center and is not hooked there: what is not in force, and why
+        # (the hover line's stand-aside; the camera options)
+        '[uimod] modernctl: Thinker runs its own MapWin_set_center an': 2,
+        '[uimod] modernctl: camera install FAILED: Windows refused a ': 1,
         '[uimod] modernctl: PRACX drag sites unavailable -> Right-Cli': 1,
         '[uimod] modernctl: Shift-branch byte check FAILED @0x46EF8A ': 1,
         '[uimod] modernctl: byte check FAILED (MapWin_click 0x46E36D/': 1,
@@ -321,9 +344,14 @@ KEPT = {
     # the install line and its failures
     "praxdrag.cpp": {
         '[uimod] praxdrag: VirtualProtect failed -> drag button left ': 1,
+        '[uimod] praxdrag: VirtualProtect failed -> edge scroll may f': 1,
         "[uimod] praxdrag: bound to PRACX's drag-scroll sites\\n": 1,
         '[uimod] praxdrag: no PRACX -> map drag button not configurab': 1,
+        '[uimod] praxdrag: no raw mouse input -> in a window the map ': 1,
         '[uimod] praxdrag: prax.dll byte check FAILED -> map drag but': 1,
+        '[uimod] praxdrag: prax.dll edge-scroll byte check FAILED -> ': 1,
+        "[uimod] praxdrag: Wine -> PRACX's edge-scroll loop pumps mes": 1,
+        '[uimod] praxdrag: Wine -> edge-scroll loop pumps messages; w': 1,
     },
     # install / stand-downs; the layout faults (<msg>, in a `fault || DebugLog` block); the helper (<s>)
     "prefs.cpp": {
@@ -367,6 +395,9 @@ KEPT = {
     "rowarrowfix.cpp": {
         '[uimod] rowarrowfix: VirtualProtect failed -> the unit-row a': 1,
         '[uimod] rowarrowfix: base screen handler bytes differ -> the': 1,
+        # Thinker's own handler is in the slot: whose fix is in force (the pinned build), or that it is not known
+        "[uimod] rowarrowfix: Thinker's fix in force (its own base sc": 1,
+        '[uimod] rowarrowfix: the base screen handler belongs to a Th': 1,
         "[uimod] rowarrowfix: installed (the base screen's unit-row a": 1,
     },
     # the install line and its failures
@@ -378,17 +409,39 @@ KEPT = {
     # the install line and its failures
     "techwin.cpp": {
         '[uimod] techwin: breakthrough text boxes open at the top (3 ': 1,
+        # Thinker's own calls sit at the three sites: whose fix is in force (the pinned build), or that it is not known
+        "[uimod] techwin: Thinker's fix in force (its own calls at th": 1,
+        '[uimod] techwin: the 3 breakthrough-window sites call into a': 1,
         '[uimod] techwin: unexpected bytes at the breakthrough-window': 1,
     },
     # the Thinker half's pin and failures, its summary; <kOff> and the sync line behind NetSyncOn
     "thinkeraivis.cpp": {
         '<s>': 1,
         '[uimod] thinker: %s does not hold the expected ': 1,
+        # fixes 2..4's byte checks and a write that failed after them (5.6.2 on: fixes 2 and 3 back, PR 18's design)
         '[uimod] thinker: 1.0.1 byte checks: bombard scan %s, duel %s': 1,
+        '[uimod] thinker: 1.0.1 groups: a code WRITE failed after the': 1,
         '[uimod] thinker: AI perception filter ported into thinker.dl': 1,
         '[uimod] thinker: action_airdrop detour failed -> airdrop div': 1,
         '[uimod] thinker: not the supported Thinker Mod build -> the ': 1,
+        "[uimod] thinker: order_veh's zone-of-control reveal does not": 1,
+        "[uimod] thinker: order_veh's failed-move reveal does not hol": 1,
         '[uimod] thinker: order_veh detour failed -> the AI perceptio': 1,
+        "[uimod] thinker: route-finder (Thinker's own Path_find / Pat": 1,
+        '[uimod] thinker: route-finder zone of control (Path_zoc_path': 1,
+        # the one OFF line, for every state without the route stubs: it says what a go-to AND an AI's routes then do
+        # (test_thinker_route_exec.py holds its text)
+        '[uimod] thinker: route-finder: the human route fix is OFF fo': 1,
+        # the single-player attack flags (owner 2026-12-24): on, or the one OFF line (AttackFlagsOff), which says what
+        # an automated unit's first attack after a load then does
+        "[uimod] thinker: mod_enemy_veh's attack flags: NOT set in si": 1,
+        "[uimod] thinker: mod_enemy_veh's attack flags: set in single": 1,
+        # (RouteFixOff's reasons, and AttackFlagsOff's: a write failed, once each; the two states before both,
+        # through ThinkerOwnFixesOff, which hands its reason to each)
+        'a write failed': 2,
+        '<why>': 2,
+        'not the supported Thinker Mod build': 2,
+        'thinker.dll could not be read': 1,
         "[uimod] thinker: the AI perception filter's engine half is n": 1,
         '[uimod] thinker: thinker.dll (stamp 0x%08X, image 0x%X) is n': 1,
         '[uimod] thinker: zoc_* detour failed after %d of 3 (zoc_any ': 1,
@@ -416,10 +469,22 @@ KEPT = {
         '[uimod] thinker: base-screen font decision: %s (Thinker: %s)': 1,
         '[uimod] thinker: base-screen font decision: the supported bu': 1,
         '[uimod] thinker: developer setting DevAssumeThinkerBaseText=': 1,
+        # the slide rails under a Thinker that runs its own base screen handler: each way they are not in force
+        '[uimod] thinker: slide rails NOT restored: %s -> the base sc': 1,
+        '[uimod] thinker: slide rails NOT restored: this Thinker Mod ': 1,
+        '[uimod] thinker: slide rails: %s @ 0x%08X or its thunk is no': 1,
         '[uimod] thinker: undo @ 0x%08X: not a call (%02X) -> left al': 1,
         "[uimod] thinker: undo @ 0x%08X: write failed -> Thinker's ca": 1,
+        '[uimod] thinker: witness unavailable under this Thinker buil': 1,
         "[uimod] thinker: witness unavailable: the base screen's leav": 1,
         '[uimod] thinker: witness: %s has not run during an enlarged ': 1,
+    },
+    # the one state it cannot continue from (a return through its exit stub with no call on record), before it ends
+    # the game; and each port's first run
+    "thinkerport.cpp": {
+        # the first run of each port's entry hook (JUDGED): FirstRunLine's three lines, one per port per launch
+        '<kLine[port]>': 1,
+        '[uimod] thinkerport: a Thinker function returned through a h': 1,
     },
     # the install line and its failures
     "thinkertext.cpp": {
@@ -528,6 +593,8 @@ KEPT = {
         'the update carries a Thinker step: have \\"%s\\", offered \\"%s': 1,
         'the updater could not be started': 1,
         'turn-begin hook armed (3 control_turn call sites; Console_hu': 1,
+        # a Thinker that runs its own Console_human_turn and is not hooked there: turns it starts are not seen
+        "turn-begin hook armed at Console_human_turn's ENGINE entry o": 1,
         "turn-begin hook: neither Console_human_turn's entry nor call": 1,
         "turn-begin hook: the write to Console_human_turn's entry fai": 1,
         'update declined this launch -> pack offers deferred to the n': 1,

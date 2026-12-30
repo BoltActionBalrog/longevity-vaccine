@@ -5,7 +5,8 @@ What Windows 7 changes: it has no xaudio2_9.dll, so the SDK's inline XAudio2Crea
 and every movie played silent. The backend now loads the system DLL by full path and, when it is
 not there, plays through winmm waveOut. This machine has XAudio2, so the Windows 7 path is walked
 by pointing the loader at a file that does not exist (`no-xaudio2`): the forced-path test the
-fix was asked for. Each test is one short harness run; the exe is built once per run.
+fix was asked for. Each test is one short harness run; the exe is built once per run. The runs that play (silence,
+through the real device) are skipped under LV_NO_WINDOW_TESTS=1 (no_window.py).
 """
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ import pytest
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import cpp_harness  # noqa: E402
+import no_window  # noqa: E402
 
 HARNESS = HERE / "movie_audio" / "audio_harness.cpp"
 HEADER = HERE.parent.parent / "src" / "uimod" / "src" / "movieaudio.h"
@@ -31,6 +33,8 @@ def exe() -> pathlib.Path:
 
 
 def _run(exe: pathlib.Path, *args: str) -> dict:
+    if args[0] in ("play", "abuse"):                   # (parse, ini and probe open no device)
+        no_window.skip_if_on("plays silent buffers through the audio device")
     p = subprocess.run([str(exe), *args], capture_output=True, text=True, timeout=60)
     assert p.returncode == 0, f"{args}: exit {p.returncode}\n{p.stdout}{p.stderr}"
     out = p.stdout.strip()

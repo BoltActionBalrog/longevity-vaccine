@@ -158,7 +158,8 @@ def server(tls_cert, monkeypatch):
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.load_cert_chain(str(cert), str(key))
     srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    # poll_interval: shutdown() blocks until the serve loop's next poll (0.5 s by default)
+    threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
     # The ONLY concession to testing, and it is an environment variable OpenSSL already defines.
     monkeypatch.setenv("SSL_CERT_FILE", str(cert))
     srv.url = lambda name: f"https://127.0.0.1:{srv.server_address[1]}/{name}"

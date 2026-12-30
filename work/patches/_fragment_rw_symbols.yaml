@@ -118,6 +118,8 @@
   t_slide_rail_a2:               { cave: pcave2, offset: 0x3f80 }   # rw_scale_kinds (80B)
   t_slide_rail_s1:               { cave: pcave2, offset: 0x2020 }   # rw_scale_kinds (50B)
   t_slide_rail_s2:               { cave: pcave2, offset: 0x5b50 }   # rw_scale_kinds (55B)
+  t_slide_cover_s:               { cave: pcave2, offset: 0x1fc0 }   # rw_scale_kinds (26B)
+  t_slide_cover_h:               { cave: pcave2, offset: 0x1fe0 }   # rw_scale_kinds (26B)
   t_rw_sbarrows:                 { cave: pcave2, offset: 0xc980 }   # rw_scale_kinds (128B)
   t_rwk_con_title_add:           { cave: pcave2, offset: 0x30300 }   # rw_scale_kinds (29B)
   t_rwk_con_title_mov:           { cave: pcave2, offset: 0x30320 }   # rw_scale_kinds (29B)

@@ -19,7 +19,7 @@ import thinker_overlap as T  # noqa: E402
 
 
 @pytest.fixture(scope="module")
-def generated(need_local, bak_path, patches_path) -> str:
+def generated(need_local, bak_path, patches_path, thinker_clone) -> str:
     need_local(T.THINKER_SRC / "patch.cpp", "the Thinker source clone (refs/thinker)")
     return G.build(patches_path, bak_path, T.THINKER_SRC)
 
@@ -69,7 +69,7 @@ def test_every_site_names_its_group_and_every_code_site_its_destinations(generat
 
 
 @pytest.fixture(scope="module")
-def thinker_spans(need_local, bak_path) -> tuple[list[int], list[int], int]:
+def thinker_spans(need_local, bak_path, thinker_clone) -> tuple[list[int], list[int], int]:
     """Every byte span Thinker can write in reduced mode, sorted by start: (starts, ends, widest span). Built ONCE --
     asking _thinker_windows per site rescans all ~8000 writes for each of ~1450 sites (183 s serial)."""
     need_local(T.THINKER_SRC / "patch.cpp", "the Thinker source clone (refs/thinker)")

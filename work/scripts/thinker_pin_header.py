@@ -32,6 +32,19 @@ HEADER = ROOT / "src" / "uimod" / "src" / "thinker_pin.h"
 REPIN = ROOT / "work" / "thinker-repin"
 
 
+#: the header's namespaces, one per source file of uimod's Thinker half (work\tests\thinker_pin_src.py NS)
+NAMESPACES = ("aivis", "text", "ports")
+#: namespaces uimod pinned first for a later build: a table without their keys gets no such namespace
+NS_SINCE = {"ports": "5.6.2"}
+NS_NOTE = {"ports": "Thinker's own ports of engine functions and its slide pointers (thinkerport.cpp)"}
+#: data tables the resolver reads from the release source (path.h) and checks against the DLL's own bytes: a string of
+#: signed decimal values, declared as `constexpr int name[N]` (a static_assert reads them)
+DATA_TABLES = {"aivis.kTableOffsetX", "aivis.kTableOffsetY", "aivis.kTableRange"}
+#: table values that are no thinker.dll offset (a re-pin's SHIFT test moves every other number): the data tables and
+#: the scan's clamp bound
+NOT_OFFSETS = DATA_TABLES | {"aivis.kMaxTableRange"}
+
+
 def table_path(version: str | None = None) -> Path:
     return REPIN / f"thinker_sites_v{version or V.THINKER_SUPPORTED_VERSION}.json"
 
@@ -112,9 +125,13 @@ def render(doc: dict, src_name: str) -> str:
         "struct Witness { uint32_t off; const char* hex; };",
         "",
     ]
-    for ns in ("aivis", "text"):
-        lines += [f"namespace {ns} {{", ""]
+    for ns in NAMESPACES:
         keys = [k for k in t if k.startswith(ns + ".")]
+        if not keys and ns in NS_SINCE:
+            continue                                   # a table from before uimod pinned this namespace
+        lines += [f"namespace {ns} {{", ""]
+        if ns in NS_NOTE:
+            lines += [f"// {NS_NOTE[ns]}", ""]
         for k in keys:
             v, rest = t[k], k.split(".", 1)[1]
             if k == "aivis.BytesAtT" or rest.startswith(("Stub", "replay.")):
@@ -132,7 +149,10 @@ def render(doc: dict, src_name: str) -> str:
                 lines.append("};")
                 continue
             n = nm[k]
-            if isinstance(v, str):
+            if k in DATA_TABLES:
+                xs = [int(x) for x in v.split()]
+                lines.append(f"constexpr int {n}[{len(xs)}] = {{ {', '.join(str(x) for x in xs)} }};")
+            elif isinstance(v, str):
                 lines.append(_barr(n, v, k))
             elif isinstance(v, list):
                 lines.append(f"const uint32_t {n}[{len(v)}] = {{ {', '.join(_hex(x) for x in v)} }};")

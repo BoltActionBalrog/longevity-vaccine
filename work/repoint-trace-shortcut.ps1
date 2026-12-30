@@ -34,7 +34,7 @@ if ($Hook -match '\.bat$') {
     $s.Arguments = ''
     $s.WorkingDirectory = $work
     $s.Description = 'SMACX current Frida trace (repoint via repoint-trace-shortcut.ps1)'
-    $s.IconLocation = 'D:\SmacxUi\tools\python\python.exe,0'
+    $s.IconLocation = "$(Join-Path $work '..\tools\python\python.exe'),0"
     $s.Save()
     "Repointed (legacy bat) $lnk -> $target"
     return
@@ -69,7 +69,7 @@ foreach ($label in $variants.Keys) {
     $s.Arguments = $args
     $s.WorkingDirectory = $work
     $s.Description = "SMACX current Frida trace$(if ($Pristine) {' (PRISTINE exe)'}): $hookName @ $res"
-    $s.IconLocation = 'D:\SmacxUi\tools\python\python.exe,0'
+    $s.IconLocation = "$(Join-Path $work '..\tools\python\python.exe'),0"
     $s.Save()
     "Repointed $lnk -> $runner $args"
 }

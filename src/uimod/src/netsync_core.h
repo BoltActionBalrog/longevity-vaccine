@@ -12,8 +12,8 @@
 // names its owner and its kind:
 //   units[o]   every field below of the units faction o owns (o = 0..7)
 //   parts      the same over all units, by group: pos (id, owner, unit, x, y, damage, morale, moves, home base),
-//              state (id, state word, flags word -- veh_action.cpp:3275's VSTATE_UNK_8 included), order (id, order,
-//              its four waypoints, waypoint count, patrol point, movement_turns (terraform progress), order_auto_type)
+//              state (id, state word less kStateLocal, flags word -- veh_action.cpp:3275's VSTATE_UNK_8 included),
+//              order (id, order, //              its four waypoints, waypoint count, patrol point, movement_turns (terraform progress), order_auto_type)
 //   vis[f]     which units faction f sees (the ids whose VEH visibility bit f is set)
 // and, at the FULL points only (start, checksum, end: a walk of the whole map costs more than a unit walk):
 //   map[f]     which tiles faction f has seen (MAP visibility bit f)
@@ -23,6 +23,13 @@
 // faction's own view (a human's bump discovery and synch_bit, 0x591E50, write only the moving player's machine).
 // Left out on purpose (local display or bookkeeping): the rotate angle, the iteration count, the status icon, the
 // probe fields, year_end_lurking and the stack links (their order is not part of the game state the rules read).
+// Also left out: state bit kStateLocal (0x4000000, Thinker's VSTATE_WORKING). The machine whose player activates a unit
+// sets it there alone (the main window's wait for input, Thinker gamewin.cpp:453; also veh_skip on a human's working
+// former, veh.cpp:2736), so every simultaneous-moves game differed on it, in step or not (harness 2026-12-23/24: both
+// machines agree with it left out; old two-PC logs without the mod show the same). The reader in Thinker's source,
+// veh_wake on a working former, acts on movement_turns (hashed in order, and it persists) and moves_spent (hashed in
+// pos, but zeroed at the next upkeep, so seen only at a point before it). The UNIT DUMP line keeps the raw word;
+// compare_net_logs.py ignores the bit there. Owner 2026-12-24: "Mask it."
 // Observation only: nothing here is read by any decision, written to a save or sent to another machine.
 #pragma once
 
@@ -38,6 +45,7 @@ constexpr int kVehSize = 0x34, kMapSize = 0x2C, kBaseSize = 0x134;
 constexpr int kVX = 0x00, kVY = 0x02, kVState = 0x04, kVFlags = 0x08, kVUnit = 0x0A, kVFaction = 0x0E, kVDamage = 0x10,
               kVOrder = 0x11, kVWpCount = 0x12, kVPatrol = 0x13, kVWpX = 0x14, kVWpY = 0x1C, kVMorale = 0x24,
               kVMoveTurns = 0x25, kVAutoType = 0x26, kVVis = 0x27, kVMoves = 0x28, kVHome = 0x2E;
+constexpr uint32_t kStateLocal = 0x4000000u;   // the per-machine state bit left out (see the header)
 constexpr int kMVis = 0x04, kMSeenItems = 0x10;
 constexpr int kBVis = 0x0A;
 
@@ -79,7 +87,7 @@ inline void HashPos(Hash* h, int id, const uint8_t* v)
 }
 inline void HashState(Hash* h, int id, const uint8_t* v)
 {
-    h->D(static_cast<uint32_t>(id)); h->D(U32(v + kVState)); h->W(U16(v + kVFlags));
+    h->D(static_cast<uint32_t>(id)); h->D(U32(v + kVState) & ~kStateLocal); h->W(U16(v + kVFlags));
 }
 inline void HashOrder(Hash* h, int id, const uint8_t* v)
 {
@@ -265,6 +273,40 @@ inline const char* BombardOutcome(int skip, int game, int kBombAiHidden, int kBo
     if (skip == kBombIneligible)  return game ? "passed (cannot take the shot: cannot_take_shot; the game alone would have picked it)"
                                               : "passed (cannot take the shot: cannot_take_shot; the game alone would have passed it too)";
     return "passed (unknown reason)";
+}
+
+// Under Thinker (5.6.1 on: aivis.cpp BombardPass, at the scan's stack_fix call) Thinker's own rule is not re-asked, so
+// the line has no "the game alone would have" part: the stack is passed by with its reason, or left to Thinker's rule.
+// Its reasons are the Thinker scan's own counter columns (passed_*): every stack passed by, not a changed answer.
+inline const char* BombardPassOutcome(int skip, int kPassAiHidden, int kPassHumanHidden, int kPassUnfit)
+{
+    if (skip < 0) return "seen (Thinker's own rule decides whether it answers the shot)";
+    if (skip == kPassAiHidden)    return "passed (hidden from the firer: passed_hidden_ai)";
+    if (skip == kPassHumanHidden) return "passed (hidden from the firer: passed_hidden_human)";
+    if (skip == kPassUnfit)       return "passed (cannot take the shot: passed_unfit)";
+    return "passed (unknown reason)";
+}
+
+// A client under Thinker that cannot run a host's counter-fire rule ignores the host's bit for it (a rule this machine
+// cannot run is never half-applied: NewRuleActive). The bits that can make a network game diverge are 6 (the AI firers'
+// bombard scan: it needs fix 2 and, under Thinker, fix 3's duel group) and 8 (the repaired duel); bit 7 (a human firer's
+// scan) runs on no network machine. Its one line, when the host's mask arrives with such a bit (aivis.cpp
+// PeekNextUpkeep), written into `out`; false when nothing is ignored or Thinker is not loaded. `half` = this machine's
+// Thinker half is installed; `bombAi` / `duel` = it can run bit 6 / bit 8 (BombAiNetInstalled, g_duelOk).
+inline bool IgnoredHostArtyBits(char* out, size_t n, uint32_t mask, bool thinker, bool half, bool bombAi, bool duel)
+{
+    if (!thinker) return false;
+    const bool b6 = (mask & (1u << 6)) && !bombAi, b8 = (mask & (1u << 8)) && !duel;
+    if (!b6 && !b8) return false;
+    const char* which = b6 && b8 ? "the AI firers' bombard scan (bit 6) and the repaired duel (bit 8)"
+                      : b6       ? "the AI firers' bombard scan (bit 6)"
+                                 : "the repaired duel (bit 8)";
+    const char* why = half ? "this machine's Thinker-half install of fixes 2 and 3 did not complete"
+                           : "this machine's Thinker half is not installed (not the supported Thinker build, or its checks "
+                             "failed)";
+    std::snprintf(out, n, "[uimod] aivis: the host has %s on, but %s (see the thinker lines): this machine ignores %s, so "
+                  "counter-fire may resolve differently from the host\n", which, why, b6 && b8 ? "them" : "it");
+    return true;
 }
 
 // ---- the per-turn event tally (one per kind: bombard orders, scan decisions, reveals) ---------------------------

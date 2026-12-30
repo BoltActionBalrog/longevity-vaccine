@@ -99,6 +99,7 @@ G_CR_BUF, G_CR_L, G_CR_R, G_CR_B = PCAVE2 + 0x12790, PCAVE2 + 0x12794, PCAVE2 + 
 IAT_VIRTUALALLOC = 0x00669134
 SEED_D80, SEED_D90, SEED_DB0 = 0x007AF5A0, 0x007AF5B0, 0x007AF5D0
 MW_CANVAS_DATA, MW_CANVAS_PITCH = 0x007AECB8, 0x007AF10C   # MainWin canvas Buffer +0x54 pixels / +0x4A8 pitch
+MW_CANVAS_H = 0x007AECE8                                   # MainWin canvas Buffer +0x84 height, stored NEGATIVE
 CHAT_TS = DW + 0xA388                  # the chat-history TextScroll (parent MainWin)
 CHAT_SB = CHAT_TS + 0xA20              # its ScrollBar (0x745A80; sbzoom v9 whitelists it)
 CHAT_ARROWS = (CHAT_SB + 0xAAC, CHAT_SB + 0x15F8)   # its two arrow FlatButtons (btn_stripes v12 restripes them)
@@ -477,13 +478,14 @@ ncf_native:
     cmp dword ptr [esp+4], 0
     je sn_tail
     pushad
-    mov eax, dword ptr [{SEED_D80 + 8:#x}]
-    dec eax
+    mov eax, dword ptr [{SEED_DB0:#x}]
+    nop
     mov dword ptr [{G_CR_L:#x}], eax
     mov edx, dword ptr [{SEED_D90:#x}]
     mov dword ptr [{G_CR_R:#x}], edx
-    mov ecx, dword ptr [{SEED_DB0 + 4:#x}]
-    add ecx, 2
+    mov ecx, dword ptr [{MW_CANVAS_H:#x}]
+    neg ecx
+    nop
     mov dword ptr [{G_CR_B:#x}], ecx
     mov ebx, dword ptr [{G_CR_BUF:#x}]
     test ebx, ebx

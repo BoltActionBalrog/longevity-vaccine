@@ -208,7 +208,7 @@ def test_nothing_else_reaches_the_inside_of_the_head(baked_exe, sid):
 
 # ---- nobody else writes there --------------------------------------------------------------------------------------
 @pytest.mark.parametrize("sid", IDS)
-def test_thinker_writes_nothing_in_the_head(need_local, bak_path, sid):
+def test_thinker_writes_nothing_in_the_head(need_local, bak_path, sid, thinker_clone):
     import thinker_overlap as T
     need_local(T.THINKER_SRC / "patch.cpp", "the Thinker source clone (refs/thinker)")
     entry, head = _head(sid)
@@ -235,7 +235,7 @@ def test_pracx_writes_nothing_near_the_head(need_local, sid):
 
 
 @pytest.mark.parametrize("sid", IDS)
-def test_thinker_calls_the_callee_itself(need_local, sid):
+def test_thinker_calls_the_callee_itself(need_local, sid, thinker_clone):
     """Why the ENTRY: Thinker 5.6's own C++ calls the callee through its engine pointer (the engine function that held
     the old call site is replaced or orphaned), and the pointer is the entry address."""
     import thinker_overlap as T

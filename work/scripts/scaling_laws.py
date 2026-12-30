@@ -37,6 +37,7 @@ That is asserted by the test sweep and must never be weakened.
 from __future__ import annotations
 
 import functools
+import itertools
 import math
 from typing import List, Optional, Tuple
 
@@ -557,6 +558,138 @@ def faction_quote_x(g: int) -> int:
     left edge, so the two stay flush at every g (y is thunk_factionwin_quoteloc's
     popup_scale(0x136))."""
     return popup_scale_floor(FACTION_QUOTE_X, g)
+
+
+# --- CHOOSE YOUR FACTIONS: the name list's row pitch, its drop arrows, the dropdown ---------------
+# NATIVE (measured: engine FactionPickWin_build 0x4887A0 and Thinker 5.6.2's pickwin.cpp build the same
+# rects): the list rect [PickWin+0x86AC] = (336, 134, 762, 264); seven 16 px rows at pitch 19 (gap 3);
+# seven 16 x 16 drop arrows at x = list.right + 2 = 764, y = list.top + 19 n.
+FACTION_LIST_RECT = (336, 134, 762, 264)   # [FactionPickWin + 0x86AC], native; never written back
+FACTION_LIST_ROWS = 7
+FACTION_LIST_ROW_H = 16                    # the row's own height, and the drop arrow's side
+FACTION_LIST_PITCH = 19                    # Dialog +0x48, native
+FACTION_LIST_GAP = 3                       # Dialog +0x44, native (= pitch - row height)
+FACTION_DROP_X = 764                       # [FactionPickWin + 0xD638][n].left
+FACTION_DROP_ID0 = 0x3039                  # BaseButton id of drop arrow 0 (12345 + n)
+FACTION_MENU_FONT = 16                     # the dropdown's find_font(16, 0), native
+MENU_MARGIN_V = 1                          # g_menu_margin_v 0x696E1C, native
+MENU_MARGIN_H = 10                         # g_menu_margin_h 0x696E04, native
+
+
+def faction_list_row_pitch(g: int, rect: Tuple[int, int, int, int] = FACTION_LIST_RECT) -> int:
+    """LAW (thunk_factionwin_pitch / thunk_rebuild_pitch / t_tpw_attach) -- the name list's row pitch, device px.
+
+    The seven rows must END inside the scaled list rect, so the pitch is not `19 * g/16` (which overshoots the
+    rect by up to 6 px of accumulated remainder): the last row's top is 6 pitches down and the row is
+    popup_scale_floor(16) tall, hence
+
+        pitch = (floor((B - T) * g/16) - floor(16 * g/16)) // 6        (native: (130 - 16) // 6 = 19)
+
+    g <= 16 -> the native 19 (the engine's own literal, byte-identical)."""
+    if g <= NATIVE_G:
+        return FACTION_LIST_PITCH
+    span = popup_scale_floor(rect[3] - rect[1], g)
+    return (span - popup_scale_floor(FACTION_LIST_ROW_H, g)) // (FACTION_LIST_ROWS - 1)
+
+
+def faction_list_row_gap(g: int, rect: Tuple[int, int, int, int] = FACTION_LIST_RECT) -> int:
+    """LAW (thunk_faction_rowgap / thunk_rebuild_gap / t_tpw_attach) -- the gap between two rows: what the pitch
+    leaves after the scaled row height, so pitch == row + gap exactly at every g. Native 3."""
+    if g <= NATIVE_G:
+        return FACTION_LIST_GAP
+    return faction_list_row_pitch(g, rect) - popup_scale_floor(FACTION_LIST_ROW_H, g)
+
+
+def faction_drop_rect(n: int, g: int, rect: Tuple[int, int, int, int] = FACTION_LIST_RECT) -> Tuple[int, int, int, int]:
+    """LAW (thunk_faction_droppos / t_tpw_button) -- drop arrow n's (x, y, w, h) as BaseButton_init receives it.
+
+    x / w / h are the picker's floor idiom; y is NOT floor((T + 19 n) * g/16): the arrow rides its ROW, whose top
+    is the scaled list top plus n whole pitches (faction_list_row_pitch), or the arrows drift off the rows by the
+    pitch's lost remainder (up to 3 px by row 6 at g=40)."""
+    if g <= NATIVE_G:
+        return (FACTION_DROP_X, rect[1] + FACTION_LIST_PITCH * n, FACTION_LIST_ROW_H, FACTION_LIST_ROW_H)
+    side = popup_scale_floor(FACTION_LIST_ROW_H, g)
+    return (popup_scale_floor(FACTION_DROP_X, g),
+            popup_scale_floor(rect[1], g) + n * faction_list_row_pitch(g, rect), side, side)
+
+
+def faction_menu_margins(g: int, v: int = MENU_MARGIN_V, h: int = MENU_MARGIN_H) -> Tuple[int, int]:
+    """LAW (thunk_faction_submenu / t_tpw_menu) -- the faction dropdown's (vertical, horizontal) item margins while
+    its Menu_run is on the stack: floor(m * g/16) of whatever the two globals hold on entry; restored on return."""
+    if g <= NATIVE_G:
+        return (v, h)
+    return (popup_scale_floor(v, g), popup_scale_floor(h, g))
+
+
+def faction_menu_font_request(g: int) -> Optional[Tuple[int, int]]:
+    """LAW (thunk_faction_submenu / t_tpw_menu) -- the (size, variant) asked of find_font for the faction dropdown:
+    floor(16 * g/16), variant 0. None at g <= 16 (g_menu_font is left alone)."""
+    if g <= NATIVE_G:
+        return None
+    return (popup_scale_floor(FACTION_MENU_FONT, g), 0)
+
+
+# --- the 9-slice frame renderers' rect clamp ---------------------------------------------------------------
+def frame_small_size(span: int, delta: int, g: int, int_k: bool = False) -> int:
+    """The side of the scratch buffer a band-map frame renderer Buffer_resizes for a clamped span (R - L or B - T),
+    as its own bytes compute it; 0 when the span cannot be drawn.
+
+        thunk_box_thick / _hollow / _hollow_flat / _flat, thunk_hollow_keyint:  floor((span + 2 delta) * 16 / g)
+        thunk_frame_intK (int_k; its delta is 0):  floor((span + K // 2) / K),  K = (g + 7) >> 4
+
+    Both divides are UNSIGNED in the x86: a negative span becomes ~2^28 there. Here it is 0."""
+    if int_k:
+        k = (g + 7) >> 4
+        return (span + k // 2) // k if span > 0 else 0
+    return ((span + 2 * delta) << 4) // g if span + 2 * delta > 0 else 0
+
+
+def frame_clamp_rect(rect: Tuple[int, int, int, int], buf_w: int, buf_h: int, delta: int,
+                     g: int, int_k: bool = False) -> Optional[Tuple[int, int, int, int]]:
+    """LAW (thunk_clamp_frame_rect -> thunk_clamp_frame_guard) -- the rect a band-map frame renderer may draw into
+    a buf_w x buf_h canvas, or None when the frame must be SKIPPED.
+
+    The renderers render the frame small (frame_small_size per axis) into a scratch buffer they Buffer_resize to
+    that size, then enlarge it onto the canvas. R and B are clamped to the canvas (R <= W - 1 - delta,
+    B <= H - 1 - delta). That alone is not enough: a rect whose LEFT or TOP lies past the canvas (a scaled rect
+    drawn into a native-size canvas) clamps to a NEGATIVE size, the unsigned divide turns it into ~2^28, and
+    Buffer_resize dies in "Unable to allocate draw-buffer"; a size of 0 dies the same way. So the frame is skipped
+    when
+
+        L >= W  or  T >= H                        (its origin is past the canvas), or
+        frame_small_size(...) < 1 on either axis  (no scratch buffer can be made for it)
+
+    with the clamped edges. A skipped frame draws nothing and requests no buffer. Every rect that is NOT skipped
+    is clamped exactly as before the guard existed, and every rect that IS skipped could not be drawn before, so
+    the guard changes no frame that drew.
+
+    THAT LAST CLAIM HAS A PRECONDITION: delta <= frame_clamp_delta_max(g). With L >= W the clamped span is at most
+    W - 1 - delta - L <= -1 - delta, so span + 2 delta <= delta - 1 and its small size is floor((delta - 1) * 16 / g):
+    0 only while (delta - 1) * 16 < g. A renderer with a larger delta would have a frame that drew before (from
+    outside the canvas, 1 px small) skipped here. The six renderers pass 0 or (g - 16) >> 3 <= 3, inside the bound
+    at every g <= G_MAX; test_scaling_frame_clamp_guard.py reads each one's delta out of the baked bytes."""
+    l, t, r, b = rect
+    if l >= buf_w or t >= buf_h:
+        return None
+    r = min(r, buf_w - 1 - delta)
+    b = min(b, buf_h - 1 - delta)
+    if frame_small_size(r - l, delta, g, int_k) < 1 or frame_small_size(b - t, delta, g, int_k) < 1:
+        return None
+    return (l, t, r, b)
+
+
+def frame_clamp_delta_max(g: int) -> int:
+    """The largest outward grow (delta, EBX) a renderer may hand the frame clamp at g for frame_clamp_rect's
+    "the guard changes no frame that drew" to hold: the largest delta with (delta - 1) * 16 < g (2 up to g = 32,
+    3 from g = 33). See frame_clamp_rect."""
+    return (g - 1) // 16 + 1
+
+
+#: The largest K = (g + 7) >> 4 of thunk_frame_intK for which the guard's x86 shortcut is the law: the asm tests
+#: `span >= 1` in place of frame_small_size(span, 0, g, int_k=True) >= 1, and (span + K // 2) // K >= 1 exactly
+#: when span >= ceil(K / 2) -- 1 for K = 1 and 2, but 2 for K = 3 (a 1 px span would pass and reach Buffer_resize
+#: as 0). K <= 2 is g <= 40 = G_MAX, the clamp in thunk_ensure_scale (popup_g).
+FRAME_INTK_K_MAX = 2
 
 
 def popup_positive_loc(req: int, g: int) -> int:
@@ -4736,14 +4869,21 @@ def hud_unit_arrow_rects(anchor: Tuple[int, int, int, int], x9: int,
     the garrison/StatusWin unit-row spans read btn9.r/btn10.l back, so the
     row region follows the wider arrows proportionally.
     g = 16: bit-identical to vanilla (s and the pads are identities).
+    v2 (audit P12, 2026-12-28): at g > 16 arrow 8's left and arrow 10's right come from hud_unit_arrow_edges (the
+    tips on box 6's inner strokes, as vanilla); the pads s(4) from the outer seeds put the tip on the inner stroke's
+    second column at g = 30.  cec / cf4 then only matter at g <= 16.
     """
     cec, cf0, cf4, cf8 = anchor
     s = lambda k: popup_scale_floor(k, g)  # noqa: E731
     sw, sh, p4 = s(sprite_w), s(sprite_h), s(4)
     span = (cf8 - sh) - cf0
     ycen = cf0 + (span // 2 if span >= 0 else -((-span) // 2))
-    x8 = cec + p4
-    x10 = cf4 - sw - p4
+    if NATIVE_G < g <= HUD_BOX_G_RANGE[1]:  # audit P12: the tips abut box 6's inner strokes (hud_unit_arrow_edges)
+        x8, r10 = hud_unit_arrow_edges(g)
+        x10 = r10 - sw
+    else:
+        x8 = cec + p4
+        x10 = cf4 - sw - p4
     return {
         "btn8": (x8, ycen, x8 + sw, ycen + sh),
         "btn9": (x9, ycen, x9 + sw, ycen + sh),
@@ -5006,6 +5146,470 @@ def hud_seed_scaled(field: int, native: int, g: int, x_fields=HUD_SEED_MIRROR_FI
     return hud_seed_x(native, g, field in x_fields)
 
 
+# ==== The console save-under: what a big-centre screen paints over on the strip =
+# slide_show(win, 2) -- Datalinks, the diplomacy talk, the diplomacy window, the combat console -- draws the big-centre
+# bezel sprite (g_diplo_bezel_sprite) on the strip canvas; slide_hide draws its normal-centre twin
+# (g_console_centre_sprite) in the same place, and that sprite is how VANILLA puts the frame art back.
+CONSOLE_BEZEL_NATIVE = (244, 161, 535, 96)      # x, y (MainWin +0xD3C / +0xD40 seeds), sprite w, h: ends at (779, 257)
+CONSOLE_STRIP_NATIVE_H = 257                    # the strip window's vanilla height
+
+
+def console_bezel_rect(g: int) -> Tuple[int, int, int, int]:
+    """Device (l, t, r, b), exclusive, of the big-centre bezel on the strip canvas: x / y are floor seeds, the sprite is
+    drawn g:16 (t_dp_sd2_bezel); r and b are the outer bound (ceil of the scaled w / h).  Its foot is the strip's last
+    row at every g: fl(161g/16) + 6g = fl(257g/16)."""
+    x, y, w, h = CONSOLE_BEZEL_NATIVE
+    if g <= NATIVE_G:
+        return x, y, x + w, y + h
+    l, t = popup_scale_floor(x, g), popup_scale_floor(y, g)
+    return l, t, l + (w * g + 15) // 16, t + (h * g + 15) // 16
+
+
+def console_save_under_rect(g: int) -> Tuple[int, int, int, int]:
+    """LAW -- the strip column t_cr_snap and its three clones save when a big-centre screen opens and t_cr_tile_exit puts
+    back when it closes, device (l, t, r, b) exclusive: [DB0.left, D90.left) x [0, strip height).
+
+    It must hold the whole console_bezel_rect.  The scaled strip's art is the stretched console pcx, which no sprite
+    and no 24x24 tile can reproduce, so what the column leaves out keeps the bezel's pixels until the game is left: the
+    base screen repaints its panels, never the frame between them, and closing the base does not repaint it either.
+    Rejected: bottom = DB0.top + 2 (up to 2026-12-23: the unit row's right gold line, its corners and the ledge under
+    it were lost after Datalinks); left = D80.right - 1 = fl(245g/16) - 1, one column short of the bezel wherever
+    fl(245g/16) - fl(244g/16) = 2 (4K: 611 against 610); scaling slide_hide's 1:1 sprite to match (the sprite is not
+    the strip's stretched art, so the frame would still change on every return).
+    g <= 16: the thunks do nothing and slide_hide's own sprite restores the art (vanilla)."""
+    left = hud_seed_scaled(0xDB0, 244, g)
+    right = hud_seed_scaled(0xD90, 779, g)
+    return left, 0, right, CONSOLE_STRIP_NATIVE_H if g <= NATIVE_G else popup_scale_floor(CONSOLE_STRIP_NATIVE_H, g)
+
+
+# ==== The HQ report's panel rings: what a report leaves on the strip ===========
+# ReportIf_console_chrome frames the four console panels with box set 0x78DA50 ON the rect edge; MainWin_tile_panels
+# re-tiles each rect at inset 1 ([L+1, R-1) x [T+1, B-1), the tab strip DB0 from L), so the outermost ring is the
+# only part of the report's chrome the HUD never repaints.  (left, right, tab strip, centre) = ReportIf +0x20 / +0x30
+# / +0x40 / +0x50, copies of MainWin +0xD80 / +0xD90 / +0xDB0 / +0xDA0.
+
+
+def report_ring_segments(rect: Tuple[int, int, int, int], w: int, h: int) -> List[Tuple[int, int, int, bool]]:
+    """LAW -- the pixels t_rr_status saves when an HQ report opens and puts back when it closes, for one panel rect
+    (l, t, r, b) half-open on a canvas w x h: [(x, y, n, horizontal)], in store order, n >= 1.  Rows t and b - 1 over
+    [l, r), then columns l and r - 1 over [t + 1, b - 1) (the second row / column only when it is not the first),
+    each clipped to [0, w) x [0, h).  One device pixel wide at EVERY g, no gate: MEASURED on the real chrome painter
+    (tests/test_report_close_ring.py) -- after the HUD's re-tile the report leaves exactly this ring of its four
+    rects, 3,983 px at g = 16 (vanilla at 1024x768: the investigator's count from the stock game) and the ring alone
+    at every g above it, where the scaled frame's K-wide strokes reach in from the edge and all but their outermost
+    column / row lie inside the re-tile.  A pixel copy: what was on the strip before the report is what comes back.
+    Rejected: re-tiling or redrawing the ring (the strip's art is the stretched console pcx, which no sprite or tile
+    reproduces); a g <= 16 passthrough (the bug is vanilla's, at 1024x768 too)."""
+    l, t, r, b = rect
+    out: List[Tuple[int, int, int, bool]] = []
+    if r <= l or b <= t:
+        return out
+
+    def row(y):
+        x0, x1 = max(l, 0), min(r, w)
+        if 0 <= y < h and x1 > x0:
+            out.append((x0, y, x1 - x0, True))
+
+    def col(x):
+        y0, y1 = max(t + 1, 0), min(b - 1, h)
+        if 0 <= x < w and y1 > y0:
+            out.append((x, y0, y1 - y0, False))
+
+    row(t)
+    if b - 1 > t:
+        row(b - 1)
+    col(l)
+    if r - 1 > l:
+        col(r - 1)
+    return out
+
+
+def report_ring_store_bound(w: int, h: int) -> int:
+    """Bytes t_rr_status allocates for the four rings on a w x h canvas: 8 (w + h), an upper bound on four clipped
+    rings (each at most 2w + 2h)."""
+    return 8 * (w + h)
+
+
+# ==== The console's gold rules: one stroke K per screen, at the panel edge, dither at device density =================
+# MainWin_tile_panels 0x45C290 re-tiles four strip rects with the 24x24 backdrop tile at their device seeds inset by one
+# px ([L+1, R-1) x [T+1, B-1), the tab strip DB0 from L), so each panel keeps a 1-px ring of console art: rows T and
+# B - 1, columns L and R - 1 (DB0: no left column).  console2_A.pcx frames the panels with 1-px gold rules (the dither
+# pair 15 / 139, HUD_GOLD_RULES): seven lie ON a ring line (the side panels' tops, row 56; the centre console's top,
+# 66; the unit row's top, 188; the left panel's and the unit row's bottoms, 251; the right panel's right edge, column
+# 1019) and eight just outside a panel, across a black ring texel (index 9) or flush with it (columns 3, 245, 260, 763,
+# 768, 778; rows 172, 252).  Above g = 16 the strip is the GDI stretch (centre NN rows, the mirror column map
+# hud_backdrop_col_map): a 1-px texel gets 1, 2 or 3 device lines by phase, and the tile covers all but the ring line
+# of a rule on a ring -- so one screen showed the vanilla 1-px rules at 1, 2 and 3 px (owner 2026-12-28, the HUD border
+# audit P2 - P7, P11; P1 is not a defect).
+HUD_PANEL_KINDS = ("L", "R", "S", "C")
+HUD_PANEL_FIELDS = {"L": 0xD80, "R": 0xD90, "S": 0xDB0, "C": 0xDA0}          # MainWin seed rects (device at g > 16)
+HUD_PANEL_NAT = {"L": (4, 56, 245, 252), "R": (779, 56, 1020, 252),
+                 "S": (244, 188, 3 * 256, 252), "C": (262, 66, 763, 172)}     # S.R spelled 3 * 256 for the literal guard
+HUD_PANEL_NO_LEFT_RING = frozenset({"S"})            # vanilla tiles the tab strip from L (inc eax / dec eax @0x45C2FF)
+
+
+def hud_backdrop_first_row(s: int, dst_h: int) -> int:
+    """The first strip row the backdrop stretch fills from console2_A.pcx row s or below it: the least d with
+    nn_center_index(d, dst_h, 257) >= s, closed form (2 s dst_h + 256) // 514 (the rows are GDI's centre NN, no
+    mirror pass).  dst_h = 257 gives s."""
+    return (2 * s * dst_h + CONSOLE_STRIP_NATIVE_H - 1) // (2 * CONSOLE_STRIP_NATIVE_H)
+
+
+def hud_backdrop_first_col(s: int, dst_w: int) -> int:
+    """The first strip column whose backdrop texel is column s or right of it under hud_backdrop_col_map: the least d
+    with map[d] >= s.  Left of the centre pair (s < 512) the map is the centre NN: (2 s dst_w + 1023) // 2048; right
+    of it the mirror (map[d] = 1023 - nn(dst_w - 1 - d)): dst_w - first(1024 - s).  dst_w = 1024 gives s.  Valid for s
+    outside the middle pair 511..512 (every panel edge is)."""
+    half = HUD_STRIP_NATIVE_W // 2
+    if s < half:
+        return (2 * s * dst_w + HUD_STRIP_NATIVE_W - 1) // (2 * HUD_STRIP_NATIVE_W)
+    return dst_w - hud_backdrop_first_col(HUD_STRIP_NATIVE_W - s, dst_w)
+
+
+HUD_GOLD_PAIR = (15, 139)
+#: console2_A.pcx's 1-px gold rules: (name, axis, texel, (first, last) native extent along the rule, inclusive).  "V"
+#: rules are texel columns (the extent is rows), "H" rules texel rows (the extent is columns).  Every texel of a rule
+#: is gold; the texels just past either end of an H rule are not (pinned against the pcx in
+#: tests/test_scaling_hud_rules.py).  The rows of an H rule are a 15 / 139 alternation along x; the columns of a V
+#: rule a vertical 1-row dither, which t_hud_backdrop already restripes on the absolute dest row.
+_TAB_R = HUD_PANEL_NAT["S"][2]                         # the tab strip's right texel (its right gold rule)
+HUD_GOLD_RULES = (("V3", "V", 3, (56, 251)), ("V245", "V", 245, (56, 188)), ("V260", "V", 260, (79, 174)),
+                  ("V763", "V", 763, (66, 172)), (f"V{_TAB_R}", "V", _TAB_R, (188, 252)), ("V778", "V", 778, (56, 253)),
+                  ("V1019", "V", 1019, (56, 252)),
+                  ("H56L", "H", 56, (3, 245)), ("H56R", "H", 56, (778, 1019)), ("H66", "H", 66, (262, 763)),
+                  ("H172", "H", 172, (260, 763)), ("H188", "H", 188, (245, _TAB_R)), ("H251L", "H", 251, (3, 245)),
+                  ("H251S", "H", 251, (245, _TAB_R)), ("H252R", "H", 252, (778, 1019)))
+#: the rules that are a panel's ring line, and which edge
+HUD_GOLD_ON_RING = {"V1019": ("R", "right"), "H56L": ("L", "top"), "H56R": ("R", "top"), "H66": ("C", "top"),
+                    "H188": ("S", "top"), "H251L": ("L", "bottom"), "H251S": ("S", "bottom")}
+#: the art's mirror pairs (column c <-> 1023 - c, or one row): equal width at every g; equal inset on the screen for
+#: V245 / V778 and H56L / H56R; V260 / V763 one px off the mirror at the g where V763's flush edge and V260's stretch
+#: edge round apart (hud_rule_bands: the centre panel is itself one texel off the mirror).  V3 / V1019 and the
+#: side panels' bottoms (rows 251 / 252) are NOT a mirror pair in the art: the left panel's outer rule is one texel
+#: outside its ring (column 3, the ring is column 4), the right panel's on its ring (1019); the left panel's bottom is
+#: on its ring row (251), the right panel's one row below it (252).  Each keeps its own vanilla position x g/16.
+HUD_GOLD_MIRROR = (("V245", "V778"), ("V260", "V763"), ("H56L", "H56R"))
+#: the rules flush with a panel edge in the art, and which edge (the texel just past the panel's ring line): each
+#: touches the panel's report ring line (report_ring_segments) at every g
+HUD_GOLD_FLUSH = {"V3": ("L", "left"), "V245": ("L", "right"), "V763": ("C", "right"), f"V{_TAB_R}": ("S", "right"),
+                  "V778": ("R", "left"), "H172": ("C", "bottom"), "H252R": ("R", "bottom")}
+#: the console frame's texel rows: the side panels' top rule (56) .. the right panel's bottom rule (252), where the
+#: column remap applies (hud_rule_ops); a V rule running on below it (column 778, to 253) takes its copies one row on
+HUD_FRAME_ROWS = (56, 252)
+#: the panel edges whose ring line is a gold rule: after the tile, the rule's K - 1 inward lines come back
+#: (hud_rule_band_restore)
+HUD_RULE_RING_EDGES = {"L": ("top", "bottom"), "R": ("top",), "S": ("top", "bottom"), "C": ("top",)}
+def hud_rule_right_edge(g: int, seeds: dict) -> Tuple[int, int]:
+    """LAW -- the right panel's right gold rule (column 1019, its ring column R.r - 1): its band [R.r - 1, R.r - 1 + K),
+    the ring column and K - 1 columns OUTWARD.  The art is offset by a texel here: the left panel's outer rule (column
+    3) lies outside its ring, behind the black ring column (texel 4); the right panel's lies ON its ring.  A K-px rule
+    from the ring inward, as the other ring rules, would make the right panel's tile -- and box 9's channel to the art
+    -- one px narrower than the left's (the tiles and box 9's channels are mirror pairs since F32 v2), and the minimap
+    window (+0xCFC, its right edge abutting column 1019 natively) covers the ring column's inward neighbour at g = 25
+    and 28.  Outward, the pair V3 / V1019 is K px each, mirror-symmetric, at every g; the rule's right edge ends past
+    vanilla x g/16 (1020 g/16) by up to 1.75 px (RIGHT_EDGE_16THS in the tests) -- an OWNER-APPROVED proportion trade
+    (2026-12-28, option b of the outer-pair options: symmetry over proportion).  What the growth costs the texels
+    beside it is hud_rule_outer_widths'."""
+    K = stroke_width(g)
+    r = seeds["R"][2]
+    return r - 1, r - 1 + K
+
+
+#: the outer texels beside the outer gold pair: left of V3 (0, 1, 2) and right of V1019 (1020 the dark line, 1021 -
+#: 1023); texel c mirrors texel 1023 - c
+HUD_OUTER_LEFT, HUD_OUTER_RIGHT = (0, 1, 2), (1020, 1021, 1022, 1023)
+def hud_rule_outer_widths(g: int, seeds: dict) -> Optional[dict]:
+    """LAW -- what the outer pair's growth costs the outer texels (HUD_OUTER_LEFT / RIGHT): {texel: device width}, so
+    that they fill exactly the strip's edge spaces [0, L.l - K) and [R.r - 1 + K, w).  The OWNER'S RULING of 2026-12-28
+    (candidate C' of the outer-texel decision pack):
+      - texels 2 and 1021 -- the pair the owner approved to pay ("texels 2 and 1021 each go from 2 px to 1 px") --
+        are equal (mirror), each at most one px narrower than the stretch draws it, within 1 px of vanilla x g/16
+        wherever any split allows it;
+      - every other outer texel is within 1 px of its stretch width and of vanilla x g/16;
+      - among those: the dark line 1020 keeps its stretch width wherever it can; then the fewest px TAKEN from texels
+        other than 2 / 1021 (a texture column pays only where no split lets 2 / 1021 pay instead); then the fewest
+        px given to them; then the fewest px in all (then the first in texel order).
+    Where no split meets the limits: at g = 33 / 34 texels 2 / 1021 alone end 1 px, 1.06 / 1.12 px under vanilla
+    (forced: four texels of >= 2 px do not fit the right space); at g = 35 the dark line 1020 gives a px too (2 -> 1,
+    1.19 px under vanilla) -- the owner's default for that g.  As built: 2 / 1021 pay a px each at g 19, 25 - 28,
+    30 - 36; a texture column pays a px only where forced (1022 at g 23, 29, 31, 37 - 40; 1023 at g 27); the dark line
+    gives a px at g 39 (3 -> 2: no split keeps it) and 35; nothing pays at g 17, 18, 20 - 22, 24.  Edges more than
+    1 px off vanilla x g/16 beyond the approved right edge and the ring column: V3's left -1.06 (g 27), 1021's up to
+    +2.06 (g 27), 1022's +1.375 (g 27).  The per-g widths and edge drifts are pinned in the tests (OUTER_WIDTHS,
+    OUTER_DRIFT_16THS).  None at g <= 16."""
+    if g <= NATIVE_G:
+        return None
+    w, K = hud_strip_w(g), stroke_width(g)
+    fc = lambda t: hud_backdrop_first_col(t, w) if t < HUD_STRIP_NATIVE_W else w      # noqa: E731
+    w0 = {t: fc(t + 1) - fc(t) for t in HUD_OUTER_LEFT + HUD_OUTER_RIGHT}
+    sl = seeds["L"][0] - K
+    sr = w - hud_rule_right_edge(g, seeds)[1]
+
+    def fits(t, x):
+        if t in (2, 1021):
+            return 1 <= x and w0[t] - 1 <= x <= w0[t] and (relaxed > 0 or abs(16 * x - g) <= 16)
+        if t == 1020 and relaxed > 1:
+            return 1 <= x and w0[t] - 1 <= x <= w0[t]
+        return 1 <= x and abs(x - w0[t]) <= 1 and abs(16 * x - g) <= 16
+
+    def splits(texels, total):
+        if len(texels) == 1:
+            if fits(texels[0], total):
+                yield (total,)
+            return
+        for x in range(1, total):
+            if fits(texels[0], x):
+                for rest in splits(texels[1:], total - x):
+                    yield (x,) + rest
+    for relaxed in (0, 1, 2):
+        best = None
+        for left in splits(HUD_OUTER_LEFT, sl):
+            for right in splits(HUD_OUTER_RIGHT, sr):
+                W = dict(zip(HUD_OUTER_LEFT + HUD_OUTER_RIGHT, left + right))
+                if W[2] != W[1021]:
+                    continue
+                other = [t for t in W if t not in (2, 1021)]
+                cost = (abs(W[1020] - w0[1020]), sum(max(0, w0[t] - W[t]) for t in other),
+                        sum(max(0, W[t] - w0[t]) for t in other), sum(abs(W[t] - w0[t]) for t in W))
+                if best is None or cost < best[0]:
+                    best = (cost, W)
+        if best:
+            return best[1]
+    return None
+
+
+def hud_rule_bands(g: int, seeds: dict, w: int, h: int) -> Tuple[dict, dict, dict, dict]:
+    """LAW -- where each console gold rule lies at g > 16: (column bands, row bands, column pins, row pins).
+    A band {texel: (p, e)} is the device lines [p, e) the rule texel gets, e - p = K = stroke_width(g) (LAW 4: one
+    stroke width on the screen; the canonical 1-px stroke), flush against the panel it frames:
+      - on a ring line (HUD_GOLD_ON_RING) the ring line and K - 1 lines inward: the side panels' tops [t, t + K) (row
+        56: L and R share t), the centre console's top [C.t, + K), the unit row's top [S.t, + K), the left panel's and
+        the unit row's bottoms [b - K, b) (row 251: L, S and R share b); the right panel's right edge from its ring
+        column OUTWARD, [R.r - 1, R.r - 1 + K) (hud_rule_right_edge: the owner-approved trade of 2026-12-28), the
+        outer texels beside the pair (0 - 2, 1020 - 1023) at hud_rule_outer_widths' widths;
+      - flush with a panel edge (HUD_GOLD_FLUSH), the K lines just past the panel's ring line, derived from the panel
+        rect (LAW 5: chrome follows content): column 3 ends on L.l, 245 starts on L.r, 778 ends on R.l, 763 starts on
+        C.r, 768 on S.r, row 172 on C.b, row 252 on b, where the bottom rule 251 ends -- so with an HQ report up each
+        touches the report's ring line (report_ring_segments), as in vanilla.  Was the stretch's texel edge
+        (max(first(245), L.r) etc.), which rounds one px past the seed (fl(n g/16)) at many g: the report showed gold,
+        black, green (owner's 1920x1080 F4 / F7 shots, 2026-12-29).  OWNER'S RULING 2026-12-29 (option A, "Yes, all
+        three"): the near edge stays within 0.94 px of vanilla x g/16 (the seed's floor); the far edge, K < g/16
+        wide, lands up to 1.25 px early at g 19 / 22 / 23 / 35 / 38 / 39 (V245 / V778 / V763) and 1.06 px at g 21 /
+        37 (H172) -- accepted; the left panel's gold -> box channels (hud_box_rects) one px unequal at g 19 / 22 /
+        35 / 38 -- accepted.  The plain HUD moves with it (one px at those g);
+      - column 260 -- one black texel (261) off the centre panel's ring column in the art, not flush -- keeps the K
+        lines of its NN run ending on min(first(261), C.l) (texels 261 / 262 black), as before the ruling (option
+        A3): the centre panel is one texel off the mirror in the art (262 .. 762; the mirror of 762 is 261), so V260
+        mirroring the flush V763 would close its black gap (0 px at g 17 / 20 / 23 / 26 / 29), and a gap derived
+        from C.l would break the pair at 23 g.  V260 / V763 are one px off the mirror at the g where V763 moved
+        (17, 20, 23, 24, 26, 27, 29, 30, 33, 36, 39, 40) -- accepted.
+    The right panel's seeds are the left's mirror, so V245 / V778 and H56L / H56R come out mirror-exact.
+    Pins {texel: device line}: each non-rule ring line keeps the panel's edge texel -- the left panel's ring columns
+    (texels 4, 244), the right panel's left (779), the unit row's right (767), the centre console's sides (262, or 261
+    where column 260's band ends on C.l: both black; 762) and its bottom row (171).
+    seeds: kind -> device seed rect (MainWin +0xD80 / D90 / DB0 / DA0)."""
+    K = stroke_width(g)
+    fc = lambda s: hud_backdrop_first_col(s, w)      # noqa: E731
+    L, R, S, C = (seeds[k] for k in HUD_PANEL_KINDS)
+    if not (L[1] == R[1] and L[3] == R[3] == S[3]):
+        raise ValueError("hud_rule_bands: the side panels and the unit row must share their top / bottom seeds")
+    cols, rows = {}, {}
+    cols[1019] = hud_rule_right_edge(g, seeds)
+    cols[3] = (L[0] - K, L[0])
+    outer = hud_rule_outer_widths(g, seeds)
+    if outer:
+        x = 0
+        for t in HUD_OUTER_LEFT:
+            cols[t] = (x, x + outer[t]); x += outer[t]
+        x = cols[1019][1]
+        for t in HUD_OUTER_RIGHT:
+            cols[t] = (x, x + outer[t]); x += outer[t]
+    cols[245] = (L[2], L[2] + K)
+    e = min(fc(261), C[0])
+    cols[260] = (e - K, e)
+    cols[763] = (C[2], C[2] + K)
+    cols[_TAB_R] = (S[2], S[2] + K)
+    cols[778] = (R[0] - K, R[0])
+    rows[56] = (L[1], L[1] + K)
+    rows[66] = (C[1], C[1] + K)
+    rows[188] = (S[1], S[1] + K)
+    rows[251] = (L[3] - K, L[3])
+    rows[252] = (L[3], L[3] + K)
+    rows[172] = (C[3], C[3] + K)
+    cpins = {4: L[0], 244: L[2] - 1, 779: R[0], 767: S[2] - 1, 762: C[2] - 1,
+             (261 if cols[260][1] == C[0] else 262): C[0]}
+    rpins = {171: C[3] - 1}
+    return cols, rows, cpins, rpins
+
+
+def hud_rule_axis(base: List[int], bands: dict, pins: dict) -> List[int]:
+    """LAW -- one axis of the backdrop with the rules placed: texel boundaries b[0..n] (texel s covers [b[s], b[s+1])),
+    from the stretch's own boundaries `base` (first_col / first_row, b[n] = the strip size): a band (p, e) fixes
+    b[s] = p, b[s + 1] = e; a pin q -> d keeps device line d in texel q; every other boundary is its base value clamped
+    into the interval the bands and pins leave it with every texel at least 1 px -- so a texel whose line a band or pin
+    takes moves one px over, the next one moves only if it must, and so on (a cascade), and no texel line vanishes.
+    Raises ValueError when no such boundaries exist."""
+    n = len(base) - 1
+    inf = 1 << 30
+    lo, hi = [-inf] * (n + 1), [inf] * (n + 1)
+    lo[0], hi[0], lo[n], hi[n] = base[0], base[0], base[n], base[n]
+    for s, (p, e) in bands.items():
+        for j, v in ((s, p), (s + 1, e)):
+            lo[j], hi[j] = max(lo[j], v), min(hi[j], v)
+    for q, d in pins.items():
+        hi[q], lo[q + 1] = min(hi[q], d), max(lo[q + 1], d + 1)
+    for j in range(1, n + 1):
+        lo[j] = max(lo[j], lo[j - 1] + 1)
+    for j in range(n - 1, -1, -1):
+        hi[j] = min(hi[j], hi[j + 1] - 1)
+    if any(lo[j] > hi[j] for j in range(n + 1)):
+        raise ValueError("hud_rule_axis: the bands and pins leave no room")
+    return [min(max(base[j], lo[j]), hi[j]) for j in range(n + 1)]
+
+
+def _hud_first_of(m: List[int], n: int) -> List[int]:
+    """Texel boundaries of a monotone dest -> texel map that hits every texel: first index of texels 0 .. n - 1, then
+    len(m)."""
+    out, d = [], 0
+    for s in range(n):
+        while m[d] < s:
+            d += 1
+        out.append(d)
+    return out + [len(m)]
+
+
+def hud_rule_bounds(g: int, seeds: dict) -> Tuple[List[int], List[int], List[int], List[int]]:
+    """(columns, rows, the stretch's columns, the stretch's rows): texel boundaries of the strip at g > 16 with the gold
+    rules placed (hud_rule_axis of hud_rule_bands) and as the stretch draws them (hud_backdrop_col_map / centre NN)."""
+    w, h = hud_strip_w(g), popup_scale_floor(CONSOLE_STRIP_NATIVE_H, g)
+    bc0 = _hud_first_of(hud_backdrop_col_map(w, HUD_STRIP_NATIVE_W), HUD_STRIP_NATIVE_W)
+    br0 = _hud_first_of([nn_center_index(y, h, CONSOLE_STRIP_NATIVE_H) for y in range(h)], CONSOLE_STRIP_NATIVE_H)
+    cols, rows, cp, rp = hud_rule_bands(g, seeds, w, h)
+    return hud_rule_axis(bc0, cols, cp), hud_rule_axis(br0, rows, rp), bc0, br0
+
+
+def _hud_texels(b: List[int]) -> List[int]:
+    out = []
+    for s in range(len(b) - 1):
+        out += [s] * (b[s + 1] - b[s])
+    return out
+
+
+def hud_rule_ops(g: int, seeds: dict) -> Tuple[list, list, list]:
+    """LAW -- what t_hb_rules does to the strip after the backdrop stretch (t_hb_mirror: the engine's stretch, the
+    stripe-law restripe of the vertical dither texels, the mirror copy), so that the strip is the console art on the
+    boundaries hud_rule_bounds places: (rows, columns, rects).
+      1. rows [(y, r)]: every strip row whose texel row moved (r = its new one) is drawn again from console2_A.pcx row
+         r on the stretch's own column map: texel (r, map[x]), a vertical dither texel (column_dither_marks of the pcx,
+         the restripe's marks) as its pair's top on stripe_top(y, g) rows and the other member below -- the restripe's
+         law on the absolute dest row, so a moved row carries its own stripe phase;
+      2. columns [(src, dst, y0, y1)]: every strip column whose texel column moved takes, over the rows [y0, y1), the
+         column of the stretch that holds its new texel (column copies keep each row's stripe phase), in an order that
+         reads every source before it is overwritten.  [y0, y1) are the console frame's rows: from the side panels'
+         top rule (texel row 56) through texel row 252 (the right panel's bottom rule), or 253 where the moved texels
+         span a V rule whose extent runs on to 253 (column 778) -- the rows where the rules live.  Above and below it
+         (texel rows 0 - 55, 253 / 254 - 256: the console's texture) every column keeps the stretch's map, so no texel
+         there moves or changes width;
+      3. rects [(x0, y0, x1, y1, m)]: each H rule's band over its extent (hud_rule_bounds' boundaries of its first and
+         last texel column: it closes into the V rules' bands at its corners) is regenerated at device density -- the
+         gold pair's top (pair_top_by_colour on the dest colour table) on the columns x where stripe_top(x', g), the
+         other member elsewhere, x' = x, or x' = w - 1 - x for the right member of an H mirror pair (m = 1:
+         HUD_GOLD_MIRROR's H56R): the rule's 15 / 139 alternation along x on the stripe law, as the V rules carry theirs
+         along y (one stripe thickness T = stripe_rows(g) on every surface), and vanilla's mirror-symmetric pair (row 56:
+         column c = column 1023 - c) stays mirror-symmetric -- with x' = x at every column the pair comes out
+         phase-inverted at mirror places wherever w = 0 mod P.  A rule across the centre (H66, H172, H188, H251S) is
+         one alternation, as vanilla's (not mirror-symmetric).  The corners of a V and an H rule are the H rule's.
+    g <= 16: nothing."""
+    if g <= NATIVE_G:
+        return [], [], []
+    bc, br, bc0, br0 = hud_rule_bounds(g, seeds)
+    r_new, r_old = _hud_texels(br), _hud_texels(br0)
+    rows = [(y, r_new[y]) for y in range(len(r_new)) if r_new[y] != r_old[y]]
+    c_new, c_old = _hud_texels(bc), _hud_texels(bc0)
+    changed = {x for x in range(len(c_new)) if c_new[x] != c_old[x]}
+    want = {}
+    for x in sorted(changed):
+        cands = [d for d in range(bc0[c_new[x]], bc0[c_new[x] + 1])]
+        keep = [d for d in cands if d not in changed]
+        want[x] = keep[0] if keep else cands[0]
+    y0 = br[HUD_FRAME_ROWS[0]]
+
+    def y1(x):
+        lo, hi = sorted((c_old[x], c_new[x]))
+        e = max([HUD_FRAME_ROWS[1]] + [a1 for _n, ax, c, (_a0, a1) in HUD_GOLD_RULES
+                                        if ax == "V" and lo - 1 <= c <= hi + 1])
+        return br[e + 1]
+    cols, pending = [], dict(want)
+    while pending:
+        srcs = set(pending.values())
+        ready = [x for x in sorted(pending) if x not in srcs]
+        if not ready:
+            raise ValueError("hud_rule_ops: a cycle of column copies")
+        for x in ready:
+            cols.append((pending.pop(x), x, y0, y1(x)))
+    right = {b for _a, b in HUD_GOLD_MIRROR}
+    rects = []
+    for name, axis, s, (a0, a1) in HUD_GOLD_RULES:
+        if axis == "H":
+            rects.append((bc[a0], br[s], bc[a1 + 1], br[s + 1], 1 if name in right else 0))
+    return rows, cols, rects
+
+
+def hud_rule_band_restore(seeds: dict, g: int, big: bool = False) -> List[Tuple[bool, int, int, int, int]]:
+    """LAW -- after MainWin_tile_panels' tiles (t_hb_band, at its epilogue): the K - 1 inward lines of every gold rule on
+    a ring line (HUD_RULE_RING_EDGES) are the ring line again, over the span the tile covered: [(horizontal, src, dst,
+    lo, hi)] = copy strip row (column) src onto dst over [lo, hi), in this order -- the rows (a top rule's t onto
+    t + 1 .. t + K - 1, a bottom rule's b - 1 onto b - K .. b - 2, over [l + 1, r - 1), the tab strip from l, less
+    any column where the ring line lies in another panel's tiled interior or on its ring column -- the unit row's top
+    starts at L.r, past the left panel's tile and right ring column); no column -- the right
+    panel's right rule, the one V rule on a ring, grows outward (hud_rule_right_edge).  The art's K lines of an H rule
+    are identical (hud_rule_ops: an H band is one stripe pattern on all its rows), so this puts back exactly the
+    backdrop the tile covered.  A pixel is copied only where its source holds a gold pair member (HUD_GOLD_PAIR): the
+    ring line is the art's gold rule whenever the HUD is what the strip shows, and a screen whose own frame lies on
+    the ring (an HQ report's da50 box: report_close_ring_restore) must not have it drawn a line inward.  Every
+    copy is cut to the canvas clip by the caller.  big (a big-centre screen up, g_big != 0): the tab strip's tile is
+    DD0, not DB0, so its rules are not restored; the centre's top rule is (DC0 has DA0's l, t, r).  K = 1 (g <= 24)
+    and g <= 16: nothing."""
+    K = stroke_width(g)
+    if g <= NATIVE_G or K < 2:
+        return []
+    def tiled(k):
+        l, t, r, b = seeds[k]
+        return (l if k in HUD_PANEL_NO_LEFT_RING else l + 1), t + 1, r - 1, b - 1
+
+    def own(k, y, x0, x1):
+        """[x0, x1) less the columns where row y lies in another panel's tiled interior or on its ring column (the
+        unit row starts on or inside the left panel's right ring column, fl(244g/16) <= fl(245g/16) - 1: its top ring
+        row there is the left panel's tile and ring column, not the gold rule)."""
+        for o in HUD_PANEL_KINDS:
+            if o == k:
+                continue
+            ol, ot, orr, ob = tiled(o)
+            if ot <= y < ob:
+                if ol <= x0 < orr:
+                    x0 = orr
+                if ol < x1 <= orr:
+                    x1 = ol
+                if x0 == seeds[o][2] - 1:
+                    x0 += 1
+        return x0, x1
+
+    rows, cols = [], []
+    for k in HUD_PANEL_KINDS:
+        if big and k == "S":
+            continue
+        l, t, r, b = seeds[k]
+        x0 = l if k in HUD_PANEL_NO_LEFT_RING else l + 1
+        edges = HUD_RULE_RING_EDGES[k]
+        if "top" in edges:
+            a, e = own(k, t, x0, r - 1)
+            rows += [(True, t, y, a, e) for y in range(t + 1, t + K)]
+        if "bottom" in edges:
+            a, e = own(k, b - 1, x0, r - 1)
+            rows += [(True, b - 1, y, a, e) for y in range(b - K, b - 1)]
+    return rows + cols
+
+
 def hud_backdrop_col_map(dst_w: int, src_w: int) -> List[int]:
     """LAW (F32 v2) -- the console backdrop's column map, dest col -> console2_A.pcx col: the MIRROR-symmetric NN
     (scanicon_axis_map: map[n - 1 - d] == src - 1 - map[d]).
@@ -5021,6 +5625,19 @@ def hud_backdrop_col_map(dst_w: int, src_w: int) -> List[int]:
     the dest clip.  The restripe is per texel and per absolute dest row, so the copied column carries texel d - 1's
     stripes on the same rows: the dither stays on the stripe law.  g <= 16: no copy (dst == src: no ties)."""
     return scanicon_axis_map(dst_w, src_w)
+
+
+def hud_backdrop_col_of(x: int, dst_w: int) -> int:
+    """hud_backdrop_col_map(dst_w, 1024)[x] in closed form, the form t_hb_rules computes per dest column (dst_w >= 1024):
+    b = hud_backdrop_first_col(511, dst_w); x < b -> the centre NN ((2x + 1) 512) // dst_w; x >= dst_w - b -> its
+    mirror 1023 - ((2 (dst_w - x) - 1) 512) // dst_w; between them the middle pair, 511 on the first
+    (dst_w - 2b + 1) // 2 columns, 512 after."""
+    b = hud_backdrop_first_col(HUD_STRIP_NATIVE_W // 2 - 1, dst_w)
+    if x < b:
+        return ((2 * x + 1) * (HUD_STRIP_NATIVE_W // 2)) // dst_w
+    if x >= dst_w - b:
+        return HUD_STRIP_NATIVE_W - 1 - ((2 * (dst_w - x) - 1) * (HUD_STRIP_NATIVE_W // 2)) // dst_w
+    return HUD_STRIP_NATIVE_W // 2 - 1 + (x >= b + (dst_w - 2 * b + 1) // 2)
 
 
 def hud_backdrop_tie_cols(dst_w: int, src_w: int) -> List[int]:
@@ -5055,78 +5672,13 @@ def hud_map_btn_pair(g: int) -> Tuple[Tuple[int, int], Tuple[int, int]]:
     return (lo, lo + w), (hi - w, hi)
 
 
-# ==== HUD box-sprite frame rects (thunk_hud_boxframe NAT table) ==============
-# Native (L,T,R,B) per Buffer_box_sprite call site (keyed on the caller's
-# return address).  The engine's own device rects DRIFT from fl(nat*g/16)
-# (n*floor != floor*n through the seed table), so the thunk substitutes
-# fl(nat*g/16) per edge for every listed site.
-HUD_BOXFRAME_NAT = {
-    0x4b6a0e: (140, 60, 241, 189), 0x4b6a46: (143, 63, 238, 186),
-    0x4b4d73: (8, 60, 136, 248),   0x4b4dab: (11, 63, 133, 245),
-    0x4b80ce: (139, 192, 764, 248), 0x4b8106: (142, 195, 761, 245),
-    0x45bf66: (785, 214, 901, 246),   # (0x45bf3e, box 9 outer: t_box9_outer since F32 v2, hud_box9_outer_rect)
-    0x45bd88: (266, 70, 759, 168), 0x45be28: (266, 70, 759, 168),
-    0x45bd99: (269, 73, 495, 165), 0x45bdaa: (498, 73, 724, 165),
-    0x45910d: (269, 73, 495, 165), 0x4564a7: (269, 73, 495, 165),
-}
-HUD_BOX5_RIGHT_PANEL_SITE = 0x45bdaa
-# Column split between the two box-5 readout panels: midpoint of the panel
-# lefts (269, 498).  Every table rect's left is >= 100 native px from it.
+# ==== HUD box-sprite frames (thunk_hud_boxframe v5, g_hud_box_tbl) ===========
+# The console's code-drawn frames: Buffer_box_sprite with the outer stroke set d870 / d5a0 and the inner d7f8 (vanilla
+# 1 px each) at fixed native rects, keyed in thunk_hud_boxframe on the caller's return VA.  The engine's own device
+# rects drift (n * floor != floor * n through the seed table), so the thunk substitutes the law's rect per frame.
+# Column split between the two box-5 readout panels: midpoint of the panel lefts (269, 498).  Every frame's left is
+# >= 100 native px from it.
 HUD_BOX5_SPLIT_NATIVE = 383
-
-
-def hud_boxframe_rect(site: int, engine_rect: tuple, g: int) -> tuple:
-    """Device rect thunk_hud_boxframe draws for a HUD Buffer_box_sprite call.
-
-    ENGINE FACT (frida_infowin_clear_20260918T213604/213713.log, 4K + 1600):
-    the InfoWin typewriter ALTERNATES between the two box-5 panels
-    (InfoWin_reset 0x458FF0: cur = (cur-1)&1) and clears the panel it is
-    about to retype with Buffer_box_sprite(d7f8) on rect[cur+1] — d7f8 is a
-    FILLED set (interface.pcx fill cell = the 2-row scanline pair), so the
-    box draw IS the engine's panel clear.  Both shared painters (ret
-    0x45910D reset, 0x4564A7 layout) therefore reach the thunk with EITHER
-    panel's rect.  A site-keyed table alone mapped both to the LEFT panel:
-    the right panel was never cleared (typewriter cursor ran over the old
-    text; stale readout text showed through the scenario-editor palette
-    gaps) and the left was wiped while still displayed.
-
-    LAW: a listed site draws fl(nat*g/16) per edge, where nat is the site's
-    table rect — EXCEPT when the engine's rect lies right of the box-5
-    column split while the table rect lies left of it: the site is a shared
-    panel painter asked for the RIGHT panel, so nat = the right panel's
-    rect.  The split test is in one space (left*16 > split*g) and is
-    resolution-safe: drift is a few px, the margin >= 100 native px.
-    Unlisted sites and g <= 16 pass the engine rect through.
-
-    F32 (2026-10-25): the box-9 sites (HUD_BOXFRAME_MIRROR_SITES) sit in the
-    right console panel, whose seeds thunk_hud_seedscale now puts on the
-    strip's mirror grid (hud_seed_x); their x edges follow it, so the frame
-    stays on the seeds its content is laid out from (d0c, a9c), and the right
-    edge is drawn EXCLUSIVE (r - 1): thunk_box_thick_hollow_flat paints its
-    rect inclusively, vanilla Buffer_box_sprite's r is one past the stroke
-    (vanilla box 9: stroke columns 785 and 900 for d0c 785..901), so the
-    inclusive draw put the right stroke one column too far right and the
-    box's right channel one px short of its left at every g.  The box-9
-    OUTER frame (0x45BF3E) is no longer a table site: t_box9_outer sets its
-    engine rect (hud_box9_outer_rect)."""
-    if g <= 16:
-        return tuple(engine_rect)
-    nat = HUD_BOXFRAME_NAT.get(site)
-    if nat is None:
-        return tuple(engine_rect)
-    if (engine_rect[0] * 16 > HUD_BOX5_SPLIT_NATIVE * g
-            and nat[0] <= HUD_BOX5_SPLIT_NATIVE):
-        nat = HUD_BOXFRAME_NAT[HUD_BOX5_RIGHT_PANEL_SITE]
-    if site in HUD_BOXFRAME_MIRROR_SITES:
-        return (hud_seed_x(nat[0], g, True), popup_scale_floor(nat[1], g),
-                hud_seed_x(nat[2], g, True) - 1, popup_scale_floor(nat[3], g))
-    return tuple(popup_scale_floor(v, g) for v in nat)
-
-
-#: F32: the box-9 inner frame (the mission-year box d0c @0x45BF61): right-panel content, drawn on the mirror grid with
-#: an exclusive right edge.  thunk_hud_boxframe reads a NEGATIVE table x as "mirror this edge" and a negative RIGHT
-#: edge as "mirror, then r - 1" (hud_boxframe_table_row).
-HUD_BOXFRAME_MIRROR_SITES = frozenset({0x45bf66})
 
 #: The box-9 OUTER frame (UnionRect(d0c, a9c) -+ 3, Buffer_box_sprite @0x45BF39, rect = the painter's local): vanilla
 #: (782, 211, 1017, 249), nested 3 px inside the right console panel +0xD90 (779, 56, 1020, 252) on both sides.
@@ -5136,28 +5688,448 @@ HUD_BOX9_OUTER_INSET = 3
 
 def hud_box9_outer_rect(panel_l: int, panel_r: int, g: int) -> Tuple[int, int, int, int]:
     """LAW (F32 v2, the match-opposite-edge-margin rule) -- the rect t_box9_outer hands Buffer_box_sprite for the box-9
-    outer frame, drawn by the INCLUSIVE thick renderer (thunk_hud_boxframe passes an unlisted site's rect through):
-    (P.l + s(3), fl(211g/16), P.r - s(3) - 1, fl(249g/16)), P = the right console panel's device seeds (+0xD90 l / r,
-    on the mirror grid), s(3) = fl(3g/16).  Its channels to the panel's tiled interior (l + 1 .. r - 2) are then
-    s(3) - 1 on BOTH sides at every g; each edge on its own grid (ceil(782g/16) / ceil(1017g/16) - 1, F32 v1 + R - 1)
-    left them one px apart at g 19 / 20 / 29 / 35 / 36 (and the v1 inclusive right edge at 22 of 24 g).  The box stays
-    within 2 px of vanilla x g/16 (the panel's own ceil grid on the right).  g <= 16: the engine's rect, untouched."""
+    outer frame (the painter's local, read back after the draw): (P.l + s(3), fl(211g/16), P.r - s(3) - 1, fl(249g/16)),
+    P = the right console panel's device seeds (+0xD90 l / r, on the mirror grid), s(3) = fl(3g/16).  Its channels to
+    the panel's tiled interior (l + 1 .. r - 2) are then s(3) - 1 on BOTH sides at every g; each edge on its own grid
+    (ceil(782g/16) / ceil(1017g/16) - 1, F32 v1 + R - 1) left them one px apart at g 19 / 20 / 29 / 35 / 36 (and the v1
+    inclusive right edge at 22 of 24 g).  The box stays within 2 px of vanilla x g/16 (the panel's own ceil grid on the
+    right).  The DRAWN rect is hud_box_rects(g)["box9o"] since v5 (the same x edges; its y edges by that law).
+    g <= 16: the engine's rect, untouched."""
     s3 = popup_scale_floor(HUD_BOX9_OUTER_INSET, g)
     return (panel_l + s3, popup_scale_floor(HUD_BOX9_OUTER_NATIVE[1], g),
             panel_r - s3 - 1, popup_scale_floor(HUD_BOX9_OUTER_NATIVE[3], g))
 
 
-def hud_boxframe_table_row(site: int) -> Tuple[int, int, int, int, int]:
-    """g_hud_nat_table's row for `site` (thunk_hud_boxframe's encoding of HUD_BOXFRAME_NAT): (site, l, t, r, b), with
-    the x edges of a HUD_BOXFRAME_MIRROR_SITES row stored NEGATED.  The thunk's per-edge `imul; sar 4` then floors
-    -x*g/16 = -ceil(x*g/16), and its `jns; neg` turns that into ceil(x*g/16) = hud_seed_x(x, g, True) (then `dec` on
-    the right edge, the loop's ecx == 2: the exclusive edge); a positive edge is the plain floor.  The box-5 split test
-    reads the row's l UNSIGNED (`ja`), so a negated l never takes the shared-painter substitution (the box-9 site is
-    not a shared painter)."""
-    l, t, r, b = HUD_BOXFRAME_NAT[site]
-    if site in HUD_BOXFRAME_MIRROR_SITES:
-        l, r = -l, -r
-    return site, l, t, r, b
+# ==== HUD box frames: symmetric channels and insets within the proportion budget (audit P8 / P9 / P12) =============
+# The code-drawn box frames of the console (outer stroke set d870 / d5a0, inner d7f8; vanilla 1 px each) as one law per
+# g: every frame's rect, inclusive, as thunk_hud_boxframe v5 hands it to the inclusive band-map renderer.  Vanilla
+# (half-open native rects, strokes at l, r - 1, t, b - 1): every outer frame sits 4 texels inside its panel's ring
+# (the seed rect +0xD80 / +0xDA0 / +0xDB0's ring column / row; box 9: 3 inside +0xD90), i.e. a 3-px channel ring ->
+# stroke on every side; every inner frame 3 inside its outer (a 2-px channel between the strokes); box 3's and box 6's
+# bottoms share row 247 and box 3's and box 4's tops row 60 (inner: 244 / 63); box 4's bottom stroke is the unit row's
+# top ring row (188, the H188 gold rule); the unit row's scroll arrows (MainWin buttons 8 / 10) abut the inner box-6
+# strokes (143 = 142 + 1, 760 = the right stroke).
+HUD_BOX_NAT = {"box3o": (8, 60, 136, 248), "box3i": (11, 63, 133, 245),
+               "box4o": (140, 60, 241, 189), "box4i": (143, 63, 238, 186),
+               "box5o": (266, 70, 759, 168), "box5a": (269, 73, 495, 165), "box5b": (498, 73, 724, 165),
+               "box6o": (139, 192, 764, 248), "box6i": (142, 195, 761, 245),
+               "box9o": HUD_BOX9_OUTER_NATIVE, "box9i": (785, 214, 901, 246)}
+HUD_BOX_ROWS = tuple(HUD_BOX_NAT)                    # g_hud_box_tbl's row order
+#: Buffer_box_sprite call sites (the caller's return VA) -> the frame they draw.  0x45910D / 0x4564A7 are the
+#: InfoWin's shared panel painters: they clear EITHER box-5 panel (law hud_boxframe_rect), listed as box5a.
+HUD_BOX_SITE_ROW = {0x4b4d73: "box3o", 0x4b4dab: "box3i", 0x4b6a0e: "box4o", 0x4b6a46: "box4i",
+                    0x45bd88: "box5o", 0x45be28: "box5o", 0x45bd99: "box5a", 0x45bdaa: "box5b",
+                    0x45910d: "box5a", 0x4564a7: "box5a", 0x4b80ce: "box6o", 0x4b8106: "box6i",
+                    0x45bf3e: "box9o", 0x45bf66: "box9i"}
+HUD_BOX_G_RANGE = (NATIVE_G + 1, 40)                 # the table's g (g_popup_scale_num is clamped to 16..40)
+HUD_UNIT_ARROW_NATIVE_W = 12                         # MainWin +0x22E28 / +0x22EAC arrow art, 12 x 42
+HUD_BOX_INSET_NATIVE = 2                             # vanilla channel between an outer and its inner stroke
+# The search groups: (variable, side, native edge, the (frame, edge index) slots it fills).  "lo" = a left / top edge
+# (device x is the stroke's first px, ideal n g/16); "hi" = a right / bottom edge given as the native half-open n (device
+# x is the stroke's last px, ideal x + 1 = n g/16).  A variable filling two slots is a vanilla alignment kept exact.
+_HUD_BOX_GROUPS = (
+    ("XL", (("l3", "lo", 8, (("box3o", 0),)), ("r3", "hi", 136, (("box3o", 2),)), ("l3i", "lo", 11, (("box3i", 0),)),
+            ("r3i", "hi", 133, (("box3i", 2),)), ("l4", "lo", 140, (("box4o", 0),)), ("r4", "hi", 241, (("box4o", 2),)),
+            ("l4i", "lo", 143, (("box4i", 0),)), ("r4i", "hi", 238, (("box4i", 2),)))),
+    ("XS", (("l6", "lo", 139, (("box6o", 0),)), ("r6", "hi", 764, (("box6o", 2),)), ("l6i", "lo", 142, (("box6i", 0),)),
+            ("r6i", "hi", 761, (("box6i", 2),)))),
+    ("YLS", (("t3", "lo", 60, (("box3o", 1), ("box4o", 1))), ("b3", "hi", 248, (("box3o", 3), ("box6o", 3))),
+             ("t3i", "lo", 63, (("box3i", 1), ("box4i", 1))), ("b3i", "hi", 245, (("box3i", 3), ("box6i", 3))),
+             ("b4", "hi", 189, (("box4o", 3),)), ("b4i", "hi", 186, (("box4i", 3),)), ("t6", "lo", 192, (("box6o", 1),)),
+             ("t6i", "lo", 195, (("box6i", 1),)))),
+    ("XC", (("l5", "lo", 266, (("box5o", 0),)), ("r5", "hi", 759, (("box5o", 2),)), ("l5a", "lo", 269, (("box5a", 0),)),
+            ("r5a", "hi", 495, (("box5a", 2),)), ("l5b", "lo", 498, (("box5b", 0),)), ("r5b", "hi", 724, (("box5b", 2),)))),
+    ("YC", (("t5", "lo", 70, (("box5o", 1),)), ("b5", "hi", 168, (("box5o", 3),)),
+            ("t5i", "lo", 73, (("box5a", 1), ("box5b", 1))), ("b5i", "hi", 165, (("box5a", 3), ("box5b", 3))))),
+    ("R9", (("t9", "lo", 211, (("box9o", 1),)), ("b9", "hi", 249, (("box9o", 3),)), ("t9i", "lo", 214, (("box9i", 1),)),
+            ("b9i", "hi", 246, (("box9i", 3),)), ("l9i", "lo", 785, (("box9i", 0),)))),
+)
+
+
+def _hud_box_seeds(g: int) -> dict:
+    return {k: tuple(hud_seed_scaled(f + 4 * i, HUD_PANEL_NAT[k][i], g) for i in range(4))
+            for k, f in HUD_PANEL_FIELDS.items()}
+
+
+def hud_box_rects_deployed(g: int) -> dict:
+    """The frames as 1.0.4 / v6 drew them (g > 16), the law's tie-break reference: fl(n g/16) per edge, every edge
+    inclusive (the right / bottom stroke one px past the NN image of vanilla's r - 1 / b - 1 wherever n g/16 is whole);
+    box 9 per F32 v2 (outer hud_box9_outer_rect, inner on the mirror grid with an exclusive right edge)."""
+    out = {k: tuple(popup_scale_floor(v, g) for v in n) for k, n in HUD_BOX_NAT.items()}
+    r = _hud_box_seeds(g)["R"]
+    out["box9o"] = hud_box9_outer_rect(r[0], r[2], g)
+    l, t, rr, b = HUD_BOX_NAT["box9i"]
+    out["box9i"] = (hud_seed_x(l, g, True), popup_scale_floor(t, g), hud_seed_x(rr, g, True) - 1, popup_scale_floor(b, g))
+    return out
+
+
+@functools.lru_cache(maxsize=None)
+def _hud_gold_bands(g: int) -> Tuple[dict, dict]:
+    """(column bands, row bands) of the console gold rules at g (hud_rule_bands on the law's seeds)."""
+    seeds = _hud_box_seeds(g)
+    return hud_rule_bands(g, seeds, hud_strip_w(g), popup_scale_floor(CONSOLE_STRIP_NATIVE_H, g))[:2]
+
+
+def _hud_gold_runs(grp: str, v: dict, k: int, g: int) -> tuple:
+    """16 x (the dark run gold rule -> outer stroke on the screen - vanilla's run x g/16) for every panel side of a
+    group (audit S2): each run, not only each edge, within 1 px of vanilla (left panel 4 / 4, its tops / bottoms and
+    the unit row's 3, the centre's L / R 5 / 4, T / B 3 / 4).  Box 9's are F32 v2's (owner-approved), not here."""
+    cols, rows = _hud_gold_bands(g)
+    if grp == "XL":
+        return (("left panel gold run L", 16 * (v["l3"] - cols[3][1]) - 4 * g),
+                ("left panel gold run R", 16 * (cols[245][0] - 1 - v["r4"]) - 4 * g))
+    if grp == "YLS":
+        return (("left panel gold run T", 16 * (v["t3"] - rows[56][1]) - 3 * g),
+                ("left panel gold run B", 16 * (rows[251][0] - 1 - v["b3"]) - 3 * g),
+                ("unit row gold run T", 16 * (v["t6"] - rows[188][1]) - 3 * g))
+    if grp == "XC":
+        return (("centre gold run L", 16 * (v["l5"] - cols[260][1]) - 5 * g),
+                ("centre gold run R", 16 * (cols[763][0] - 1 - v["r5"]) - 4 * g))
+    if grp == "YC":
+        return (("centre gold run T", 16 * (v["t5"] - rows[66][1]) - 3 * g),
+                ("centre gold run B", 16 * (rows[172][0] - 1 - v["b5"]) - 4 * g))
+    return ()
+
+
+def _hud_gap_terms(grp: str, v: dict, k: int, g: int) -> tuple:
+    """16 x (gap between neighbouring frames - vanilla's x g/16), held within 1 px as a BUDGET only (not ranked, so no
+    assignment that already met it moves; audit item 5): box 3 | box 4 (4), box 4 / box 6 (3), the box-5 panels (3),
+    box 5b's right stroke -> box 5's (34, K-px strokes apart: inset-like) -- 1.25 px short at g 18 / 26 / 34 before."""
+    if grp == "XL":
+        return (("box 3 | box 4 gap", 16 * (v["l4"] - v["r3"] - 1) - 4 * g),)
+    if grp == "YLS":
+        return (("box 4 / box 6 gap", 16 * (v["t6"] - v["b4"] - 1) - 3 * g),)
+    if grp == "XC":
+        return (("box 5 panel gap", 16 * (v["l5b"] - v["r5a"] - 1) - 3 * g),
+                ("box 5b -> box 5 right gap", 16 * (v["r5"] - v["r5b"] - k) - 34 * g))
+    return ()
+
+
+@functools.lru_cache(maxsize=None)
+def _hud_left_gold_edges(g: int) -> Tuple[int, int]:
+    """(end of gold rule 3, start of gold rule 245): the inner edges of the gold rules that flank the left console panel
+    at g (hud_rule_bands' column bands, exclusive / inclusive).  The left panel's L / R channels are measured from them
+    (audit B1, 2026-12-28): what the eye reads is gold -> stroke, the dark ring texels 4 / 244 included.  Since the
+    report-rule flush (2026-12-29) both rules sit on the seed's edges (L.l, L.r), so texels 4 and 244 are the 1-px ring
+    columns and these channels equal the ones from the ring px; L = R holds but at g 19 / 22 / 35 / 38, where it
+    would need an edge more than 1 px off vanilla x g/16 (accepted by the owner, hud_rule_bands)."""
+    cols = _hud_gold_bands(g)[0]
+    return cols[3][1], cols[245][0]
+
+
+def _hud_box_terms(grp: str, v: dict, p: dict, k: int, g: int, fixed: dict):
+    """-> (insets [(name, px)], symmetries [(name, a - b)], alignments [(name, off)], extra 16x errors [(name, e)]) of one
+    candidate assignment v of a group."""
+    lp, cp, sp, rp = p["L"], p["C"], p["S"], p["R"]
+    if grp == "XL":
+        ins = (("box3 L", v["l3i"] - v["l3"] - k), ("box3 R", v["r3"] - v["r3i"] - k),
+               ("box4 L", v["l4i"] - v["l4"] - k), ("box4 R", v["r4"] - v["r4i"] - k))
+        e3, p245 = _hud_left_gold_edges(g)
+        sym = (("left panel gold -> stroke channel L = R", (v["l3"] - e3) - (p245 - 1 - v["r4"])),
+               ("box 3 inset L = R", ins[0][1] - ins[1][1]), ("box 4 inset L = R", ins[2][1] - ins[3][1]))
+        return ins, sym, (), ()
+    if grp == "XS":
+        ins = (("box6 L", v["l6i"] - v["l6"] - k), ("box6 R", v["r6"] - v["r6i"] - k))
+        extra = (("arrow 8 left", 16 * (v["l6i"] + k) - 143 * g), ("arrow 10 right", 16 * (v["r6i"] - k + 1) - 760 * g))
+        return ins, (("box 6 inset L = R", ins[0][1] - ins[1][1]),), (), extra
+    if grp == "YLS":
+        ins = (("box3 T", v["t3i"] - v["t3"] - k), ("box3 B", v["b3"] - v["b3i"] - k),
+               ("box4 B", v["b4"] - v["b4i"] - k), ("box6 T", v["t6i"] - v["t6"] - k))
+        sym = (("left panel ring channel T = B", (v["t3"] - lp[1]) - (lp[3] - 1 - v["b3"])),
+               ("unit row ring channel T = B", (v["t6"] - sp[1]) - (sp[3] - 1 - v["b3"])),
+               ("box 3 inset T = B", ins[0][1] - ins[1][1]), ("box 4 inset T = B", ins[0][1] - ins[2][1]),
+               ("box 6 inset T = B", ins[3][1] - ins[1][1]))
+        return ins, sym, (("box 4 bottom on the H188 rule", v["b4"] - (sp[1] + k - 1)),), ()
+    if grp == "XC":
+        ins = (("box5 L", v["l5a"] - v["l5"] - k),)
+        return ins, (("centre ring channel L = R", (v["l5"] - cp[0]) - (cp[2] - 1 - v["r5"])),), (), ()
+    if grp == "YC":
+        ins = (("box5 T", v["t5i"] - v["t5"] - k), ("box5 B", v["b5"] - v["b5i"] - k))
+        sym = (("centre ring channel T = B", (v["t5"] - cp[1]) - (cp[3] - 1 - v["b5"])),
+               ("box 5 inset T = B", ins[0][1] - ins[1][1]))
+        return ins, sym, (), ()
+    l9 = fixed["box9o"][0]
+    ins = (("box9 T", v["t9i"] - v["t9"] - k), ("box9 B", v["b9"] - v["b9i"] - k), ("box9 L", v["l9i"] - l9 - k))
+    cols, rows = _hud_gold_bands(g)                   # on the screen (audit item 2): gold 778 -> stroke = stroke -> gold 252
+    sym = (("box 9 bottom channel = sides", (rows[252][0] - 1 - v["b9"]) - (l9 - cols[778][1])),
+           ("box 9 inset T = B", ins[0][1] - ins[1][1]))
+    return ins, sym, (), ()
+
+
+def _hud_box_err(side: str, n: int, x: int, g: int) -> int:
+    """16 x (device edge - vanilla x g/16): a lo edge's first px against n g/16, a hi edge's end (x + 1) against it."""
+    return 16 * x - n * g if side == "lo" else 16 * (x + 1) - n * g
+
+
+def _hud_box_cands(side: str, n: int, g: int) -> List[int]:
+    lo = -((16 - n * g) // 16)                       # ceil((n g - 16) / 16): the least x with 16 x >= n g - 16
+    hi = (n * g + 16) // 16
+    d = 0 if side == "lo" else 1
+    return list(range(lo - d, hi - d + 1))
+
+
+@functools.lru_cache(maxsize=None)
+def _hud_box_solve(g: int):
+    k = stroke_width(g)
+    p = _hud_box_seeds(g)
+    cur = hud_box_rects_deployed(g)
+    out = {name: list(r) for name, r in cur.items()}
+    report = {}
+    for grp, variables in _HUD_BOX_GROUPS:
+        best = None
+        for combo in itertools.product(*[_hud_box_cands(s, n, g) for _, s, n, _ in variables]):
+            v = {name: x for (name, _s, _n, _t), x in zip(variables, combo)}
+            ins, sym, al, extra = _hud_box_terms(grp, v, p, k, g, cur)
+            errs = [abs(16 * px - HUD_BOX_INSET_NATIVE * g) for _, px in ins]
+            errs += [abs(_hud_box_err(s, n, v[name], g)) for name, s, n, _ in variables]
+            errs += [abs(e) for _, e in extra]
+            errs += [abs(e) for _, e in _hud_gold_runs(grp, v, k, g)]
+            if max(errs) > 16 or any(abs(e) > 16 for _, e in _hud_gap_terms(grp, v, k, g)):
+                continue
+            changed = sum(1 for name, _s, _n, slots in variables if cur[slots[0][0]][slots[0][1]] != v[name])
+            key = (sum(1 for _, d in sym if d), sum(abs(d) for _, d in sym), sum(1 for _, d in al if d), max(errs),
+                   sum(errs), changed, combo)
+            if best is None or key < best[0]:
+                best = (key, v, sym, al)
+        assert best is not None, (grp, g)            # the deployed rects are always a candidate within the budget
+        for name, _s, _n, slots in variables:
+            for frame, i in slots:
+                out[frame][i] = best[1][name]
+        report[grp] = tuple((name, d) for name, d in best[2] + best[3] if d)
+    return {name: tuple(r) for name, r in out.items()}, report
+
+
+def hud_box_rects(g: int) -> dict:
+    """LAW (audit P8 / P9 / P12, 2026-12-28) -- every HUD box frame's device rect at g (17..40), inclusive edges, as
+    thunk_hud_boxframe v5 hands it to the inclusive renderer (table g_hud_box_tbl, one row per HUD_BOX_ROWS).
+
+    Defects it replaces (all in 1.0.4): each edge was fl(n g/16) on its own grid and drawn INCLUSIVE, so the right /
+    bottom stroke sat one px past the NN image of vanilla's r - 1 / b - 1 and every ring -> stroke channel was one px
+    wider on the left / top than on the right / bottom (4K 9 / 8; 1920x1080 5 / 3 in the left panel), and an outer and
+    its inner frame, floored apart, put the 2-px channel between them at different widths per side (4K box 3 5 / 6).
+
+    The law: per group of coupled edges (box 3 + 4 x; box 6 x with the unit-row arrows; box 3 + 4 + 6 y; box 5 x; box 5
+    y; box 9 y), the integer edges that keep EVERY stroke within 1 px of vanilla x g/16 (a lo edge's first px against
+    n g/16, a hi edge's last px + 1 against it), every outer -> inner channel within 1 px of 2 g/16, every dark run
+    from a gold rule to the outer stroke on the screen within 1 px of vanilla's run x g/16 (_hud_gold_runs, audit S2:
+    an edge and a rule each within 1 px could put the run between them 1.25 px off -- the centre's right at g 27), and box 6's
+    inner strokes where the unit-row arrows abut them (arrow 8's left within 1 px of 143 g/16, arrow 10's right of
+    760 g/16) -- and among those the assignment with the most symmetric pairs: each panel's ring -> stroke channels
+    equal on opposite sides (the left panel's L / R -- measured from the inner edges of the gold rules 3 / 245 that flank
+    it, as the eye reads it: _hud_left_gold_edges, audit B1 -- and T / B, the unit row's T / B, the centre's L / R and
+    T / B, box 9's bottom = its sides), each frame's outer -> inner channels equal on opposite sides; then box 4's bottom stroke on the
+    H188 rule's rows (S.t .. S.t + K - 1, vanilla's shared row 188); then the least worst error, the least total error,
+    the fewest edges moved from 1.0.4.  The vanilla alignments are kept exact in every case (box 3 / box 4 tops, box 3 /
+    box 6 bottoms, their inner rows, the box-5 panels' rows).  Box 9's outer x (F32 v2, hud_box9_outer_rect: already
+    symmetric) and its inner right edge (the mirror grid, exclusive) are kept.  Where no assignment within the budget
+    makes a pair symmetric, the pair stays one px apart (hud_box_asymmetries names them): symmetry there needs an
+    edge > 1 px off vanilla x g/16 -- the owner's call (feedback: present proportion trades).
+
+    The ring channel is measured from the ring px (the seed's l / r - 1 / t / b - 1), which MainWin_tile_panels leaves
+    1 px at every g; the frames' positions, not that channel's width, are what is proportionate to vanilla."""
+    assert HUD_BOX_G_RANGE[0] <= g <= HUD_BOX_G_RANGE[1], g
+    return _hud_box_solve(g)[0]
+
+
+def hud_box_asymmetries(g: int) -> Tuple[str, ...]:
+    """The symmetric pairs (and the box-4 / H188 alignment) hud_box_rects leaves unequal at g, as (name, px apart):
+    each would need an edge or a channel more than 1 px off vanilla x g/16."""
+    assert HUD_BOX_G_RANGE[0] <= g <= HUD_BOX_G_RANGE[1], g
+    return tuple(nd for grp in _hud_box_solve(g)[1].values() for nd in grp)
+
+
+def hud_unit_arrow_edges(g: int) -> Tuple[int, int]:
+    """LAW (audit P12) -- the HUD unit row's scroll arrows at g > 16: (arrow 8's left, arrow 10's right, exclusive), the
+    MainWin-local x where their tips meet box 6's inner strokes, as vanilla's do (arrow 8 at 143 = the left stroke 142
+    + 1, arrow 10 ending at 760 = the right stroke): hud_box_rects(g)["box6i"] l + K and r - K + 1, K = stroke_width(g)
+    (the box-6 search keeps both within 1 px of vanilla x g/16).  Was cec + s(4) / cf4 - s(4) from the outer frame's
+    seeds: the tip covered the inner stroke's second column on 4 rows at g = 30 (2560x1440, 1920x1440)."""
+    l, _t, r, _b = hud_box_rects(g)["box6i"]
+    k = stroke_width(g)
+    return l + k, r - k + 1
+
+
+def hud_boxframe_rect(site: int, engine_rect: tuple, g: int) -> tuple:
+    """Device rect thunk_hud_boxframe v5 draws for a HUD Buffer_box_sprite call: a listed site (HUD_BOX_SITE_ROW) draws
+    its frame's hud_box_rects(g) rect; an unlisted site -- and every site at g <= 16 or past the table (g > 40) -- the
+    engine's own rect.
+
+    ENGINE FACT (frida_infowin_clear_20260918T213604/213713.log, 4K + 1600): the InfoWin typewriter ALTERNATES between
+    the two box-5 panels (InfoWin_reset 0x458FF0: cur = (cur-1)&1) and clears the panel it is about to retype with
+    Buffer_box_sprite(d7f8) on rect[cur+1] -- d7f8 is a FILLED set (interface.pcx fill cell = the 2-row scanline pair),
+    so the box draw IS the engine's panel clear.  Both shared painters (ret 0x45910D reset, 0x4564A7 layout) therefore
+    reach the thunk with EITHER panel's rect: listed as box5a, they draw box5b when the engine's rect lies right of the
+    box-5 column split (left * 16 > split * g: one space, resolution-safe -- drift is a few px, the margin >= 100 native
+    px).  A site-keyed table alone mapped both to the LEFT panel: the right panel was never cleared (typewriter cursor
+    over the old text) and the left was wiped while still displayed."""
+    if g <= NATIVE_G or g > HUD_BOX_G_RANGE[1] or site not in HUD_BOX_SITE_ROW:
+        return tuple(engine_rect)
+    row = HUD_BOX_SITE_ROW[site]
+    if row == "box5a" and engine_rect[0] * 16 > HUD_BOX5_SPLIT_NATIVE * g:
+        row = "box5b"
+    return hud_box_rects(g)[row]
+
+
+# ==== HUD MENU / COMMLINK plates: the band centred in its slot of the console art (audit P10) =======================
+# MENU (FlatButton 0x7B1804) and COMMLINK (0x7B2350) are 106 x 14 windows (seeds +0xA5C / +0xA6C) whose face IS the
+# 106 x 14 state sprite (idle / hover / pressed), over a black slot in console2_A.pcx: MENU's band at texels 11..116 x
+# 20..33 in the slot 9..117 x 18..35 (black 2 / 1 / 2 / 2, L / R / T / B), COMMLINK's at 908..1013 x 22..35 in
+# 906..1013 x 20..37 (black 2 / 0 / 2 / 2).  Above g = 16 the slot is the backdrop stretch (hud_backdrop_first_col /
+# first_row), the window was its seed's floor image, and the 2D zoom recovered the face's native size by the CEIL
+# inverse of the window (btn_native_dim): 15 rows for a 22-row window at g = 25 and 107 columns for COMMLINK's 166 --
+# one key row / column stretched into the band: a black row under it (bottom 4 vs top 3), a black sliver right of
+# COMMLINK where vanilla has none, widths 165 / 164 there (all in 1.0.4).
+HUD_PLATE_NAMES = ("MENU", "COMMLINK")
+HUD_PLATE_FIELDS = {"MENU": 0xA5C, "COMMLINK": 0xA6C}
+HUD_PLATE_OBJECTS = {"MENU": 0x7B1804, "COMMLINK": 0x7B2350}      # MainWin FlatButtons[3] / [4]
+HUD_PLATE_NAT = {"MENU": (11, 20, 117, 34), "COMMLINK": (908, 22, 1014, 36)}   # vanilla windows (half-open)
+HUD_PLATE_SLOT = {"MENU": (9, 18, 118, 36), "COMMLINK": (906, 20, 1014, 38)}   # the art's black slots (half-open)
+HUD_PLATE_FACE = (106, 14)                                       # the state sprite = the window's native size
+HUD_PLATE_ANCHOR = {"MENU": "left", "COMMLINK": "right"}         # the edge on its band texel's NN image
+
+
+def _hud_plate_err(name: str, l: int, r: int, w: int, g: int) -> int:
+    """16 x the plate's free side margin (MENU's right, COMMLINK's left) minus its vanilla x g/16."""
+    (nl, _nt, nr, _nb), (sl, _st, sr, _sb) = HUD_PLATE_NAT[name], HUD_PLATE_SLOT[name]
+    if HUD_PLATE_ANCHOR[name] == "left":
+        return 16 * (hud_backdrop_first_col(sr, w) - r) - (sr - nr) * g
+    return 16 * (l - hud_backdrop_first_col(sl, w)) - (nl - sl) * g
+
+
+@functools.lru_cache(maxsize=None)
+def hud_plate_rects(g: int) -> dict:
+    """LAW (audit P10) -- the MENU / COMMLINK windows (l, t, r, b), half-open, as t_hud_plates stores them over the
+    seeds (+0xA5C / +0xA6C) after thunk_hud_seedscale, on the backdrop's own grid (hud_backdrop_first_col / first_row of
+    the strip w x h): MENU's left on its band's first texel (first_col(11): the black left is the NN image of vanilla's
+    two black texels), COMMLINK's right on the slot's end (first_col(1014): no black right, as vanilla).  One width W for
+    both (vanilla's equal 106): of half_down(106 g, 16) and its two neighbours, the one with the smallest worst error
+    over W itself, MENU's black right and COMMLINK's black left against vanilla x g/16 (ties: the W nearest 106 g/16,
+    then the smaller); within 1 px of vanilla x g/16 at every g.  Height H per plate: within 1 px of 14 g/16 with the
+    slot's leftover even, centred -- equal black above and below (vanilla 2 / 2); ties the taller.  The face renders at
+    its native 106 x 14 for these two objects whatever the window (t_hud_plate_pin, after the CEIL inverse), so the
+    zoom maps the whole band onto the window.  g <= 16: the vanilla seeds."""
+    if g <= NATIVE_G:
+        return dict(HUD_PLATE_NAT)
+    w, h = hud_strip_w(g), popup_scale_floor(CONSOLE_STRIP_NATIVE_H, g)
+    fw, fh = HUD_PLATE_FACE
+    anchor = {n: hud_backdrop_first_col(HUD_PLATE_NAT[n][0 if HUD_PLATE_ANCHOR[n] == "left" else 2], w)
+              for n in HUD_PLATE_NAMES}
+
+    def span(n, width):
+        return (anchor[n], anchor[n] + width) if HUD_PLATE_ANCHOR[n] == "left" else (anchor[n] - width, anchor[n])
+
+    def wkey(width):
+        errs = [abs(16 * width - fw * g)] + [abs(_hud_plate_err(n, *span(n, width), w, g)) for n in HUD_PLATE_NAMES]
+        return max(errs), abs(16 * width - fw * g), width
+    hw = half_down(fw * g, 16)
+    width = min((hw - 1, hw, hw + 1), key=wkey)
+    out = {}
+    for n in HUD_PLATE_NAMES:
+        l, r = span(n, width)
+        top, bot = hud_backdrop_first_row(HUD_PLATE_SLOT[n][1], h), hud_backdrop_first_row(HUD_PLATE_SLOT[n][3], h)
+        hh = min((x for x in range(half_down(fh * g, 16) - 1, half_down(fh * g, 16) + 2) if not (bot - top - x) & 1),
+                 key=lambda x: (abs(16 * x - fh * g), -x))
+        t = top + (bot - top - hh) // 2
+        out[n] = (l, t, r, t + hh)
+    return out
+
+
+
+def hud_plate_zoom_src(obj: int, g: int):
+    """LAW (audit P10) -- the native (w, h) MENU / COMMLINK's face renders at under the 2D zoom (t_hud_plate_pin, after
+    thunk_tutbtn_post's CEIL inverse): their 106 x 14 state sprite whole, whatever the window (hud_plate_rects is not
+    the floor image of the seed, and the CEIL inverse of a window one px past fl(n g/16) is n + 1: a key row / column
+    stretched into the band).  None for every other object, and at g <= 16 (no zoom)."""
+    if g > NATIVE_G and obj in HUD_PLATE_OBJECTS.values():
+        return HUD_PLATE_FACE
+    return None
+
+# ==== g_hud_box_tbl: the per-g table the HUD frame / plate / arrow thunks read (assemble_hud_box_frames.py) =========
+#: Row order: the box frames (inclusive rects, thunk_hud_boxframe v5), the two plates (half-open windows, t_hud_plates),
+#: the unit-row arrows (arrow 8's left, arrow 10's right, 0, 0; thunk_hud_arrowseeds v2).  Each row four int16, little
+#: endian; one block of rows per g, g = HUD_BOX_G_RANGE[0] .. [1].
+# ==== HUD box 3 / box 4 text clips (audit S4, 2026-12-28) ====
+HUD_TEXT_BOXES = ("box3", "box4")
+HUD_TEXT_CLIP_NAT = {"box3": (14, 66, 130, 242), "box4": (146, 66, 235, 183)}    # half-open (Buffer_set_clip)
+HUD_TEXT_CLIP_ENGINE = {"box3": (8, 60, 136, 248), "box4": (140, 60, 241, 189)}  # the engine rects the clip derives from
+HUD_TEXT_CLIP_INSET_NATIVE = 3              # the engine insets them twice by s(3) (thunk_hud_n01 / n02)
+HUD_TEXT_GAP_NATIVE = 2                     # vanilla inner stroke -> clip, every side
+
+
+def hud_box_text_clip_engine(box: str, g: int) -> Tuple[int, int, int, int]:
+    """The clip 1.0.4 sets for box 3's unit text / box 4's tile text (StatusWin_draw_active @0x4B4DF2 /
+    StatusWin_draw_status @0x4B6A6F): the engine rect fl(n g/16) inset twice by s(3) -- blind to where the frames are
+    drawn (measured on the emulated painters at every g)."""
+    s3 = popup_scale_floor(HUD_TEXT_CLIP_INSET_NATIVE, g) if g > NATIVE_G else HUD_TEXT_CLIP_INSET_NATIVE
+    l, t, r, b = (popup_scale_floor(v, g) if g > NATIVE_G else v for v in HUD_TEXT_CLIP_ENGINE[box])
+    return l + 2 * s3, t + 2 * s3, r - 2 * s3, b - 2 * s3
+
+
+def hud_box_text_gaps(inner: Tuple[int, int, int, int], clip: Tuple[int, int, int, int], k: int) -> Tuple[int, ...]:
+    """(L, T, R, B) device px between an inner frame's K-px stroke (inner: inclusive rect) and a half-open clip."""
+    l, t, r, b = inner
+    return clip[0] - (l + k), clip[1] - (t + k), (r - k + 1) - clip[2], (b - k + 1) - clip[3]
+
+
+def hud_box_text_clip(box: str, g: int) -> Tuple[Tuple[int, int, int, int], Tuple[int, int], bool]:
+    """LAW (audit S4) -- box 3's / box 4's text clip at g (17..40), half-open: hud_box_text_clips(g)[box]."""
+    return hud_box_text_clips(g)[box]
+
+
+@functools.lru_cache(maxsize=None)
+def hud_box_text_clips(g: int) -> dict:
+    """LAW (audit S4) -- the text clips of box 3 (the unit) and box 4 (the tile) at g (17..40), half-open, from the
+    frames the law draws: each inner rect (hud_box_rects) inset by K + cx left and right and K + cy top and bottom --
+    the stroke -> clip gaps equal on opposite sides (vanilla 2 / 2 / 2 / 2) -- with ONE cy for both (their inner tops
+    share a row, so their first lines stay level, as vanilla's).  Of cx3, cx4, cy in 1 .. round(2g/16) + 2: every clip
+    edge within 1 px of vanilla x g/16 (HUD_TEXT_CLIP_NAT) if any choice allows it; then no gap below 1.0.4's smaller
+    one on its axis (hud_box_text_clip_engine against the 1.0.4 frames: the floor); then the least worst, then the
+    least total edge error against vanilla x g/16 (proportionate to VANILLA, audit S1: at g 32 = 2x that is gap 4,
+    every edge exact, not a wider 1.0.4-like gap); then every gap at least 1.0.4's larger one; then the gaps nearest
+    2g/16.
+    -> {box: (clip, (cx, cy), within)}; within False where no choice keeps every edge within 1 px (the owner's list)."""
+    k = stroke_width(g)
+    rects, old = hud_box_rects(g), hud_box_rects_deployed(g)
+    hi = (HUD_TEXT_GAP_NATIVE * g + 8) // 16 + 2
+    base = {b: hud_box_text_gaps(old[b + "i"], hud_box_text_clip_engine(b, g), k) for b in HUD_TEXT_BOXES}
+
+    def one(b, cx, cy):
+        l, t, r, bb = rects[b + "i"]
+        clip = (l + k + cx, t + k + cy, r - k + 1 - cx, bb - k + 1 - cy)
+        errs = [abs(16 * c - n * g) for c, n in zip(clip, HUD_TEXT_CLIP_NAT[b])]
+        bs = base[b]
+        return (clip, max(errs), cx < min(bs[0], bs[2]) or cy < min(bs[1], bs[3]),
+                cx < max(bs[0], bs[2]) or cy < max(bs[1], bs[3]), sum(errs))
+    best = None
+    for cx3 in range(1, hi + 1):
+        for cx4 in range(1, hi + 1):
+            for cy in range(1, hi + 1):
+                a, b = one("box3", cx3, cy), one("box4", cx4, cy)
+                err = max(a[1], b[1])
+                within = err <= 16
+                key = (not within, a[2] or b[2], err, a[4] + b[4], a[3] + b[3],
+                       sum(abs(16 * c - HUD_TEXT_GAP_NATIVE * g) for c in (cx3, cx4, cy)), cx3, cx4, cy)
+                if best is None or key < best[0]:
+                    best = (key, {"box3": (a[0], (cx3, cy), a[1] <= 16), "box4": (b[0], (cx4, cy), b[1] <= 16)})
+    return best[1]
+
+
+HUD_BOX_TABLE_ROWS = HUD_BOX_ROWS + HUD_PLATE_NAMES + ("arrows",) + ("clip3", "clip4")
+HUD_BOX_TABLE_ROW_BYTES = 8
+
+
+def hud_box_table_rows(g: int) -> List[Tuple[int, int, int, int]]:
+    """g_hud_box_tbl's rows at g (17..40), in HUD_BOX_TABLE_ROWS order."""
+    frames, plates = hud_box_rects(g), hud_plate_rects(g)
+    return [frames[n] for n in HUD_BOX_ROWS] + [plates[n] for n in HUD_PLATE_NAMES] + \
+        [hud_unit_arrow_edges(g) + (0, 0)] + [hud_box_text_clip(b, g)[0] for b in HUD_TEXT_BOXES]
+
+
+def hud_box_table() -> bytes:
+    """g_hud_box_tbl: hud_box_table_rows for every g in HUD_BOX_G_RANGE, int16 little endian."""
+    import struct
+    return b"".join(struct.pack("<4h", *row) for g in range(HUD_BOX_G_RANGE[0], HUD_BOX_G_RANGE[1] + 1)
+                    for row in hud_box_table_rows(g))
 
 
 # ==== Combat console (BattleWin) ============================================
@@ -14263,6 +15235,14 @@ def slide_rail_outer_row(screen_h_dev: int, g: int, screen_is_800: bool = False)
     if g <= NATIVE_G:
         return 0x5E + (0 if screen_is_800 else 0x90)
     return screen_h_dev - (530 * g) // 16
+
+
+def slide_strip_cover_h(g: int) -> int:
+    """Rows of the HUD strip, from its top, that every slide_show / slide_hide animation frame draws back over the
+    sliding window (the clip bottom at 0x45D5D7 / 0x45DB72).  Vanilla 57: more than the 44 rows by which a full-height
+    window (490 at top 65, strip top 511) reaches under the strip, so the strip always ends up in front.  Left at 57 it
+    is shorter than the scaled overlap from g = 21 up, and rows of the window's foot stay painted over the strip."""
+    return 57 if g <= NATIVE_G else popup_scale_floor(57, g)
 
 
 def slide_rail_outer_a(win_top_dev: int, screen_h_dev: int, g: int, screen_is_800: bool = False) -> int:

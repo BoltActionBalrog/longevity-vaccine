@@ -1,10 +1,10 @@
 ---
 name: project-smac-hud-scaling
-description: In-game bottom HUD (console strip) scaling — architecture map, key globals, investigation state
+description: In-game bottom HUD (console strip) scaling (CLOSED) — architecture map, key globals, investigation history
 type: project
 ---
 
-ACTIVE (started 2026-07-04, investigation phase). Scale the in-game bottom HUD + NetMsg chat/notification ticker + MP time-control widget. Full detail + NEXT steps live in the maintainer's work log (top OPEN item).
+CLOSED (started 2026-07-04; the HUD scales at every resolution since 1.0.0). Scale the in-game bottom HUD + NetMsg chat/notification ticker + MP time-control widget. This note is the investigation history; the 1.0.4 border work (gold rules, box frames, plates, arrows, text clips, HQ-report flush) is [[project-smac-hud-borders]].
 
 Architecture (confirmed via static sweep of refs\thinker + Ghidra decompiles; symbols in terranx.h + Ghidra):
 - The HUD strip is the **non-client area of the fullscreen map window** `MapWin_g` (Console) @0x9156B0 — not a separate window. `Console_init` @0x51D890; map client H = ScreenH − strip height.

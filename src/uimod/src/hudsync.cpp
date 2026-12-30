@@ -18,13 +18,31 @@
 // entry syncs the info tile to the unit the loop waits on (move mode: the unit's square; view mode: the map
 // cursor the player walked there) and repaints when it differs -- what Console_set_move does.
 // The unit array is taken from modernctl's resolver (Thinker's modify_unit_limit relocates it).
+//
+// UNDER THINKER 5.6.2 both engine functions are dead past their entry: Thinker runs its own Console_veh_turn and
+// Console_human_turn (gamewin.cpp) and calls them directly. On the pinned build each fix sits at the ENTRY of
+// Thinker's function instead (thinkerport.cpp), which every caller passes once:
+//   (b) is an entry hook already: the same call, at the same moment.
+//   (a) The engine's stub sits after the function's opening block, on its ControlTurnMove != 0 branch, right before
+//       the move-mode test. Thinker's function opens with the same block (dword_90D930 = 0, WorldWin_set_world_map,
+//       GameState &= ~0x400, dword_93A940 = 1, field_23D1C = 0, the per-unit flag loop) and then makes the same
+//       test (`if (*ControlTurnMove) { if (MapWin->InVehMode) Console_set_move(This, 1); else Console_set_view(..`).
+//       That block neither reads nor writes anything the fix reads or writes (measured on the pinned DLL by the
+//       re-pin resolver's at.humanTurnModeRead recipe: its one call and its five stores), so the fix made at the
+//       entry, with the ControlTurnMove test spelled out, is the fix made at the engine's site. What it leaves
+//       different is only that WorldWin_set_world_map runs with MoveMode already 1 -- the state it runs in at the
+//       start of every ordinary turn.
+// On any other Thinker build that owns either function, that fix is not in force and the log says so.
 #include "hudsync.h"
 
 #include <windows.h>
+#include <cstdarg>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 
 #include "modernctl.h"
+#include "thinkerport.h"
 #include "uimodlog.h"
 
 void UimodLog(const char* msg);
@@ -36,6 +54,10 @@ constexpr uintptr_t kVA_StatusWinRedraw = 0x4B9EA0;
 constexpr uintptr_t kVA_StatusWinSetLoc = 0x4B9F90;
 constexpr uintptr_t kVA_CurVeh          = 0x93928C;   // Console+0x23BDC
 constexpr uintptr_t kVA_MoveMode        = 0x939288;   // Console+0x23BD8 fUnitNotViewMode
+constexpr uintptr_t kVA_ControlTurnMove = 0x9B2070;   // nonzero: a turn in progress (load_daemon sets it)
+constexpr uintptr_t kVA_Multiplayer     = 0x93F660;   // MultiplayerActive
+constexpr uintptr_t kVA_GameState       = 0x9A64C0;   // bit 0x80: the scenario editor
+constexpr size_t    kConVehId           = 0x23BDC;    // Console +: the unit awaiting orders (CurVeh)
 constexpr uintptr_t kVA_CurIdx          = 0x9392B8;   // map cursor history index; the cursor tile = [0x9392C0 + 4*idx], [0x939340 + 4*idx]
 constexpr uintptr_t kVA_CurXs           = 0x9392C0, kVA_CurYs = 0x939340;
 constexpr size_t kInfoTileX = 0x15B4, kInfoTileY = 0x15B8, kVehOrder = 0x11, kVehStride = 0x34;
@@ -134,6 +156,21 @@ __declspec(naked) void StubHumanTurnMode()
     }
 }
 
+// The two fixes at the entry of Thinker's own functions (thinkerport.cpp; ecx = the Console in both).
+int __cdecl OnThinkerVehTurn(void*, int*)
+{
+    SyncOnVehTurn();
+    return 0;
+}
+
+int __cdecl OnThinkerHumanTurn(void* console, int*)
+{
+    if (Rd(kVA_ControlTurnMove) != 0 && Rd(kVA_Multiplayer) == 0 && !(Rd(kVA_GameState) & 0x80) &&
+        *reinterpret_cast<const int*>(static_cast<const BYTE*>(console) + kConVehId) >= 0)
+        *reinterpret_cast<int*>(At(kVA_MoveMode)) = 1;
+    return 0;
+}
+
 bool WriteJmp(BYTE* site, size_t len, const void* target)
 {
     BYTE patch[16];
@@ -149,13 +186,33 @@ bool WriteJmp(BYTE* site, size_t len, const void* target)
     return true;
 }
 
+// One formatted line, written with DebugLog off as well (a stand-down or a failure).
+void Logf(const char* fmt, ...)
+{
+    char buf[400];
+    va_list ap;
+    va_start(ap, fmt);
+    _vsnprintf_s(buf, sizeof buf, _TRUNCATE, fmt, ap);
+    va_end(ap);
+    UimodLog(buf);
+}
+
 } // namespace
 
 void InstallHudSync()
 {
-    if (memcmp(At(kVA_VehTurn), kVehTurnPro, sizeof kVehTurnPro) != 0 ||
-        memcmp(At(kVA_StatusWinRedraw), kRedrawPro, sizeof kRedrawPro) != 0 ||
-        memcmp(At(kVA_StatusWinSetLoc), kSetLocPro, sizeof kSetLocPro) != 0) {
+    const bool statusWin = memcmp(At(kVA_StatusWinRedraw), kRedrawPro, sizeof kRedrawPro) == 0 &&
+                           memcmp(At(kVA_StatusWinSetLoc), kSetLocPro, sizeof kSetLocPro) == 0;
+    if (ThinkerOwnsEngineFunction(kPortVehTurn)) {
+        // the engine's Console_veh_turn never runs: Thinker's own does, hooked at its entry on the pinned build
+        if (statusWin && ThinkerPortHook(kPortVehTurn, &OnThinkerVehTurn, nullptr))
+            UimodLog("[uimod] hudsync: the HUD unit panel follows the unit awaiting orders (at the entry of Thinker's own "
+                     "Console_veh_turn)\n");
+        else
+            Logf("[uimod] hudsync: Thinker runs its own Console_veh_turn and it is not hooked (%s) -> HUD unit-panel "
+                 "sync NOT installed\n",
+                 statusWin ? ThinkerPortRefusal(kPortVehTurn) : "unexpected bytes in StatusWin_redraw / StatusWin_set_loc");
+    } else if (memcmp(At(kVA_VehTurn), kVehTurnPro, sizeof kVehTurnPro) != 0 || !statusWin) {
         UimodLog("[uimod] hudsync: unexpected bytes in Console_veh_turn / StatusWin -> HUD unit-panel sync NOT installed\n");
     } else {
         g_resume = At(kVA_VehTurnResume);
@@ -165,6 +222,16 @@ void InstallHudSync()
             UimodLog("[uimod] hudsync: VirtualProtect failed -> HUD unit-panel sync NOT installed\n");
     }
 
+    if (ThinkerOwnsEngineFunction(kPortHumanTurn)) {
+        // the engine's Console_human_turn never runs (its bytes are still there: a stub in them would be dead code)
+        if (ThinkerPortHook(kPortHumanTurn, &OnThinkerHumanTurn, nullptr))
+            UimodDbg("[uimod] hudsync: a resumed turn with a pending unit enters move mode (at the entry of Thinker's own "
+                     "Console_human_turn)\n");
+        else
+            Logf("[uimod] hudsync: Thinker runs its own Console_human_turn and it is not hooked (%s) -> a loaded game "
+                 "may still resume half-selected\n", ThinkerPortRefusal(kPortHumanTurn));
+        return;
+    }
     if (memcmp(At(kVA_HtCheck), kHtExpect, sizeof kHtExpect) != 0) {
         UimodLog("[uimod] hudsync: unexpected bytes in Console_human_turn -> a loaded game may still resume half-selected\n");
         return;

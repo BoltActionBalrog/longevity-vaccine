@@ -11,7 +11,14 @@ HOW MANY (`pytest_xdist_auto_num_workers`, i.e. `-n auto` from pytest.ini):
 - a run that names files or node ids -> ~sqrt(cost / WORKER_START_S) workers for the named tests' measured cost,
   and none at all (serial) under SERIAL_BELOW_S: a worker is not free (xdist starts them one at a time, and each
   imports conftest -- unicorn, pefile, the patcher -- and collects the named files before its first test);
-- `-n N` always wins; SMACX_XDIST_WORKERS overrides the count (memory cap included).
+- `-n N` and SMACX_XDIST_WORKERS override the count (the latter skips the memory cap), both capped at
+  run_lock.worker_cap() -- 8 while the machine-sharing arrangement holds (owner 2026-12-24).
+
+THE LOCK (`work/scripts/run_lock.py`): a run that starts workers first takes the machine's one run lock -- waiting,
+bounded and said, while another run of ours holds it -- and notes itself in the neighbour's log where that tool
+exists. A serial run (`-n 0`, or a targeted run under SERIAL_BELOW_S, or one naming only ALWAYS_SERIAL files: the
+pre-commit hook's guard run) takes nothing and never waits. A run started under a held lock (the release gate's, or
+an inner run a locked suite's test starts) is covered by it.
 
 WHICH TOGETHER (`CostScheduling`, the scheduler for `--dist loadgroup`): the controller cuts each module into
 contiguous CHUNKS of roughly equal measured cost and hands the chunks out longest-first. A chunk is a work unit:
@@ -37,7 +44,10 @@ from pathlib import Path
 
 import pytest
 
-XDIST_WORKERS = 64          # a directory run; physical cores on this machine. SMACX_XDIST_WORKERS overrides.
+import run_lock as RL       # work/scripts (conftest puts it on sys.path)
+
+XDIST_WORKERS = 8           # a directory run; the machine is shared with another project (owner 2026-12-24: 8, one locked run at a time). SMACX_XDIST_WORKERS overrides, capped too.
+ALWAYS_SERIAL = ("test_scaling_law_guards.py",)   # the pre-commit hook's guard run: serial whatever its cost, so never waits for the lock
 WORKER_COMMIT_GB = 0.75     # ... lowered to what the free commit charge holds at this much per worker: a full run's
                             # workers PEAK at 0.69 GB on average (2026-10-25: 44 GB over 64; one-thread BLAS and
                             # conftest's GC_GROWTH_MB bound; before them ~1.1 GB after collection alone)
@@ -271,21 +281,96 @@ def reserve_workers(size) -> int:
     return box["n"]
 
 
+def _always_serial(prefixes: list[str] | None) -> bool:
+    return bool(prefixes) and all(_module(p).rsplit("/", 1)[-1] in ALWAYS_SERIAL for p in prefixes)
+
+
 @pytest.hookimpl(optionalhook=True)
 def pytest_xdist_auto_num_workers(config):
     env = os.environ.get("SMACX_XDIST_WORKERS")
     prefixes = _selected_prefixes(config)
+    if _always_serial(prefixes) or env == "0" or not _starts_workers(config):
+        return 0
     est = None if prefixes is None else estimate_cost(prefixes, load_costs())
+    if est is not None and targeted_workers(est, 2) == 0:
+        return 0                          # serial: no lock, nothing to reserve
+    limit = RL.worker_cap()
+    _lock_run(config)                     # waits (bounded, said) while another run of ours holds it
 
     def size(pending: float) -> int:
-        cap = int(env) if env else memory_cap(min(XDIST_WORKERS, os.cpu_count() or 1), pending)
+        cap = min(int(env), limit) if env else memory_cap(min(XDIST_WORKERS, limit, os.cpu_count() or 1), pending)
         return cap if est is None else targeted_workers(est, cap)
-    if env:
-        return size(0.0)
-    n = size(0.0)
-    if n == 0:
-        return 0                          # serial: nothing to reserve
-    return reserve_workers(size)
+    n = size(0.0) if env else reserve_workers(size)
+    _note_run(config, n)
+    return n
+
+
+def _starts_workers(config) -> bool:
+    """Whether this run would start workers at all: --help, --version, --collect-only, --fixtures and --markers
+    start none (xdist skips collection-only runs), so they are never locked, never wait and are never noted."""
+    o = config.option
+    return not any(getattr(o, k, False) for k in ("help", "version", "collectonly", "showfixtures",
+                                                  "show_fixtures_per_test", "markers"))
+
+
+# ---------------------------------------------------------------------------------------------- the machine's run lock
+
+_RUN_LOCK: list = []                      # [RunLock, session] of this controller's run
+
+
+def _what(config) -> str:
+    args = " ".join(config.invocation_params.args) or "(the whole suite)"
+    args = args if len(args) <= 80 else args[:77] + "..."
+    return f"pytest {args}"
+
+
+def _lock_run(config) -> None:
+    if _RUN_LOCK or hasattr(config, "workerinput"):
+        return
+    try:
+        lock = RL.RunLock(_what(config)).acquire()
+    except RL.RunLockTimeout as e:
+        raise pytest.UsageError(str(e)) from None
+    _RUN_LOCK.append(lock)
+
+
+def _note_run(config, n: int) -> None:
+    os.environ.pop(RL.TURN_WORKERS_ENV, None)        # sized: no test's inner run inherits a turn's workers
+    if _RUN_LOCK and n > 0:
+        lock = _RUN_LOCK[0]
+        lock.workers = n
+        lock.write_holder()
+        lock.note(RL.label(_what(config), n))
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_cmdline_main(config):
+    """`-n N`: capped at the lock's worker cap, and run under the lock (`-n auto` is sized and locked above)."""
+    if hasattr(config, "workerinput") or not config.pluginmanager.has_plugin("xdist"):
+        return None
+    n = config.option.numprocesses
+    if isinstance(n, int) and n > 0 and _starts_workers(config):
+        cap = RL.worker_cap()
+        if n > cap:
+            print(f"[run lock] -n {n} capped at {cap} workers (the machine is shared: work/scripts/run_lock.py)",
+                  file=sys.stderr, flush=True)
+            config.option.numprocesses = n = cap
+        _lock_run(config)
+        _note_run(config, n)
+    return None
+
+
+def pytest_sessionfinish(session, exitstatus):
+    if _RUN_LOCK:
+        _RUN_LOCK[1:] = [session]
+
+
+def pytest_unconfigure(config):
+    """The run's status into its note, and the lock dropped (the OS drops it too, whatever ends the process)."""
+    if _RUN_LOCK:
+        lock, rest = _RUN_LOCK[0], _RUN_LOCK[1:]
+        del _RUN_LOCK[:]
+        lock.release(int(rest[0].exitstatus) if rest else 1)
 
 
 # ---------------------------------------------------------------------------------------------- which together

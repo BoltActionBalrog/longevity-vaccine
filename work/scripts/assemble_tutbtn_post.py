@@ -127,7 +127,8 @@ TABNATH_TEMPLATE = (
     "C7 05 {abs32:g_btn_nativeH} 14 00 00 00 " # hit: mov [g_btn_nativeH],0x14
     "C7 86 C8 04 00 00 EC FF FF FF "           # mov [esi+0x4c8],-0x14
     "9D "                                      # out: popfd
-    "68 85 7E 60 00 "                          # push 0x607e85 (original resume)
+    "68 {abs32:t_hud_plate_pin} "              # push t_hud_plate_pin (2026-12-28 HUD border audit P10: MENU /
+                                               #   COMMLINK at their native 106 x 14; it pushes 0x607e85)
     "C3"
 )
 TABNATH_OFFSET = 0x3EF0   # fix 22's slot, kept (cave_map: free 0x3EE2..0x3F60, thunk_lbcalc_minw ends 0x3EE2)
@@ -140,6 +141,7 @@ DUMMY = {
     "g_btn_origW": 0xA0C538, "g_btn_nativeW": 0xA0C540,
     "find_font": 0x619560, "Buffer_set_font": 0x5D80E0, "t_ffn": 0xA3A570,
     "t_btn_nath_pin": 0xA0C000 + 0x3EF0,
+    "t_hud_plate_pin": 0xA0C000 + 0x38D40,
 }
 BASE_VA = 0xA10000  # pcave2 VA 0xA0C000 + 0x4000
 
@@ -210,8 +212,8 @@ def main() -> int:
     tb = resolve(TABNATH_TEMPLATE, tva)
     assert len(tb) == 110, len(tb)
     assert TABNATH_OFFSET + len(tb) <= TABNATH_END
-    out_off = len(tb) - 7                       # popfd; push 0x607e85; ret
-    assert tb[out_off:] == bytes.fromhex("9D68857E6000C3")
+    out_off = len(tb) - 7                       # popfd; push t_hud_plate_pin; ret
+    assert tb[out_off:] == b"\x9D\x68" + DUMMY["t_hud_plate_pin"].to_bytes(4, "little") + b"\xC3"
     hit_off = tb.index(bytes.fromhex("C705"))
     for off, op in ((0x08, 0x75), (0x11, 0x7E), (0x49, 0x72), (0x51, 0x73)):
         assert tb[off] == op and off + 2 + tb[off + 1] == out_off, ("exit branch", hex(off))
@@ -268,7 +270,7 @@ def main() -> int:
             mov dword ptr [esi+0x4c8], {-BTN_BAR_NATIVE_H}
         out:
             popfd
-            push 0x607e85
+            push {DUMMY['t_hud_plate_pin']:#x}
             ret
         """
         enc, _ = Ks(KS_ARCH_X86, KS_MODE_32).asm(ks_src, tva)

@@ -10,7 +10,8 @@ tests\comdlg_selftest.cpp compiles comdlg.cpp with stubs for the safety layer, t
 0x400000 (DYNAMIC_BASE cleared), maps the engine's REAL wrapper bytes (from the clean exe) at 0x634C30, puts a
 `call <wrapper> ; ret` at each engine call site, and fakes the dialog in PRACX's place. So the frame offset to the
 wrapper's caller, the owner handling and the restore on OK / Cancel / an SEH exception all run for real. One build per
-run (cpp_harness's cache), two exe runs.
+run (cpp_harness's cache), a few exe runs, each showing a 200x100 window for a moment (never activated): skipped under
+LV_NO_WINDOW_TESTS=1 (no_window.py). The checks of the engine's bytes and of the source run either way.
 """
 from __future__ import annotations
 
@@ -26,6 +27,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "work" / "tests"))
 
 import cpp_harness  # noqa: E402
+import no_window  # noqa: E402
 
 SELFTEST = ROOT / "work" / "tests" / "comdlg_selftest.cpp"
 SRC = ROOT / "src" / "uimod" / "src"
@@ -46,6 +48,7 @@ def _fixed_base_copy(exe: Path, dest: Path) -> Path:
 
 @pytest.fixture(scope="module")
 def setup(bak_path, tmp_path_factory):
+    no_window.skip_if_on("shows a small window, minimises and hides it")
     import pefile
     d = tmp_path_factory.mktemp("comdlg")
     pe = pefile.PE(str(bak_path), fast_load=True)
@@ -59,6 +62,7 @@ def setup(bak_path, tmp_path_factory):
 
 
 def _run(setup, *extra, debuglog=True) -> dict:
+    no_window.skip_if_on("shows a small window, minimises and hides it")     # (setup asked too: asked where it starts)
     exe, blob, ini = setup
     env = {**os.environ, "UIMOD_TEST_DEBUGLOG": "1" if debuglog else "0"}
     p = subprocess.run([str(exe), str(blob), str(ini), *extra], capture_output=True, text=True, timeout=60, env=env)

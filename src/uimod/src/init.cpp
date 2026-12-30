@@ -230,22 +230,48 @@ bool GameIniPath(char* out, size_t n)
 // PRACX's window comes out larger than that desktop and a native-size Fullscreen classifies as
 // non-native. This is what the HIGHDPIAWARE compatibility flag does, without a registry entry per
 // install. Resolved at run time so the DLL has no import a pre-Vista user32 would lack. Once.
+// UNDER THINKER (5.6.2 on) this DLL no longer decides alone: Thinker sets the same awareness itself (patch.cpp
+// enable_dpi_aware, from its patch_setup -- before this DLL is loaded) unless ITS setting, [Alpha Centauri] DPIAware
+// in the same ini (default 1), is 0. So [UIMod] DpiAware=0 does not turn awareness off there, and our own call finds
+// it already set. Nothing here changes that (owner 2026-12-20): the lines only say what is in force -- asked from
+// Windows (IsProcessDPIAware), not assumed -- and name Thinker's setting when thinker.dll is in the process.
 void EnsureDpiAware()
 {
     static bool done = false;
     if (done) return;
     done = true;
+    typedef BOOL (WINAPI *FBool)();
+    const HMODULE user32 = GetModuleHandleA("user32.dll");
+    const FBool isAware = user32 ? reinterpret_cast<FBool>(GetProcAddress(user32, "IsProcessDPIAware")) : nullptr;
+    const bool was = isAware && isAware();                    // before anything of ours: set by someone else
     char ini[MAX_PATH];
-    if (GameIniPath(ini, sizeof ini) && GetPrivateProfileIntA("UIMod", "DpiAware", 1, ini) == 0) {
-        UimodLog("[uimod] DPI: [UIMod] DpiAware=0 -> left to Windows\n");
+    const bool haveIni = GameIniPath(ini, sizeof ini);
+    char who[200];
+    if (GetModuleHandleA("thinker.dll"))
+        wsprintfA(who, "Thinker Mod sets it at its own startup (5.6.2 on) unless [Alpha Centauri] DPIAware=0, which is now %d; "
+                       "else a compatibility flag or manifest",
+                  haveIni ? static_cast<int>(GetPrivateProfileIntA("Alpha Centauri", "DPIAware", 1, ini)) : 1);
+    else
+        lstrcpyA(who, "compatibility flag or manifest");
+    char msg[400];
+    if (haveIni && GetPrivateProfileIntA("UIMod", "DpiAware", 1, ini) == 0) {
+        if (was) {
+            wsprintfA(msg, "[uimod] DPI: [UIMod] DpiAware=0, but the process is already DPI-aware and stays so (%s)\n", who);
+            UimodLog(msg);
+        } else {
+            UimodLog("[uimod] DPI: [UIMod] DpiAware=0 -> left to Windows\n");
+        }
         return;
     }
-    typedef BOOL (WINAPI *FSetAware)();
-    const HMODULE user32 = GetModuleHandleA("user32.dll");
-    const FSetAware set = user32 ? reinterpret_cast<FSetAware>(GetProcAddress(user32, "SetProcessDPIAware")) : nullptr;
+    const FBool set = user32 ? reinterpret_cast<FBool>(GetProcAddress(user32, "SetProcessDPIAware")) : nullptr;
     if (!set) { UimodLog("[uimod] DPI: SetProcessDPIAware unavailable\n"); return; }
-    UimodLog(set() ? "[uimod] DPI: process set system-DPI-aware\n"
-                   : "[uimod] DPI: awareness already set (compatibility flag or manifest)\n");
+    const bool took = set() != 0;
+    if (took && !was) {
+        UimodLog("[uimod] DPI: process set system-DPI-aware\n");
+    } else {
+        wsprintfA(msg, "[uimod] DPI: awareness already set (%s)\n", who);
+        UimodLog(msg);
+    }
 }
 
 // No ghost window for the game. Windows calls a window "not responding" after 5 s without a message pump, and a
@@ -377,7 +403,7 @@ extern "C" void __stdcall Init(HMODULE self)
     InstallAiVisibility();
 
     // ... and its Thinker half: Thinker's own planner (combat_move, move_upkeep, ...) reads the unit array directly,
-    // so the filter and the bump are ported into thinker.dll 5.5 by version-pinned, byte-checked detours. A no-op
+    // so the filter and the bump are ported into the pinned thinker.dll by version-pinned, byte-checked detours. A no-op
     // without thinker.dll. After the two installs above. See thinkeraivis.cpp.
     InstallThinkerAiVis();
 

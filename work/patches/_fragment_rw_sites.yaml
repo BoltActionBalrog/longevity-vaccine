@@ -488,6 +488,26 @@
     new_bytes:      "E9 D1 42 5B 00 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90"
     pattern: detour_inplace
 
+  - id: slide_show.strip_cover
+    status: confirmed
+    group: rw_scale_kinds
+    function: slide_show
+    virtual_addr: 0x0045d5d7
+    length: 7
+    original_bytes: "C7 45 C0 39 00 00 00"   # open slide: the HUD strip covers the sliding window on its top fl(57g/16) rows (vanilla 57; law slide_strip_cover_h) (E9 -> t_slide_cover_s)
+    new_bytes:      "E9 E4 09 5B 00 90 90"
+    pattern: detour_inplace
+
+  - id: slide_hide.strip_cover
+    status: confirmed
+    group: rw_scale_kinds
+    function: slide_hide
+    virtual_addr: 0x0045db72
+    length: 7
+    original_bytes: "C7 45 C4 39 00 00 00"   # close slide: same cover height (law slide_strip_cover_h) (E9 -> t_slide_cover_h)
+    new_bytes:      "E9 69 04 5B 00 90 90"
+    pattern: detour_inplace
+
   - id: ReportIf_activate.govsplit_w
     status: confirmed
     group: rw_scale_kinds

@@ -21,12 +21,16 @@ Layers:
   3. both changes are multiplayer-only: with the pin and the span off, single player renders byte-identical; with
      the pin off the expanded layout is byte-identical and the collapsed block lands commlink_pin_shift higher;
   4. g = 16: the spots and canvas are the pristine exe's.
-Cost: ~3 s per panel; one item per (g, layout).
+Cost: ~1.3 s per panel boot.  Every read-only check of an unmodified (g, layout, mp) panel is made on ONE draw of
+it (test_unmodified_panel, PANEL_CHECKS); a check boots a panel of its own only where it patches the image, writes
+memory from a hook, or clicks.
 """
 from __future__ import annotations
 
+import copy
 import struct
 import sys
+import traceback
 from pathlib import Path
 
 import pytest
@@ -189,9 +193,10 @@ HM_SYNTH = M.HM_SYNTH
 TITLE = SL.COMMLINK_TITLE_SPRITE
 
 
-def _title_draws(baked_exe, g, expanded, mp=1, pre=None):
-    """Every hm_synth_core call on the title strip in the last repaint: its args, the panel canvas right before and
-    right after it, the art, and the dest height H the core used ([ebp-0x30] at t_clmp_trow's first call)."""
+def _title_hooks():
+    """-> (hooks for commlink_mp_emu.panel, draws): every hm_synth_core call on the title strip in the last repaint
+    -- its args, the panel canvas right before and right after it, the art, and the dest height H the core used
+    ([ebp-0x30] at t_clmp_trow's first call).  The hooks only read."""
     import commlink_mp_emu as C
     import image_emu as E
     from capstone import CS_ARCH_X86, CS_MODE_32, Cs
@@ -223,20 +228,23 @@ def _title_draws(baked_exe, g, expanded, mp=1, pre=None):
             cur["post"] = E.canvas_of(e, C.MW).copy()
             draws.append(dict(cur))
             cur.clear()
-    out = C.panel(baked_exe, g, expanded, mp=mp, pre=pre,
-                  hooks=[(HM_SYNTH, entry), (M.PCAVE2 + M.SLOTS["t_clmp_trow"], trow), (after[0], done)])
-    return out, draws
+    return [(HM_SYNTH, entry), (M.PCAVE2 + M.SLOTS["t_clmp_trow"], trow), (after[0], done)], draws
+
+
+def _title_draws(baked_exe, g, expanded, mp=1, pre=None):
+    """-> (the panel, _title_hooks' draws of it)."""
+    import commlink_mp_emu as C
+    hooks, draws = _title_hooks()
+    return C.panel(baked_exe, g, expanded, mp=mp, pre=pre, hooks=hooks), draws
 
 
 TITLE_CASES = [(g, x, mp) for g in (17, 20, 22, 25, 30, 40) for x, mp in ((0, 1), (1, 1), (0, 0))]
 
 
-@pytest.mark.parametrize("g, expanded, mp", TITLE_CASES)
-def test_title_strip_lines_are_even(baked_exe, g, expanded, mp):
+def _check_title_strip_lines_are_even(baked_exe, out, draws, g, expanded, mp):
     """The real panel's title strip (MultiWin +0x10E4) as the core leaves it == scaling_laws.commlink_title_synth of the
     canvas before it (the real art, the core's own H: the multiplayer span included): its four 1-row lines K =
     stroke_width(g) rows each, the fill the rest on the stripe grid -- both layouts, single player too."""
-    out, draws = _title_draws(baked_exe, g, expanded, mp)
     assert out["g"] == g and draws, "the title strip is synthesized"
     k = SL.stroke_width(g)
     for d in draws:
@@ -276,8 +284,8 @@ def _drawn_rows(c):
     return [y for y in range(c.shape[0]) if (c[y] != 9).any()]
 
 
-@pytest.mark.parametrize("g, expanded", CASES)
-def test_mp_spots_cover_what_is_drawn(baked_exe, g, expanded):
+def _strip_text_hooks():
+    """-> (hooks for commlink_mp_emu.panel, (clips, texts)): the strip text's clip and rect.  The hooks only read."""
     import commlink_mp_emu as C
     from unicorn.x86_const import UC_X86_REG_EBP
     clips, texts = [], []
@@ -288,7 +296,12 @@ def test_mp_spots_cover_what_is_drawn(baked_exe, g, expanded):
     def text(e):                     # the caller's strip rect after the text write (thunk_comm_cent7 maps it in place)
         ebp = e.reg(UC_X86_REG_EBP)
         texts.append(tuple(e.s32(ebp - 0x1C + 4 * i) for i in range(4)))
-    first = C.panel(baked_exe, g, expanded, hooks=[(CLIP_RET, clip), (C.TEXT_RET, text)])
+    return [(CLIP_RET, clip), (C.TEXT_RET, text)], (clips, texts)
+
+
+def _check_mp_spots_cover_what_is_drawn(baked_exe, first, rec, g, expanded, mp):
+    import commlink_mp_emu as C
+    clips, texts = rec
     assert first["g"] == g
     spots = first["spots"]
     t2 = [a for r, a in spots if a[1] == 2]
@@ -350,7 +363,7 @@ def test_mp_spots_cover_what_is_drawn(baked_exe, g, expanded):
 def test_single_player_is_unchanged(baked_exe, g):
     """Pin and span both off (hm_rowY's original entry, g_clmp_son never set): the single-player panel is
     byte-identical -- both changes are multiplayer-only.  The title strip's even lines are NOT (the single-player
-    panel draws the same strip: test_title_strip_lines_are_even covers it), so both sides run with that map off."""
+    panel draws the same strip: the title_strip_lines_are_even check covers it), so both sides run with that map off."""
     import commlink_mp_emu as C
     on = C.panel(baked_exe, g, 0, mp=0, pre=_title_off)
     off = C.panel(baked_exe, g, 0, mp=0, pre=_all_off)
@@ -373,12 +386,13 @@ def test_sp_built_box_is_not_pinned(baked_exe, g):
     assert (on["canvas"] == off["canvas"]).all()
 
 
-@pytest.mark.parametrize("g, expanded", [(g, x) for g in range(17, 41) for x in (0, 1)])
-def test_mp_strips_leave_no_see_through_row(baked_exe, g, expanded):
+SEE_THROUGH_CASES = [(g, x) for g in range(17, 41) for x in (0, 1)]
+
+
+def _check_mp_strips_leave_no_see_through_row(baked_exe, out, rec, g, expanded, mp):
     """Every row from the panel's first drawn row to its last has a drawn pixel: the title / widget / strip / rows /
     footers meet with no transparent (key 9) row between them -- the map never shows through the panel."""
-    import commlink_mp_emu as C
-    c = C.panel(baked_exe, g, expanded)["canvas"]
+    c = out["canvas"]
     d = _drawn_rows(c)
     assert d == list(range(d[0], d[-1] + 1)), [y for y in range(d[0], d[-1]) if y not in set(d)]
 
@@ -393,13 +407,13 @@ def test_span_off_shows_the_hairline(baked_exe, g, expanded):
     assert d != list(range(d[0], d[-1] + 1))
 
 
-@pytest.mark.parametrize("g, expanded", [(g, x) for g in (19, 20, 22, 25, 40) for x in (1, 0)])
-def test_the_pin_is_the_only_change(baked_exe, g, expanded):
+PIN_CASES = [(g, x) for g in (19, 20, 22, 25, 40) for x in (1, 0)]
+
+
+def _check_the_pin_is_the_only_change(baked_exe, on, rec, g, expanded, mp):
     """Pin off = hm_rowY's original 6 entry bytes.  The expanded layout: identical canvases and spots.  Collapsed:
     the drawn block starts commlink_pin_shift lower (higher when negative); the spots move with it."""
     import commlink_mp_emu as C
-    mp = 1
-    on = C.panel(baked_exe, g, expanded, mp=mp)
     off = C.panel(baked_exe, g, expanded, mp=mp, pre=_pin_off)
     if expanded:
         assert [s for r, s in on["spots"]] == [s for r, s in off["spots"]]
@@ -455,8 +469,9 @@ def test_strip_span_law(g):
 HDR = SL.COMMLINK_HEADER_SPRITE
 
 
-def _header_draws(baked_exe, g, expanded):
-    """Every t_clhd_draw in the last repaint: its args, the canvas right before (the core's draw) and right after."""
+def _header_hooks():
+    """-> (hooks for commlink_mp_emu.panel, draws): every t_clhd_draw in the last repaint -- its args, the canvas
+    right before (the core's draw) and right after.  The hooks only read."""
     import assemble_commlink_hdr as HD
     import commlink_mp_emu as C
     import image_emu as E
@@ -481,16 +496,23 @@ def _header_draws(baked_exe, g, expanded):
             cur["post"] = E.canvas_of(e, C.MW).copy()
             draws.append(dict(cur))
             cur.clear()
-    out = C.panel(baked_exe, g, expanded, hooks=[(HD.VA["t_clhd_draw"], entry), (after[0], done)])
-    return out, draws
+    return [(HD.VA["t_clhd_draw"], entry), (after[0], done)], draws
 
 
-@pytest.mark.parametrize("g, expanded", [(g, x) for g in (17, 20, 22, 25, 30, 40) for x in (0, 1)])
-def test_header_strip_is_the_zone_law(baked_exe, g, expanded):
+def _header_draws(baked_exe, g, expanded):
+    """-> (the multiplayer panel, _header_hooks' draws of it)."""
+    import commlink_mp_emu as C
+    hooks, draws = _header_hooks()
+    return C.panel(baked_exe, g, expanded, hooks=hooks), draws
+
+
+HEADER_CASES = [(g, x) for g in (17, 20, 22, 25, 30, 40) for x in (0, 1)]
+
+
+def _check_header_strip_is_the_zone_law(baked_exe, out, draws, g, expanded, mp):
     """The real multiplayer header strip (MultiWin +0x1110) as the post-pass leaves it == scaling_laws.
     commlink_header_synth of the core's draw (the real art, the core's H); its margin column is uniform T-row stripes
     on the canvas grid (the 3-colour 1/2/3-row beat of the user's 4K shot gone) and its e4 top border K rows."""
-    out, draws = _header_draws(baked_exe, g, expanded)
     assert out["g"] == g and len(draws) == 1, "the header strip is redrawn once per repaint"
     d = draws[0]
     dst, dx, dy, num, den, spr, h = d["args"]
@@ -535,30 +557,34 @@ def test_header_banded_without_the_post_pass(baked_exe, g):
     assert 0xC2 in col, "the core alone recolours the outside margin (the reported 3-colour beat)"
 
 
-@pytest.mark.parametrize("g", (17, 22, 25, 40))
-def test_header_post_pass_never_runs_in_single_player(baked_exe, g):
-    """Single player never blits the multiplayer header: no t_clhd_draw at all."""
+HEADER_SP_GS = (17, 22, 25, 40)
+
+
+def _header_call_hooks():
+    """-> (hooks for commlink_mp_emu.panel, calls): one entry per t_clhd_draw.  The hook only counts."""
     import assemble_commlink_hdr as HD
-    import commlink_mp_emu as C
     calls = []
-    C.panel(baked_exe, g, 0, mp=0, hooks=[(HD.VA["t_clhd_draw"], lambda e: calls.append(1))])
+    return [(HD.VA["t_clhd_draw"], lambda e: calls.append(1))], calls
+
+
+def _check_header_post_pass_never_runs_in_single_player(baked_exe, out, calls, g, expanded, mp):
+    """Single player never blits the multiplayer header: no t_clhd_draw at all."""
     assert calls == []
 
 
-@pytest.mark.parametrize("g, expanded, mp, hl", [(g, x, m, 0) for g in (17, 20, 22, 25, 30, 40)
-                                                for x, m in ((0, 1), (1, 1), (0, 0))] +
-                         [(g, 1, m, 1) for g in (17, 25, 40) for m in (0, 1)])
-def test_rails_line_up_on_every_strip(baked_exe, g, expanded, mp, hl):
+RAILS_CASES = [(g, x, m) for g in (17, 20, 22, 25, 30, 40) for x, m in ((0, 1), (1, 1), (0, 0))]
+
+
+def _rails_line_up(g, r, hl):
     """One column map for every railed COMMLINK strip (scaling_laws.commlink_rail_strip_synth; user 2026-11-08: the
     time widget's rails uneven and seamed with the rail below): on every panel row under the title the e9 edge and
     both bf rails are exactly the K = stroke_width(g) columns commlink_strip_cols(g) gives them -- the header, the
-    faction rows, the footer, both multiplayer layouts and single player."""
+    faction rows, the footer, both multiplayer layouts and single player.  `r` is the drawn panel; `hl`: it was drawn
+    with a faction row highlighted."""
     import commlink_mp_emu as C
     cols = SL.commlink_strip_cols(g)
     rails = {c: [j for j, v in enumerate(cols) if v == c] for c in (0, 5, 133)}
     assert all(len(xs) == SL.stroke_width(g) for xs in rails.values())
-    hooks = [(C.REDRAW, lambda e: e.w32(C.MW + 0x1168, 3))] if hl else []      # hl: faction 3's row highlighted (+0x116C)
-    r = C.panel(baked_exe, g, expanded, mp=mp, hooks=hooks)
     cv = r["canvas"]
     if hl:
         assert any(s_ == C.MW + 0x116C for fn, s_, a in r["blits"]), "the highlight strip is drawn"
@@ -577,3 +603,63 @@ def test_rails_line_up_on_every_strip(baked_exe, g, expanded, mp, hl):
             if not ok:
                 bad.append((y, c))
     assert drawn[-1] - top > 30 and bad == [], bad[:8]
+
+
+def _check_rails_line_up_on_every_strip(baked_exe, out, rec, g, expanded, mp):
+    """_rails_line_up of the unmodified panel (no row highlighted)."""
+    _rails_line_up(g, out, 0)
+
+
+@pytest.mark.parametrize("g, mp", [(g, m) for g in (17, 25, 40) for m in (0, 1)])
+def test_rails_line_up_with_a_row_highlighted(baked_exe, g, mp):
+    """_rails_line_up of the expanded panel with faction 3's row highlighted (+0x116C)."""
+    import commlink_mp_emu as C
+    r = C.panel(baked_exe, g, 1, mp=mp, hooks=[(C.REDRAW, lambda e: e.w32(C.MW + 0x1168, 3))])
+    _rails_line_up(g, r, 1)
+
+
+# ============================================================================================ the unmodified panel
+#: (property, the (g, expanded, mp) panels it is checked on, its observing hooks -> (hooks, record) or None, the
+#: check(baked_exe, panel, record, g, expanded, mp)).  A hook here only READS the emulator -- one that writes memory
+#: or registers changes the draw the other checks read, and needs a panel of its own.
+PANEL_CHECKS = [
+    ("title_strip_lines_are_even", set(TITLE_CASES), _title_hooks, _check_title_strip_lines_are_even),
+    ("mp_spots_cover_what_is_drawn", {(g, x, 1) for g, x in CASES}, _strip_text_hooks,
+     _check_mp_spots_cover_what_is_drawn),
+    ("mp_strips_leave_no_see_through_row", {(g, x, 1) for g, x in SEE_THROUGH_CASES}, None,
+     _check_mp_strips_leave_no_see_through_row),
+    ("the_pin_is_the_only_change", {(g, x, 1) for g, x in PIN_CASES}, None, _check_the_pin_is_the_only_change),
+    ("header_strip_is_the_zone_law", {(g, x, 1) for g, x in HEADER_CASES}, _header_hooks,
+     _check_header_strip_is_the_zone_law),
+    ("header_post_pass_never_runs_in_single_player", {(g, 0, 0) for g in HEADER_SP_GS}, _header_call_hooks,
+     _check_header_post_pass_never_runs_in_single_player),
+    ("rails_line_up_on_every_strip", set(RAILS_CASES), None, _check_rails_line_up_on_every_strip),
+]
+PANELS = sorted(set().union(*(cases for _name, cases, _hooks, _check in PANEL_CHECKS)))
+
+
+def _draw_unmodified(baked_exe, g, expanded, mp):
+    """-> (commlink_mp_emu.panel(g, expanded, mp), {property: its hooks' record}): the panel drawn once, with the
+    observing hooks of exactly the PANEL_CHECKS properties checked on it."""
+    import commlink_mp_emu as C
+    hooks, recs = [], {}
+    for name, cases, make_hooks, _check in PANEL_CHECKS:
+        if (g, expanded, mp) in cases:
+            more, recs[name] = make_hooks() if make_hooks else ([], None)
+            hooks += more
+    return C.panel(baked_exe, g, expanded, mp=mp, hooks=hooks), recs
+
+
+@pytest.mark.parametrize("g, expanded, mp", PANELS)
+def test_unmodified_panel(baked_exe, g, expanded, mp):
+    """Every PANEL_CHECKS property of the unmodified (g, layout, mp) panel, on ONE draw of it.  Each check reads its
+    own copy of the draw, and every check runs whatever the others did: the failure names each property that failed."""
+    out, recs = _draw_unmodified(baked_exe, g, expanded, mp)
+    failed = []
+    for name, cases, _hooks, check in PANEL_CHECKS:
+        if (g, expanded, mp) in cases:
+            try:
+                check(baked_exe, copy.deepcopy(out), copy.deepcopy(recs[name]), g, expanded, mp)
+            except Exception:                                # noqa: BLE001 -- reported below, with its property
+                failed.append(f"{name}[{g}-{expanded}-{mp}]:\n{traceback.format_exc()}")
+    assert not failed, "\n".join(failed)

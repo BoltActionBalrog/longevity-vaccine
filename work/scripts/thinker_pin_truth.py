@@ -8,8 +8,12 @@ either form into one flat table of named values, the same names the resolver (th
 two can be compared exactly.
 
 It is the GROUND TRUTH side of the re-pin resolver: the 5.5 table is master's sources at the 5.5 pin, the 5.6 table
-the `feat/thinker-5.6-pin` branch's tip -- both from before the wiring, when the values were found and copied by hand.
-`--write` regenerates work\tests\thinker_pin_truth.json from those two git refs (read with `git show`; nothing is
+the 5.6 pin's sources before its merge -- both from before the wiring, when the values were found and copied by hand
+(HAND_PINNED). A build pinned since then (5.6.1 on) is born from the resolver: its entry is its reviewed pin commit's
+sources read back through thinker_pin.h, added only once the table's values have been checked against the
+disassembly (work\thinker-repin\README.md step 6). Such an entry records what was reviewed; it proves nothing by
+itself, and the tests say so where they compare with it.
+`--write` regenerates work\tests\thinker_pin_truth.json from those git refs (read with `git show`; nothing is
 checked out). A test re-parses the sources of the CURRENT checkout (now through thinker_pin.h) and requires them to
 equal the fixture's entry for the build they pin (version.h), byte for byte.
 
@@ -38,9 +42,15 @@ SRC = "src/uimod/src"
 FIXTURE = ROOT / "work" / "tests" / "thinker_pin_truth.json"
 
 #: the git ref whose sources pin each official build (5.6: until that branch is merged, then master's history)
-REFS = {"v5.5": "9f1029ff7da657416eaa336d767b25308668e688", "v5.6": "35ff54aa545cfec297a2c8792380747924f4e713"}   # 5.6: feat/thinker-5.6-pin's tip, merged as a63f4af
+REFS = {"v5.5": "9f1029ff7da657416eaa336d767b25308668e688", "v5.6": "35ff54aa545cfec297a2c8792380747924f4e713",   # 5.6: the pin's last commit before its merge (a63f4af); both are in the private history
+        "v5.6.1": "4e197882616af1aeba73b7ac4fcf3822d493d782",   # the reviewed 5.6.1 pin commit (resolver-born: it reads thinker_pin.h); 4e197882: + kSpotLoc / kSiteZocReveal / kSiteRollReveal, checked against the disassembly 2026-12-06
+        "v5.6.2": "1ac0433755f2d32de5f86665a392a10287c2fc4a"}   # the 5.6.2 pin commit (resolver-born) with the single-player attack flags (1ac04337: the two call sites named as constants after the round-8 review, no table value changed; before that da77b77a: + kModEnemyVeh / kModEnemyVehDetourLen / kModEnemyVehPrologue, owner 2026-12-24; first recorded at 94b1d723, then the two engine call sites written at the install compare and the OFF line through ThinkerOwnFixesOff, no table value changed); before that a4bc5f69, the 5.6.2 pin commit (resolver-born) after the second narrow check (a4bc5f69: the data tables became constexpr int, values unchanged); before that bfc0a7d5, the 5.6.2 pin commit (resolver-born) after the narrow check of the review fixes (bfc0a7d5: no table value changed; the install also copies thinker.dll's TableRange to check the scan count fits uimod's arrays); before that 4dae57a4, after the review of fixes 2 and 3 (4dae57a4): its 5 new values, the tables uimod compares with thinker.dll at install (kTableOffsetXAt 0x13E9E0, kTableOffsetYAt 0x13E540, kTableRangeAt 0x13EE80 -- action_destroy's -- and kFightOffsetXAt 0x13F5A0, kFightOffsetYAt 0x13F100 -- mod_battle_fight's own copies), independently disassembled 2026-12-23; before that ef075409 (fixes 2 and 3 returned on PR 18's design, owner 2026-12-23): its 15 new values (kThinkerStackFix 0xC36F0, kBombDefendCall 0xDB852 and StubBombDefendT's three frame operands, kThinkerVehSkip 0xC5FD0, the nerve site 0xE3DCF / resume 0xE3DD5 / join 0xE3E1F with its length and StubNerveGateT's replay, kDuelCall 0xDBA14, the three scan tables at .rdata +0x13E9E0 / +0x13E540 / +0x13EE80 equal to path.h, and the clamp bound 8) independently disassembled from the official bytes 2026-12-23, four of them also read by thinker_plain.py; no other value, check or write changed from 9f92b0f0. Before that: 9f92b0f0, the joined retarget as of the join's fix round (9f92b0f0: no table value, check or write changed from f906f1e0 -- RouteFixOff's log line names the AI's routes, and thinkerport.cpp writes one line when a port's hook first runs); the joined retarget (the route-finder, ports and picker packages merged) carries c11fa2d6's 73 values unchanged (checked against the 5.6.2 disassembly 2026-12-20); + the route-finder group (aivis.route), its 24 values checked against the disassembly 2026-12-20 (2ca80753; 51d26746: the same values, the stubs installed on their own checks); + the ports namespace (9 values, 7f124361), read against the disassembly by the package that added them and executed on the official bytes (test_thinker_port_exec.py); all 33 values new with the joined retarget (the route-finder group's 24 and these 9) were then independently disassembled by the review of the joined branch, 2026-12-20 (work\thinker-repin\README.md step 6)
 #: the official builds (MD5 of thinker.dll from the author's release zip) and the PE identity uimod.dll pins
-BUILDS = {"v5.5": {"md5": "5af21362f345b94e1c9a5f6af7d605c6"}, "v5.6": {"md5": "b9f70fa77f2a501e6405b07fb79f8e76"}}
+BUILDS = {"v5.5": {"md5": "5af21362f345b94e1c9a5f6af7d605c6"}, "v5.6": {"md5": "b9f70fa77f2a501e6405b07fb79f8e76"},
+          "v5.6.1": {"md5": "a002cc7cdd35d3dd6faa76c87ba840de"}, "v5.6.2": {"md5": "6c3ef39050ab26c22a3d3db8943cdd77"}}
+#: the builds whose ref holds the offsets as hand-copied literals: an independent copy of what the resolver finds.
+#: Every later build's ref is its reviewed, resolver-born pin commit (it reads thinker_pin.h).
+HAND_PINNED = ("v5.5", "v5.6")
 
 AIVIS_CONSTS = [
     "kAtWar", "kNonAllyInTile", "kStackSearch", "kAllowCombat", "kOrderVeh", "kModEnemyMove", "kEnemyMovePtr",
@@ -56,7 +66,10 @@ AIVIS_ARRAYS = ["kSitesNonAlly", "kSitesStackSearch", "kSitesAllowCombat", "kNet
 AIVIS_BYTES = ["kOrderVehPrologue", "kZocAnyHead", "kZocVehHead", "kZocSeaHead", "kPillageWitnessBytes",
                "kAirdropPactWitnessBytes", "kThinkerAirdropPrologue",
                "kFactionUpkeepHead", "kEnemyTurnHead", "kBattleFight2Head", "kDestroyHead"]
-AIVIS_STUBS = ["StubCombatRevealT", "StubBombardStackCheckT", "StubNerveGateT", "StubPreAttackT", "StubNetRevealT"]
+AIVIS_STUBS = ["StubCombatRevealT", "StubBombardStackCheckT", "StubNerveGateT", "StubPreAttackT", "StubNetRevealT",
+               "StubBombDefendT",   # fix 2's scan stub from Thinker 5.6.1 on (the stack_fix call)
+               # the route-finder's occupancy stubs (Thinker 5.6.2 on)
+               "StubPathFindOcc1T", "StubPathFindOcc2T", "StubPathMoveOccT"]
 TEXT_CONSTS = ["kPtrWriteL3", "kPtrWriteRightL5", "kLabelPopSize", "kLabelPopSizeRef"]
 LF_CONSTS = ["kThCall", "kThPushes", "kThPointer", "kThLabel", "kThImage", "kThSetSlot", "kThReadSlot"]
 LF_BYTES = ["kExpectThSetSlot", "kExpectThReadSlot"]
@@ -232,11 +245,12 @@ def _ns_body(h: str, ns: str) -> str:
 _HEADER_LINES = re.compile(r"""(?x)^(?:
     |//.*|\#pragma\ once|\#include\ <\w+>|\#include\ "version\.h"\ +//.*
     |static_assert\(UIMOD_THINKER_SUPPORTED_(?:STAMP|IMAGE_SIZE)\ ==\ 0x[0-9A-F]+u,\ "[^"]*"\);
-    |namespace\ (?:thinker_pin|aivis|text)\ \{|\}\ //\ namespace\ (?:thinker_pin|aivis|text)
+    |namespace\ (?:thinker_pin|aivis|text|ports)\ \{|\}\ //\ namespace\ (?:thinker_pin|aivis|text|ports)
     |struct\ Witness\ \{\ uint32_t\ off;\ const\ char\*\ hex;\ \};
     |struct\ TextSite\ \{\ uint32_t\ site;\ uint32_t\ ptr;\ char\ mode;\ const\ char\*\ what;\ \};
     |constexpr\ uint32_t\ k\w+\ =\ 0x[0-9A-F]+;|constexpr\ size_t\ k\w+\ =\ \d+;
     |const\ uint8_t\ k\w+\[\d+\]\ =\ \{\ [^}]*\ \};|const\ uint32_t\ k\w+\[\d+\]\ =\ \{\ [^}]*\ \};
+    |(?:const|constexpr)\ int\ k\w+\[\d+\]\ =\ \{\ -?\d+(?:,\ -?\d+)*\ \};
     |constexpr\ Witness\ k\w+\ =\ \{\ 0x[0-9A-F]+,\ "[0-9A-F ]+"\ \};
     |const\ TextSite\ kSites\[\d+\]\ =\ \{|\ {4}\{\ 0x[0-9A-F]+,\ kPtr\w+,\ '\w',\ "[^"\\]*"\ \},|\};
 )$""")
@@ -253,7 +267,7 @@ def parse_header(h: str) -> dict:
     for k, macro in (("pin.stamp", "STAMP"), ("pin.size_of_image", "IMAGE_SIZE")):
         m = re.search(rf"static_assert\(UIMOD_THINKER_SUPPORTED_{macro} == (0x[0-9A-Fa-f]+)u", h)
         t[k] = int(m.group(1), 16) if m else None
-    for ns in ("aivis", "text"):
+    for ns in ("aivis", "text", "ports"):
         body = re.sub(r"//[^\n]*", "", _ns_body(h, ns))
         decl: dict = {}
         for m in re.finditer(r"^constexpr uint32_t (\w+) = (0x[0-9A-Fa-f]+);$", body, re.M):
@@ -268,6 +282,10 @@ def parse_header(h: str) -> dict:
             v = [int(x, 16) for x in m.group(3).split(", ")]
             assert len(v) == int(m.group(2)), m.group(1)
             decl[m.group(1)] = v
+        for m in re.finditer(r"^(?:const|constexpr) int (\w+)\[(\d+)\] = \{ ([^}]*) \};$", body, re.M):   # a data table (path.h; const int before 2026-12-23)
+            v = [int(x) for x in m.group(3).split(", ")]
+            assert len(v) == int(m.group(2)), m.group(1)
+            decl[m.group(1)] = " ".join(str(x) for x in v)
         wit = [{"rva": int(m.group(2), 16), "bytes": m.group(3)}
                for m in re.finditer(r'^constexpr Witness (\w+) = \{ (0x[0-9A-Fa-f]+), "([0-9A-F ]+)" \};$', body, re.M)]
         rows = re.search(r"^const TextSite kSites\[(\d+)\] = \{\n(.*?)^\};$", body, re.S | re.M)

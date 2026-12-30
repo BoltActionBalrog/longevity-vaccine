@@ -11,6 +11,8 @@
 //   unit <turn> <id>                  the dump line of unit <id>, as Snap reads it
 //   synch <type>                      SynchName
 //   outcome <skip> <game>             BombardOutcome (skip: -1 or a kind; 11/12/13 = hidden_ai/hidden_human/ineligible)
+//   passed <skip>                     BombardPassOutcome (Thinker's scan: no game answer; 19/20/21 = its passed_* kinds)
+//   ignored <mask> <thinker> <half> <bombAi> <duel>   IgnoredHostArtyBits ("NONE" when nothing is ignored)
 //   tally <show 0|1> <body...>        add an event to one Tally; "TALLY n shown digest" after each
 #include "../../src/uimod/src/netsync_core.h"
 
@@ -103,6 +105,16 @@ int main()
             int skip = 0, game = 0;
             std::sscanf(rest, "%d %d", &skip, &game);
             std::printf("%s\n", BombardOutcome(skip, game, 11, 12, 13));
+        } else if (k == "passed") {
+            int skip = 0;
+            std::sscanf(rest, "%d", &skip);
+            std::printf("%s\n", BombardPassOutcome(skip, 19, 20, 21));
+        } else if (k == "ignored") {
+            unsigned mask = 0;
+            int th = 0, ha = 0, bo = 0, du = 0;
+            std::sscanf(rest, "%x %d %d %d %d", &mask, &th, &ha, &bo, &du);
+            char s[400];
+            std::fputs(IgnoredHostArtyBits(s, sizeof s, mask, th != 0, ha != 0, bo != 0, du != 0) ? s : "NONE\n", stdout);
         } else if (k == "tally") {
             int show = 0, used = 0;
             std::sscanf(rest, "%d %n", &show, &used);

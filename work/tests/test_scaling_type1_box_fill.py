@@ -361,21 +361,24 @@ def _screen(g: int):
     return 64 * g, 48 * g
 
 
+# The box checks of the next two sections read the same measure() calls as the ring tests further down (LAYOUTS is a
+# subset of RING_LAYOUTS, and their screens are among the ring tests'), so they run inside those tests' loops: one
+# chain per popup x layout x screen, both sets of assertions on it.
 # ==== g = 16: pristine ===============================================================================================
-@pytest.mark.parametrize("w, h", ((1024, 768), (1366, 768)))
-def test_g16_box_and_list_are_pristine(baked, bak_bytes, w, h):
+G16_BOX = ((1024, 768), (1366, 768))
+
+
+def _check_g16_box(a: dict, v: dict, ctx):
+    """g = 16 (G16_BOX, LAYOUTS): the bake's box, margins, dialog x and list window are the pristine image's."""
     keys = ("box", "boxh", "padx", "ml", "mr", "cw", "btn_w", "box_site", "dlg_x", "d5c_calc", "gw", "dialog")
-    for tag in POPUPS:
-        for style, console in LAYOUTS:
-            a = measure(baked, True, w, h, tag, style, console)
-            v = measure(bak_bytes, False, w, h, tag, style, console)
-            assert {k: a[k] for k in keys} == {k: v[k] for k in keys}, (tag, w, h, style, console)
-            assert a["ring"][0] == v["ring"][0] and v["inset_l"] == v["inset_r"] == 3     # vanilla: the ring hugs
-            assert v["content"] == v["list_w"] == v["xs"] - 3                             # the list, 3 / 3
+    assert {k: a[k] for k in keys} == {k: v[k] for k in keys}, ctx
+    assert a["ring"][0] == v["ring"][0] and v["inset_l"] == v["inset_r"] == 3     # vanilla: the ring hugs
+    assert v["content"] == v["list_w"] == v["xs"] - 3                             # the list, 3 / 3
 
 
 # ==== g > 16: the box content IS the list window =====================================================================
 def _check(o: dict, tag, ctx):
+    """g in 17..40 and REAL[:5], LAYOUTS: the box content is the list window."""
     g = o["g"]
     van = ((o["xs"] - 3) * g) >> 4                                  # vanilla [+0x5c] = xs - 3 (gap) x g/16
     assert o["list_w"] == o["d5c"] == o["d64"] == van, (tag, ctx, o["list_w"], o["d5c"], o["d64"], van)
@@ -383,24 +386,6 @@ def _check(o: dict, tag, ctx):
     assert o["padx"] == 0 and o["box_site"] == van, (tag, ctx, o["box_site"])   # Popup_calc: [+0x21c0] = 0
     assert o["list_x"] == o["dlg_x"] == o["ml"] + o["padx"] + o["cw"], (tag, ctx)
     assert o["bar"] == (o["ml"] + o["padx"], o["box"] - o["mr"] - o["padx"]), (tag, ctx, o["bar"], o["box"])
-
-
-@pytest.mark.parametrize("g", range(17, 41))
-def test_box_content_is_the_list_window_every_g(baked, g):
-    w, h = _screen(g)
-    for tag in POPUPS:
-        for style, console in LAYOUTS:
-            _check(measure(baked, True, w, h, tag, style, console), tag, (g, style, console))
-
-
-@pytest.mark.parametrize("w, h", REAL[:5])
-def test_box_content_is_the_list_window_real_screens(baked, w, h):
-    for tag in POPUPS:
-        for style, console in LAYOUTS:
-            o = measure(baked, True, w, h, tag, style, console)
-            _check(o, tag, (w, h, style, console))
-            # the row text still fits its bar (vanilla's own calc measure, device font, + the checkbox indent)
-            assert o["d5c_calc"] <= o["list_w"], (tag, w, h, o["d5c_calc"], o["list_w"])
 
 
 def test_4k_customize_rules_golden(baked):
@@ -423,11 +408,14 @@ def test_g16_ring_is_the_pristine_ring(baked, bak_bytes, w, h):
     """g = 16 draws the engine's own ring, whole rect, in every layout: the v5-v14 native-fix arm moved the
     right stroke to boxw - 7 (in game 1024x768: 750 where vanilla draws 693; main menu 672 vs 670; ornate 690 vs
     679).  Its premise -- vanilla rows under the stroke -- is false on the pristine bytes: bars end 3 px before
-    the ring's right line (stroke col r - 1 two px clear) in every layout here."""
+    the ring's right line (stroke col r - 1 two px clear) in every layout here.
+    And the box and the list are the pristine image's (_check_g16_box, on G16_BOX x LAYOUTS)."""
     for tag in POPUPS:
         for style, console in RING_LAYOUTS:
             a = measure(baked, True, w, h, tag, style, console)
             v = measure(bak_bytes, False, w, h, tag, style, console)
+            if (w, h) in G16_BOX and (style, console) in LAYOUTS:
+                _check_g16_box(a, v, (tag, w, h, style, console))
             assert a["g"] == 16
             for pt in ("pre", "post"):                                  # both draw points, bake == pristine
                 assert a[pt]["ring"] == v[pt]["ring"] == v["pre"]["ring"], (tag, w, h, style, console, pt)
@@ -476,20 +464,30 @@ def _check_ring(o: dict, tag, ctx):
 @pytest.mark.parametrize("g", range(17, 41))
 def test_type1_ring_hugs_the_list_every_g(baked, g):
     """Every census popup and ring layout, with the harness text (native x g/16) and 15 % wider text (the
-    font-metric sublinearity margin: the first draw's D.r follows the MEASURED text, the ring must not)."""
+    font-metric sublinearity margin: the first draw's D.r follows the MEASURED text, the ring must not).
+    With the harness text, in LAYOUTS: the box content is the list window (_check)."""
     w, h = _screen(g)
     for tag in POPUPS:
         for style, console in RING_LAYOUTS:
             for wide in (None, POPUPS[tag][1] * g * 115 // 1600):
-                _check_ring(measure(baked, True, w, h, tag, style, console, longest_dev=wide), tag,
-                            (g, style, console, wide))
+                o = measure(baked, True, w, h, tag, style, console, longest_dev=wide)
+                if wide is None and (style, console) in LAYOUTS:
+                    _check(o, tag, (g, style, console))
+                _check_ring(o, tag, (g, style, console, wide))
 
 
 @pytest.mark.parametrize("w, h", REAL[:5])
 def test_type1_ring_hugs_the_list_real_screens(baked, w, h):
+    """The ring on the real screens; in LAYOUTS also the box content is the list window (_check) and the row text
+    fits its bar."""
     for tag in POPUPS:
         for style, console in RING_LAYOUTS:
-            _check_ring(measure(baked, True, w, h, tag, style, console), tag, (w, h, style, console))
+            o = measure(baked, True, w, h, tag, style, console)
+            if (style, console) in LAYOUTS:
+                _check(o, tag, (w, h, style, console))
+                # the row text still fits its bar (vanilla's own calc measure, device font, + the checkbox indent)
+                assert o["d5c_calc"] <= o["list_w"], (tag, w, h, o["d5c_calc"], o["list_w"])
+            _check_ring(o, tag, (w, h, style, console))
 
 
 def test_4k_ring_golden(baked):

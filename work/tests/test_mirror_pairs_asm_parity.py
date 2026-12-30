@@ -70,6 +70,12 @@ def img(baked_exe):
     return mu
 
 
+@pytest.fixture(scope="module")
+def pristine(bak_bytes):
+    """The pristine image as loaded (index = VA - 0x400000)."""
+    return pefile.PE(data=bak_bytes).get_memory_mapped_image()
+
+
 def r32(mu, a):
     return struct.unpack("<i", bytes(mu.mem_read(a, 4)))[0]
 
@@ -113,13 +119,11 @@ def test_yaml_bytes_are_the_assembler(img, symtab, name):
     assert not nxt, f"{name}'s slot holds {nxt}"
 
 
-def test_wiring(img, symtab, bak_bytes):
+def test_wiring(img, symtab, pristine):
     """0x427784 (was E8 -> thunk_cw_seeds) calls t_cw_rowsym, which tails thunk_cw_seeds; thunk_ed_seeds (the bake ==
     assemble_scenedit's output, its only change the tail push) resumes through t_ed_redchain, which resumes 0x45B0F5;
     the pristine site is vanilla's Font_init call."""
-    pe = pefile.PE(data=bak_bytes)
-    raw = pe.get_memory_mapped_image()
-    assert raw[0x427784 - 0x400000:0x427789 - 0x400000] == bytes.fromhex("E8B7171F00")
+    assert pristine[0x427784 - 0x400000:0x427789 - 0x400000] == bytes.fromhex("E8B7171F00")
     rel = struct.unpack("<i", bytes(img.mem_read(0x427785, 4)))[0]
     assert img.mem_read(0x427784, 1) == b"\xE8" and 0x427789 + rel == symtab["t_cw_rowsym"]
     assert AS.SEEDS_TAIL == symtab["t_ed_redchain"] and AS.PCAVE2 + AS.OFF_SEEDS == symtab["thunk_ed_seeds"]
@@ -138,7 +142,7 @@ def test_cw_immtab_has_the_disp8_row(img, symtab):
 
 
 @pytest.mark.parametrize("g", [16, 17, 18, 22, 24, 25, 30, 40, 64])
-def test_cw_immfix_writes_the_disp8(img, symtab, bak_bytes, g):
+def test_cw_immfix_writes_the_disp8(img, symtab, pristine, g):
     """The image's own thunk_cw_immfix (VirtualProtect flagged done) writes -sc(3) into the lea's disp8 at 0x427707
     -- the pristine 0xFD at g = 16 -- and the thirds block then reads one s(3) everywhere."""
     w32(img, G_VA, g)
@@ -146,8 +150,7 @@ def test_cw_immfix_writes_the_disp8(img, symtab, bak_bytes, g):
     _run(img, symtab["thunk_cw_immfix"], RET, {UC_X86_REG_ESI: 0x1234}, count=200000)
     want = -SL.dp(3, g)
     assert struct.unpack("<b", bytes(img.mem_read(0x427707, 1)))[0] == want
-    pe = pefile.PE(data=bak_bytes)
-    assert pe.get_memory_mapped_image()[0x427707 - 0x400000] == 0xFD
+    assert pristine[0x427707 - 0x400000] == 0xFD
     for site in (0x4276F1, 0x427728, 0x427753):                  # the three `add eax, 3` -- the same s(3)
         assert img.mem_read(site, 1)[0] == SL.dp(3, g)
 

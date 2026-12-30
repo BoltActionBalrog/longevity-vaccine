@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import apply_patches as ap          # noqa: E402
 import install as inst              # noqa: E402
 import installer_exit as ix         # noqa: E402
+import no_window                    # noqa: E402
 import thinker_data as td          # noqa: E402
 import thinker_flow as tf           # noqa: E402
 import thinker_state as st          # noqa: E402
@@ -389,7 +390,9 @@ def test_arrow_keys_are_read_in_a_console_spawned_like_the_games_update_window(t
     """The game starts the updater with CREATE_NEW_CONSOLE (update.cpp; thinker_flow's hand-over and the bootstrap
     likewise): a fresh console, no redirection. The real _read_key, in such a child, reads the keys put in that
     console's input buffer -- arrows as key records and as a virtual-terminal sequence, Enter, any other key.
-    (Under Wine this stays unverified: no Wine here.)"""
+    (Under Wine this stays unverified: no Wine here.) A console is made, hidden: skipped under LV_NO_WINDOW_TESTS
+    (no_window.py)."""
+    no_window.skip_if_on("opens a console of its own (CREATE_NEW_CONSOLE, hidden)")
     import subprocess
     child = tmp_path / "child.py"
     child.write_text(_CHILD, encoding="utf-8")

@@ -24,7 +24,8 @@ pytest.importorskip("unicorn")
 pytest.importorskip("pefile")
 
 from keystone import KS_ARCH_X86, KS_MODE_32, Ks  # noqa: E402
-from unicorn import UC_ARCH_X86, UC_MODE_32, UC_HOOK_CODE, Uc  # noqa: E402
+from unicorn import UC_ARCH_X86, UC_MODE_32, Uc  # noqa: E402
+from emu_watch import WatchDict, WatchSet  # noqa: E402
 from unicorn.x86_const import (  # noqa: E402
     UC_X86_REG_EAX, UC_X86_REG_EBP, UC_X86_REG_EBX, UC_X86_REG_ECX, UC_X86_REG_EDI, UC_X86_REG_EDX,
     UC_X86_REG_EIP, UC_X86_REG_ESI, UC_X86_REG_ESP,
@@ -166,11 +167,10 @@ class Emu:
         uc.mem_write(va, code)
         uc.mem_map(0x4B1000, 0x1000)     # SocialWin_draw_society_row (landing for the SE thunk's tail)
         self.set_g(g)
-        self.landings = set()
-        self.records = {}
+        self.landings = WatchSet(uc, self._hook)
+        self.records = WatchDict(uc, self._hook)
         self.stopped_at = None
         self.trace = []
-        uc.hook_add(UC_HOOK_CODE, self._hook)
 
     def set_g(self, g):
         self.w32(AD.G, g)

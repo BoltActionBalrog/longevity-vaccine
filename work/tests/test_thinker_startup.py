@@ -277,7 +277,7 @@ def test_each_thinker_detour_module_stands_down_before_it_reads_thinker(name, si
     body = _fn(_code(_read(name)), signature)
     gate = body.index(gate_text)
     assert gate < body.index(first_touch), "the gate comes before the module looks inside thinker.dll"
-    assert "return" in body[gate:gate + 420]
+    assert "return" in body[gate:gate + 480]
     assert '#include "thinkerversion.h"' in _read(name)
 
 
@@ -311,7 +311,9 @@ def test_under_thinker_the_ai_filter_is_in_force_only_with_its_thinker_half():
     assert "void NetMasksReset() { g_netValid = false;" in ai
     mask = _fn(ai, "uint32_t LocalNetMask()")
     assert "const bool family = ThinkerAllows();" in mask, "the host's broadcast follows it"
-    assert "(g_local && family ? kNetBitAiVis : 0) | kNetBitHumanLeaks" in mask
+    # bit 1 is not the filter's: under Thinker it says the route-finder's occupancy stubs are in (owner 2026-12-20)
+    assert "(g_local && family ? kNetBitAiVis : 0) | (HumanLeaksAdvertised() ? kNetBitHumanLeaks : 0)" in mask
+    assert "bool HumanLeaksAdvertised() { return !ThinkerLoaded() || g_thinkerPathOk; }" in ai
     assert "(g_cargoOne && g_cargoOk && family ? kNetBitCargoOne : 0)" in mask and "(g_local && g_podOk && family ? kNetBitPodRadius : 0)" in mask
     # the settings nested under the filter are off with it
     assert "if (!g_cargoOk || !ThinkerAllows()) return false;" in _fn(ai, "bool CargoOneActive()")

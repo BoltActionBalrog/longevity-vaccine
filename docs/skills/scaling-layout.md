@@ -5,8 +5,8 @@ description: Use when scaling any repeated stride, multi-cell span, or chrome-ar
 
 # Scaling repeated strides & chrome-around-content
 
-Two laws. Both are enforced by `work\tests\test_scaling_laws.py` (5,200+ assertions,
-no game launch, <25s). The reference implementation is `work\scripts\scaling_laws.py`
+Two laws. Both are enforced by `work\tests\test_scaling_laws.py` (8,800+ tests,
+no game launch, about a minute serial). The reference implementation is `work\scripts\scaling_laws.py`
 — **it is the source of truth**; the Frida hooks and the baked asm thunks are *ports*
 of it. If a port disagrees with the module, the port has the bug.
 

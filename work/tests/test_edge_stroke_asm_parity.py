@@ -30,7 +30,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 pytest.importorskip("unicorn", reason="unicorn absent")
 pytest.importorskip("keystone", reason="keystone absent")
 pefile = pytest.importorskip("pefile", reason="pefile absent")
-from unicorn import UC_ARCH_X86, UC_HOOK_CODE, UC_MODE_32, Uc  # noqa: E402
+from unicorn import UC_ARCH_X86, UC_MODE_32, Uc  # noqa: E402
+from emu_watch import WatchDict  # noqa: E402
 from unicorn.x86_const import (  # noqa: E402
     UC_X86_REG_EAX, UC_X86_REG_EBP, UC_X86_REG_EBX, UC_X86_REG_ECX, UC_X86_REG_EDI, UC_X86_REG_EDX,
     UC_X86_REG_EIP, UC_X86_REG_ESI, UC_X86_REG_ESP)
@@ -70,7 +71,15 @@ class Img:
         self.sym = sym
         self.stub = {}
         self.calls = []
-        mu.hook_add(UC_HOOK_CODE, self._hook)
+
+    @property
+    def stub(self) -> dict:
+        """{callee entry: stand-in}; assigning a dict hooks each entry in it."""
+        return self._stub
+
+    @stub.setter
+    def stub(self, stubs: dict) -> None:
+        self._stub = WatchDict(self.mu, self._hook, stubs)
 
     def _hook(self, mu, addr, size, _u):
         fn = self.stub.get(addr)

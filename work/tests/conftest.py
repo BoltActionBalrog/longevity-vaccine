@@ -26,7 +26,8 @@ import yaml
 # Per-test timing log (timings/, gitignored; read with `py timing_report.py`). See timing_plugin.py.
 # Parallel runs (pytest.ini: `-n auto --dist loadgroup`): how many workers, and which tests share one, are decided
 # from those timings by xdist_sched.py -- a targeted run of a heavy module is parallel too, a light one serial.
-pytest_plugins = ["timing_plugin", "xdist_sched"]
+# A missing local input (the game install, refs/) skips instead of failing: local_inputs.py. pytester: its tests.
+pytest_plugins = ["timing_plugin", "xdist_sched", "local_inputs", "pytester"]
 
 
 def pytest_addoption(parser, pluginmanager):
@@ -249,6 +250,85 @@ def need_local():
     return need
 
 
+#: (state, message) of refs\thinker against the source pin, measured once in this process: "absent" | "pinned" | "other"
+_THINKER_CLONE = None
+
+
+#: what is wrong with Thinker's source trees (thinker_source_pin.problems), measured once per run in the controller
+_THINKER_TREES = pytest.StashKey[list]()
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_sessionstart(session):
+    """EVERY run measures refs\\thinker and the release copies under refs\\thinker-pr against their pins, once (~0.2 s),
+    whatever it runs. A test that reads the clone without `thinker_clone` would measure uimod against whatever is
+    checked out: the scan of test_thinker_source_pin.py finds those it can recognise, and this holds for the rest."""
+    if hasattr(session.config, "workerinput") or session.config.option.collectonly:
+        return
+    import thinker_source_pin as SP
+    session.config.stash[_THINKER_TREES] = SP.problems()
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_sessionfinish(session, exitstatus):
+    """... and a run beside another source is a failed run, even with every test passed: its tests ran against it."""
+    if session.config.stash.get(_THINKER_TREES, None) and exitstatus in (0, 5):
+        session.exitstatus = 1
+
+
+def pytest_terminal_summary(terminalreporter):
+    bad = terminalreporter.config.stash.get(_THINKER_TREES, None)
+    if bad:
+        terminalreporter.section("THIS RUN FAILS: Thinker's source is not the pinned one", sep="=", red=True, bold=True)
+        for p in bad:
+            terminalreporter.line(p, red=True)
+
+
+def _thinker_clone_verdict() -> tuple:
+    global _THINKER_CLONE
+    if _THINKER_CLONE is None:
+        import thinker_source_pin as SP
+        if not (SP.SRC / "patch.cpp").is_file():
+            _THINKER_CLONE = ("absent", "")
+        else:
+            bad = SP.problem(SP.SRC)
+            _THINKER_CLONE = ("other", bad) if bad else ("pinned", "")
+    return _THINKER_CLONE
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_configure_node(node):
+    """xdist: the controller measures the clone ONCE per run and hands every worker the verdict."""
+    node.workerinput["thinker_clone"] = list(_thinker_clone_verdict())
+
+
+@pytest.fixture(scope="session")
+def thinker_clone(request) -> Path:
+    r"""refs\thinker\src, HELD TO THE PIN (work\scripts\thinker_source_pin.py): the ONE guard every test that reads
+    the Thinker source clone stands behind.
+
+    The clone is gitignored and can sit on any tag. A test that read it unguarded measured uimod against whatever
+    was checked out, and its failure read as a new conflict. Behind this fixture: the clone absent is a skip (a
+    failure under LONGEVITY_REQUIRE_E2E, as need_local); the clone on another tag, or edited, is a FAILURE with the
+    pin's own message and the command that moves it. Measured once per run (about 60 ms: 91 blob ids; git is
+    not asked), in the controller when the run is parallel.
+
+    test_thinker_source_pin.py reads every module in this folder and fails on a test or fixture that reads the
+    clone without this fixture in its arguments (directly, or through a fixture of its module)."""
+    return _thinker_clone_or_stop(request.config)
+
+
+def _thinker_clone_or_stop(config) -> Path:
+    import thinker_source_pin as SP
+    wi = getattr(config, "workerinput", None)
+    state, msg = wi["thinker_clone"] if wi and "thinker_clone" in wi else _thinker_clone_verdict()
+    if state == "absent":
+        _missing(SP.SRC / "patch.cpp", "the Thinker source clone (refs/thinker)")
+    if state != "pinned":
+        pytest.fail(msg, pytrace=False)
+    return SP.SRC
+
+
 def pytest_configure(config):
     config.addinivalue_line(
         "markers", "needs_local(path, what): skip when `path` is absent -- a FAILURE under LONGEVITY_REQUIRE_E2E")
@@ -289,6 +369,25 @@ def baked_exe(bak_path, tmp_path_factory) -> Path:
     import baked_exe as B
     try:
         return B.build(bak_path, lambda: tmp_path_factory.mktemp("baked_exe"))
+    except B.BuildError as e:
+        pytest.fail(str(e))
+
+
+THINKER_TARGET = "pracx_thinker"
+
+
+@pytest.fixture(scope="session")
+def baked_thinker_exe(bak_path, tmp_path_factory) -> Path:
+    """The .bak baked for the PRACX + Thinker target (`apply_patches.py --target <copy> --target-id pracx_thinker
+    --apply`): the exe the installer leaves in a folder that holds thinker.dll -- the patch set minus the sites
+    uimod.dll writes at run time, after Thinker has patched.
+
+    Built ONCE per pytest run and shared by every xdist worker, exactly as `baked_exe` is (baked_exe.py; READ-ONLY).
+    Ask for it only where the Thinker target's own bytes are the subject: everything else runs on `baked_exe`.
+    """
+    import baked_exe as B
+    try:
+        return B.build(bak_path, lambda: tmp_path_factory.mktemp("baked_thinker_exe"), target_id=THINKER_TARGET)
     except B.BuildError as e:
         pytest.fail(str(e))
 
@@ -398,6 +497,18 @@ def synthetic_pin(monkeypatch):
 
 #: Connections an in-process test tried to make to another host (the guard below refuses and records them).
 _NET_TRIES: list = []
+
+
+def no_pause_for(pfm, held):
+    """preflight's wait between two looks at a file in use, skipped for `held` alone: for a test that itself holds
+    that file for the whole run, so waiting for the hold to pass cannot change what the three looks find. Every other
+    file keeps the wait (a scanner's brief open of a fresh copy still passes). Returns the function to install as
+    pfm._pause_before_retry; the caller puts the real one back."""
+    real = pfm._pause_before_retry
+    if held is None:
+        return real
+    key = os.path.normcase(os.path.abspath(held))
+    return lambda p: None if os.path.normcase(os.path.abspath(p)) == key else real(p)
 
 
 def _loopback(addr) -> bool:
@@ -524,6 +635,28 @@ def _no_network():
                 os.environ.pop(k, None)
             else:
                 os.environ[k] = v
+
+
+#: What an in-process install.py / bootstrap.py main() exports for its own children (install.py, bootstrap.py set these
+#: in os.environ) and installer_exit's --no-prompt flag: a test that runs main() without `install_globals` left them
+#: set for every later test in its worker (ix.can_ask, a launcher's "Press any key"). Put back after every test.
+_INSTALLER_RUN_ENV = ("LONGEVITY_NO_WAIT", "LONGEVITY_PLAYER_NO_PROMPT", "LONGEVITY_THINKER_CONSENT")
+
+
+@pytest.fixture(autouse=True)
+def _no_installer_run_state_leak():
+    before = {k: os.environ.get(k) for k in _INSTALLER_RUN_ENV}
+    ix = sys.modules.get("installer_exit")
+    flag = getattr(ix, "_PLAYER_NO_PROMPT", False) if ix else False
+    yield
+    for k, v in before.items():
+        if v is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = v
+    ix = sys.modules.get("installer_exit")
+    if ix is not None and hasattr(ix, "_PLAYER_NO_PROMPT"):
+        ix._PLAYER_NO_PROMPT = flag
 
 
 @pytest.fixture(autouse=True)

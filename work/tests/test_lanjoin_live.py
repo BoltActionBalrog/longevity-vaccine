@@ -11,13 +11,14 @@ One build, one run (~3 s of 500 ms probes); every assertion reads that run's out
 The answers ride on lanjoin's real deadlines (800 ms per router exchange, 300 / 500 ms probes), so a machine stalled
 for longer than that -- the release gate's 64-worker run, once (2026-11-29) -- can turn a translation into
 "no-mapping". The harness warms up first (at normal priority: a test never raises its own over the user's input), and a run whose answers are not ALL the expected
-ones is repeated, at most ATTEMPTS runs in all; the tests read the last one. A real defect is in every run, so it still
-fails; only a one-off stall is absorbed."""
+ones is repeated, at most ATTEMPTS runs in all; the tests read the last one. A defect in every run still
+fails; one that shows only in some runs could pass on a clean one, so every repeat is reported as a warning."""
 from __future__ import annotations
 
 import pathlib
 import subprocess
 import sys
+import warnings
 
 import pytest
 
@@ -51,11 +52,17 @@ def run():
     if not cpp_harness.have_toolchain():
         pytest.skip("Visual Studio x86 toolchain not available")
     exe = cpp_harness.build(ROOT / "tests" / "lanjoin_livetest.cpp", "lanjoin_livetest_", "/std:c++17")
+    misses = []
     for attempt in range(1, ATTEMPTS + 1):
         out = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120).stdout
         lines = dict(l.split(" ", 1) for l in out.splitlines() if " " in l)
-        if all(lines.get(k) == v for k, v in expected(lines).items()):
+        diff = {k: lines.get(k) for k, v in expected(lines).items() if lines.get(k) != v}
+        if not diff:
             break
+        misses.append(diff)
+    if misses:
+        # never silent: a defect that shows in only some runs would pass on a clean one, so every repeat is reported
+        warnings.warn(f"lanjoin harness repeated: {len(misses)} of {attempt} runs differed: {misses}", stacklevel=1)
     game, dead = lines["ports"].split()
     lines["_game"], lines["_dead"], lines["_attempts"] = game, dead, str(attempt)
     return lines

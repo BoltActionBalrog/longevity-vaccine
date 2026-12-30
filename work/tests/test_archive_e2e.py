@@ -18,6 +18,7 @@ import os
 import shutil
 import subprocess
 import sys
+import types
 import zipfile
 from pathlib import Path
 
@@ -61,6 +62,30 @@ def extracted(tmp_path_factory) -> Path:
     return dest
 
 
+@pytest.fixture(scope="module")
+def installed(extracted, tmp_path_factory, bak_path) -> types.SimpleNamespace:
+    """What a tester does, done for real, once: INSTALL.bat from the extracted archive on a fresh game folder.
+
+    Runs INSTALL.bat -- not install.py -- so the synthesised launcher, the batch handshake and
+    the relative paths inside the archive are all exercised, using the TRIMMED interpreter that
+    ships in the zip rather than the developer's full one. `.game` is the folder, `.proc` the finished
+    run; the tests that take this only read both.
+    """
+    game = tmp_path_factory.mktemp("install") / "game"
+    game.mkdir()
+    shutil.copy2(bak_path, game / "terranx_PRACX.exe")
+    (game / "Alpha Centauri.ini").write_text("[UIMod]\n", encoding="ascii")
+
+    env = dict(os.environ)
+    env["LONGEVITY_NO_WAIT"] = "1"
+    env.pop("PYTHONPATH", None)          # the shipped runtime must stand alone
+    p = subprocess.run(["cmd", "/c", str(extracted / "INSTALL.bat"),
+                        "--ai", "off", "--no-wait", "--game-dir", str(game)],
+                       capture_output=True, text=True, env=env,
+                       stdin=subprocess.DEVNULL, timeout=1800)
+    return types.SimpleNamespace(game=game, proc=p)
+
+
 def test_the_archive_has_the_shipped_layout_and_no_work_folder(extracted):
     """`work` is a checkout's folder -- it holds tests, screenshots and notes. It means nothing
     to a player and must not reach the archive."""
@@ -84,25 +109,10 @@ def test_the_archive_ships_no_build_or_signing_tooling(extracted):
         assert forbidden not in shipped, f"{forbidden} must not ship"
 
 
-def test_installing_from_the_extracted_archive_patches_the_game(extracted, tmp_path, bak_path):
-    """The whole point: what a tester does, done for real.
-
-    Runs INSTALL.bat -- not install.py -- so the synthesised launcher, the batch handshake and
-    the relative paths inside the archive are all exercised, using the TRIMMED interpreter that
-    ships in the zip rather than the developer's full one.
-    """
-    game = tmp_path / "game"
-    game.mkdir()
-    shutil.copy2(bak_path, game / "terranx_PRACX.exe")
-    (game / "Alpha Centauri.ini").write_text("[UIMod]\n", encoding="ascii")
-
-    env = dict(os.environ)
-    env["LONGEVITY_NO_WAIT"] = "1"
-    env.pop("PYTHONPATH", None)          # the shipped runtime must stand alone
-    p = subprocess.run(["cmd", "/c", str(extracted / "INSTALL.bat"),
-                        "--ai", "off", "--no-wait", "--game-dir", str(game)],
-                       capture_output=True, text=True, env=env,
-                       stdin=subprocess.DEVNULL, timeout=1800)
+def test_installing_from_the_extracted_archive_patches_the_game(installed):
+    """The whole point: the `installed` run (INSTALL.bat, the shipped interpreter) succeeds and leaves
+    the right build."""
+    game, p = installed.game, installed.proc
     out = p.stdout + p.stderr
     assert p.returncode == 0, out
     assert "INSTALLATION SUCCESSFUL" in out, out
@@ -115,22 +125,11 @@ def test_installing_from_the_extracted_archive_patches_the_game(extracted, tmp_p
     assert rc.module_version(rc.read(game), "base") == ver.VERSION
 
 
-def test_the_resident_updater_deployed_from_the_archive_is_usable(extracted, tmp_path, bak_path):
+def test_the_resident_updater_deployed_from_the_archive_is_usable(installed):
     """A resident updater always has the shipped layout, and must be complete enough to run --
     it is what the in-game update prompt will spawn."""
     import bootstrap as bs
-    game = tmp_path / "game2"
-    game.mkdir()
-    shutil.copy2(bak_path, game / "terranx_PRACX.exe")
-    (game / "Alpha Centauri.ini").write_text("[UIMod]\n", encoding="ascii")
-
-    env = dict(os.environ)
-    env["LONGEVITY_NO_WAIT"] = "1"
-    env.pop("PYTHONPATH", None)
-    p = subprocess.run(["cmd", "/c", str(extracted / "INSTALL.bat"),
-                        "--ai", "off", "--no-wait", "--game-dir", str(game)],
-                       capture_output=True, text=True, env=env,
-                       stdin=subprocess.DEVNULL, timeout=1800)
+    game, p = installed.game, installed.proc
     assert p.returncode == 0, p.stdout + p.stderr
 
     d = bs.updater_dir(game)

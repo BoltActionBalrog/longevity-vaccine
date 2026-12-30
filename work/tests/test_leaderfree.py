@@ -416,7 +416,7 @@ def test_stub_hands_back_the_loops_exact_state(emu):
 
 # ---------------------------------------------------------------------------------------------- 5. Thinker
 @pytest.fixture(scope="module")
-def thinker_src(need_local) -> pathlib.Path:
+def thinker_src(need_local, thinker_clone) -> pathlib.Path:
     return need_local(T.THINKER_SRC / "patch.cpp", "the Thinker source clone (refs/thinker)").parent
 
 
@@ -483,7 +483,9 @@ def test_nothing_in_the_module_reaches_into_thinker_dll():
     for needle in ("ThinkerRange", "ThinkerOnPin", "thinkerversion.h", '"version.h"', "UIMOD_THINKER", "IMAGE_NT_HEADERS",
                    "IMAGE_DOS_HEADER", "StubFreedThinker", "InstallFreedMessageThinker", "Abs32At", "kTh", "0x54D0"):
         assert needle not in code, needle
-    for off in ("0xAE90F", "0xAE904", "0x116DBC", "0x133420", "0x13367B", "0xA842E", "0xAE698",      # 5.6
+    for off in ("0xB5AEC", "0xB5AE1", "0xB016E", "0xB5A95", "0xB5ACF", "0x13C0E0", "0x13C33B",    # 5.6.2
+                "0xAEA67", "0xAEA5C", "0xA882E", "0xAEA10", "0xAEA4A",                           # 5.6.1 (data as 5.6)
+                "0xAE90F", "0xAE904", "0x116DBC", "0x133420", "0x13367B", "0xA842E", "0xAE698",      # 5.6
                 "0x8122F", "0x81220", "0xE3728", "0xFDE38", "0xFDE26", "0x7A0CE", "0x81007"):     # 5.5
         assert off not in SRC, off
     assert code.count("ThinkerLoaded()") == 1, "the stand-down gate is the module's one Thinker question"
@@ -492,9 +494,12 @@ def test_nothing_in_the_module_reaches_into_thinker_dll():
 
 # ---------------------------------------------------------------------------------------------- 6. the jailer's message
 MSG_GATE, MSG_PUSH, MSG_CALL, NETMSG = 0x5A3CE3, 0x5A3D36, 0x5A3D40, 0x50B9E0
-# Thinker 5.6's own message in its probe() (read by the tests below; nothing of ours is written there)
-TH_CALL, TH_PUSHES, TH_LABEL, TH_IMAGE = 0xAE90F, 0xAE904, 0x133420, 0x13367B
-TH_LABEL2, TH_PROBE, TH_PROBE_END = 0x13342A, 0xA83D0, 0xAF660   # "WILLYFREE2"; probe() and the next function
+# Thinker's own message in its probe() (5.6 and later; the pinned build's offsets, read by the tests below; nothing of
+# ours is written there)
+# (5.6.1: 0xAEA67, 0xAEA5C, 0x133420, 0x13367B; 0x13342A, 0xA87D0, 0xAFAE0. 5.6: 0xAE90F, 0xAE904)
+TH_CALL, TH_PUSHES, TH_LABEL, TH_IMAGE = 0xB5AEC, 0xB5AE1, 0x13C0E0, 0x13C33B
+TH_LABEL2, TH_PROBE, TH_PROBE_END = 0x13C0EA, 0xB0110, 0xB74A0   # "WILLYFREE2"; probe() and the next function
+TH_FC_LOAD, TH_PICK = 0xB5A95, 0xB5ACF           # `mov ebx, [ebp-0x54D0]`; the label pick (5.6.1: 0xAEA10, 0xAEA4A)
 
 
 def _body(name: str) -> str:
@@ -530,8 +535,8 @@ def th_dll(need_local):
     return pe, bytes(pe.get_memory_mapped_image()), pe.OPTIONAL_HEADER.ImageBase
 
 
-def test_5_6_shows_the_jailer_its_own_text(th_dll, thinker_src, need_local):
-    """Why the module installs nothing under Thinker: 5.6 picks WILLYFREE for the rescuer and WILLYFREE2 (the same text
+def test_thinker_shows_the_jailer_its_own_text(th_dll, thinker_src, need_local):
+    """Why the module installs nothing under Thinker: from 5.6 it picks WILLYFREE for the rescuer and WILLYFREE2 (the same text
     as our WILLYFREE1) for anyone else who sees it -- source, its modmenu.txt, and the release binary."""
     _, img, base = th_dll
     probe = " ".join((thinker_src / "probe.cpp").read_text(encoding="utf-8").split())
@@ -547,8 +552,8 @@ def test_5_6_shows_the_jailer_its_own_text(th_dll, thinker_src, need_local):
     # the binary: ebx = [ebp-0x54D0] (veh_fc_id); label = cOwner == ebx ? WILLYFREE : WILLYFREE2; image as before
     assert img[TH_LABEL2:TH_LABEL2 + 11] == b"WILLYFREE2\0" and img.count(struct.pack("<I", base + TH_LABEL2)) == 1
     assert img.count(struct.pack("<I", base + TH_LABEL)) == 1
-    assert img[0xAE8B8:0xAE8BE] == b"\x8B\x9D\x30\xAB\xFF\xFF"                            # mov ebx, [ebp-0x54D0]
-    assert img[0xAE8F2:0xAE904] == (b"\xB8" + struct.pack("<I", base + TH_LABEL2) + b"\x39\x99\xD4\x3B\x02\x00\x75\x05"
+    assert img[TH_FC_LOAD:TH_FC_LOAD + 6] == b"\x8B\x9D\x30\xAB\xFF\xFF"                 # mov ebx, [ebp-0x54D0]
+    assert img[TH_PICK:TH_PUSHES] == (b"\xB8" + struct.pack("<I", base + TH_LABEL2) + b"\x39\x99\xD4\x3B\x02\x00\x75\x05"
                                     + b"\xB8" + struct.pack("<I", base + TH_LABEL))
     assert img[TH_PUSHES:TH_PUSHES + 8] == b"\xC7\x44\x24\x04" + struct.pack("<I", base + TH_IMAGE)
 
@@ -561,7 +566,8 @@ def test_nothing_of_ours_or_thinkers_touches_the_message_sites(thinker, bak_path
         assert hits == []
     for f in UIMOD.glob("*.cpp"):
         text = f.read_text(encoding="utf-8", errors="replace")
-        for needle in ("0xAE90F", "0xAE904", "0x116DBC", "0x8122F", "0x81220", "0xE3728"):
+        for needle in ("0xB5AEC", "0xB5AE1", "0xAEA67", "0xAEA5C", "0xAE90F", "0xAE904", "0x116DBC", "0x8122F", "0x81220",
+                       "0xE3728"):
             assert needle not in text, (f.name, needle)
         if f.name != "leaderfree.cpp":
             assert "0x5A3D40" not in text and "0x5A3CE3" not in text, f.name
@@ -577,7 +583,7 @@ def test_every_failure_leaves_without_writing(name, failures):
     assert "reinterpret_cast<uintptr_t>(call) + 5" in body       # rel32 is from the end of the 5-byte call
 
 
-def test_the_engine_functions_we_call_are_where_we_say_and_thinker_leaves_them_alone(thinker, bak_path):
+def test_the_engine_functions_we_call_are_where_we_say_and_thinker_leaves_them_alone(thinker, bak_path, thinker_clone):
     """The call targets, from the game's own calls on this very path, and no Thinker write inside any of them."""
     img = T.Image(bak_path)
     target = lambda site: site + 5 + struct.unpack("<i", img.rd(site + 1, 4))[0]
@@ -678,18 +684,22 @@ def test_thinker_port_has_no_early_delete(thinker_src):
 
 
 def test_the_shipped_thinker_free_deletes_nothing_before_the_join(th_dll):
-    """The DLL itself: the only probe-team deletions in probe() are the known six, and the free's whole straight run,
-    from the landing call to the join with the common code, reaches none of them."""
+    """The DLL itself: the only probe-team deletions in probe() are the known seven (5.6.1's and 5.6.2's builds of
+    probe() hold one more veh_kill call site than 5.6's six), and the free's whole straight run, from the landing call to the join
+    with the common code, reaches none of them."""
     capstone = pytest.importorskip("capstone")
     _, img, base = th_dll
     md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_32)
     ins = list(md.disasm(img[TH_PROBE:TH_PROBE_END], base + TH_PROBE))
     by_addr = {x.address - base: n for n, x in enumerate(ins)}
-    # Thinker 5.6 (5.5: veh_kill 0x8AD80, kill 0x8E240, join 0x7B9CA, after-landing 0x7C08A)
-    VEH_KILL_TH, KILL_TH, JOIN, AFTER_LANDING, SETUP_PLAYER_TH = 0xBAF40, 0xBDF20, 0xA9D1A, 0xAA194, 0x2BB80
+    # Thinker 5.6.2, read from its disassembly (probe.cpp is 5.6.1's text; the function was compiled anew, 0x80 bytes
+    # longer, the same seven calls). 5.6.1: veh_kill 0xBB3C0, kill 0xBE3A0, join 0xAA2FB, after-landing 0xAAB33, setup
+    # 0x2BB00, calls 0xAA3A7 0xAC115 0xAD5E5 0xAF0AF / 0xA8BC0 0xAB11D 0xAF2D5; 5.6: veh_kill 0xBAF40, kill 0xBDF20, join
+    # 0xA9D1A, after-landing 0xAA194, setup 0x2BB80; 5.5: veh_kill 0x8AD80, kill 0x8E240, join 0x7B9CA, after-landing 0x7C08A
+    VEH_KILL_TH, KILL_TH, JOIN, AFTER_LANDING, SETUP_PLAYER_TH = 0xC2D80, 0xC5D80, 0xB1C3B, 0xB2473, 0x2BD40
     def calls_to(target):
         return sorted(x.address - base for x in ins if x.mnemonic == "call" and x.op_str == hex(base + target))
-    assert calls_to(VEH_KILL_TH) == [0xA9DC6, 0xABD00, 0xAE575] and calls_to(KILL_TH) == [0xA8A3C, 0xAAC69, 0xADE95]
+    assert calls_to(VEH_KILL_TH) == [0xB1CE7, 0xB3A55, 0xB4E95, 0xB6EFC] and calls_to(KILL_TH) == [0xB0500, 0xB2A5D, 0xB7295]
     assert calls_to(SETUP_PLAYER_TH) == [AFTER_LANDING - 5]                              # right after the mod_setup_player call
     assert AFTER_LANDING in by_addr and img[AFTER_LANDING - 5] == 0xE8
     seen, todo, deletions = set(), [AFTER_LANDING], []

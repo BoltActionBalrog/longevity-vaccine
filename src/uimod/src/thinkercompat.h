@@ -19,4 +19,6 @@ bool ThinkerRange(uintptr_t* lo, uintptr_t* hi);
 void ThinkerChainWitness();
 
 // Called when that leave hook could not be installed: logs once that the witness is unavailable (if a chain is in).
-void ThinkerChainWitnessUnavailable();
+// thinkersHandler: the reason is that Thinker's own handler is in the base screen's slot (nothing of ours is wrapped
+// around it), as on the supported build; false = the hook's own install failed.
+void ThinkerChainWitnessUnavailable(bool thinkersHandler);

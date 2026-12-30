@@ -1,4 +1,4 @@
-r"""src\uimod\src\thinkeraivis.cpp ports the AI perception filter into the pinned thinker.dll (the official 5.6) with a hand-written site table
+r"""src\uimod\src\thinkeraivis.cpp ports the AI perception filter into the pinned thinker.dll (the official 5.6.2) with a site table
 (image offsets, byte-checked at run time). This module checks that table against the DLL itself, so a Thinker build
 change or a stale offset fails here instead of silently disabling the port in game:
 
@@ -103,7 +103,7 @@ def dll(need_local) -> dict:
     reloc_locs = [e.rva for b in getattr(p, "DIRECTORY_ENTRY_BASERELOC", []) for e in b.entries if e.type == 3]
     relocs = {struct.unpack_from("<I", img, r)[0] - base for r in reloc_locs}
     exports = {s.address for s in p.DIRECTORY_ENTRY_EXPORT.symbols} if hasattr(p, "DIRECTORY_ENTRY_EXPORT") else set()
-    return {"img": img, "stamp": p.FILE_HEADER.TimeDateStamp, "size": p.OPTIONAL_HEADER.SizeOfImage,
+    return {"img": img, "base": base, "stamp": p.FILE_HEADER.TimeDateStamp, "size": p.OPTIONAL_HEADER.SizeOfImage,
             "text": (text.VirtualAddress, text.VirtualAddress + text.Misc_VirtualSize),
             "relocs": relocs, "reloc_locs": reloc_locs, "exports": exports}
 
@@ -112,7 +112,7 @@ def dll(need_local) -> dict:
 # so `repz ret` counts)
 _NO_FALL = {"jmp", "ljmp", "ret", "retf", "iret", "iretd", "ud2", "int3", "hlt"}
 # MinGW's .text ends in a runtime tail (constructor list, exception tables) that a linear sweep cannot decode in
-# step; everything before it is code. The tail of the pinned DLL (5.6) is ~0x1820 bytes.
+# step; everything before it is code. The tail of the pinned DLL is ~0x1820 bytes.
 _TAIL_MAX = 0x2000
 
 
@@ -341,13 +341,48 @@ def test_wrapped_function_has_no_indirect_or_jump_entry(table, dll, sweep, fn):
     assert target not in dll["exports"], f"{fn}: exported -- a caller outside the DLL is not wrapped"
 
 
-def test_pillage_bombardment_site(table, dll):
+def _installed_at(img: bytes, base: int, engine_va: int) -> int:
+    """The Thinker function patch_setup jumps an engine entry to, read from its inlined write in the DLL itself:
+    `mov byte ptr [va], 0xE9 ; mov dword ptr [va + 1], rel32` (write_jump). Independent of the re-pin resolver."""
+    pat = bytes.fromhex("c605") + struct.pack("<I", engine_va) + bytes.fromhex("e9c705") + struct.pack("<I", engine_va + 1)
+    at = img.find(pat)
+    assert at > 0 and img.find(pat, at + 1) < 0, f"the write_jump at {engine_va:#x}: not found exactly once"
+    rel = struct.unpack_from("<i", img, at + len(pat))[0]
+    return (engine_va + 5 + rel - base) & 0xFFFFFFFF
+
+
+def test_only_fixes_2_and_3_are_inside_action_destroy(table, dll, sweep):
+    """Inside Thinker's action_destroy uimod has exactly fix 2's and fix 3's sites (owner 2026-12-23: back on the pinned
+    5.6.2; design: matikij's PR 18) and nothing of the 1.0.0 refusal (owner 2026-12-05). Measured here without the
+    re-pin resolver: the function's extent from Thinker's own engine installs, its one stack_fix call (Thinker's
+    install at 0x5B8E10) and its one mod_battle_fight call, and no offset the header declares anywhere in it but those
+    two calls, their four witnesses, and its entry (the sync lines' bombard-order detour: kThinkerDestroy)."""
     src = PS.source("thinkeraivis.cpp")
-    site, fight, witness = _const(src, "kSitePillageFight"), _const(src, "kModBattleFight"), _const(src, "kPillageWitness")
-    assert _call_target(dll["img"], site) == fight, "the pillage loop's combat call must call mod_battle_fight"
-    assert dll["img"][witness:witness + 4] == b"\x8b\x44\x24\x60", "the veh-id load that feeds that call"
-    # the loop's stack check right before it: stack_check(stack, 15, owner, -1, -1)
-    assert b"\xc7\x44\x24\x04\x0f\x00\x00\x00" in dll["img"][site - 0x40:site], "type 15 stack check precedes the combat call"
+    img = dll["img"]
+    destroy = _installed_at(img, dll["base"], 0x4CAA50)
+    arty = _installed_at(img, dll["base"], 0x4CD090)          # action_arty: the next function
+    assert destroy == _const(src, "kThinkerDestroy") and destroy < arty < destroy + 0x1000
+    assert not any(destroy < s < arty for s in sweep["starts"] if any(sweep["ins"][c][1] == "call" for c in sweep["incoming"].get(s, []))), \
+        "no other function starts between them"
+    fight = _const(src, "kModBattleFight")
+    calls = sorted(_all_calls_to(img, destroy, arty, fight))
+    assert calls == [_const(src, "kDuelCall")], "action_destroy's one combat call is fix 3's site"
+    stack_fix = _installed_at(img, dll["base"], 0x5B8E10)
+    assert stack_fix == _const(src, "kThinkerStackFix")
+    assert sorted(_all_calls_to(img, destroy, arty, stack_fix)) == [_const(src, "kBombDefendCall")], \
+        "its one stack_fix call is fix 2's site"
+    declared = {m.group(1): int(m.group(2), 16)
+                for m in re.finditer(r"^constexpr uint32_t (k\w+) = (0x[0-9A-F]+);$", PS.header_ns("aivis"), re.M)}
+    listed = [(n, int(x, 16)) for n, body in re.findall(r"^const uint32_t (k\w+)\[\d+\] = \{ ([^}]*) \};$", PS.header_ns("aivis"), re.M)
+              for x in body.split(", ")]
+    wit = [(n, off) for n, (off, _hex) in PS.witnesses().items()]
+    inside = sorted(n for n, v in list(declared.items()) + listed + wit if destroy < v < arty)
+    assert len(declared) > 25 and inside == ["kBombDefendCall", "kDuelCall", "kWBombDefendArg", "kWBombDefendFirer",
+                                             "kWBombDefendOwner", "kWBombDefendTest"], inside
+    code = "\n".join(line.split("//")[0] for line in src.splitlines())
+    for gone in ("WrapPillageFight", "kSitePillageFight", "kPillageWitness", "kPillageFirerSkipped", "kBombScanCall",
+                 "kDestroySkipCall"):
+        assert gone not in code, gone
 
 
 def test_airdrop_pact_site(table, dll):

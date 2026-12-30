@@ -12,6 +12,7 @@
 //   resume                           a desktop_init inside the same game (AiVisOnGameStart's excluded calls: Resume)
 //   state <s>                        what InForceState answers from now on
 //   humans <mask>                    the human-faction mask from now on
+//   pillage_off <0|1>                whether the counter-battery watch counts from now on (Pack bit 16)
 //   flush                            the writing: every queued turn as lines ("LINE <text>")
 //   dump                             "turn=<t> n=<queued> dropped=<d> stateCalls=<k>"
 #include "../../src/uimod/src/aivisstats_core.h"
@@ -26,8 +27,9 @@ namespace {
 int g_state = kInForce;
 unsigned g_humans = 0x02;   // faction 1 is the human
 int g_stateCalls = 0;
-unsigned OpenNow() { ++g_stateCalls; return Pack(g_state, g_humans); }
-int StateNow() { return g_state; }
+bool g_pillageOff = false;
+unsigned OpenNow() { ++g_stateCalls; return Pack(g_state, g_humans, g_pillageOff); }
+unsigned StateNow() { return Pack(g_state, 0, g_pillageOff); }
 }
 
 int main()
@@ -57,6 +59,8 @@ int main()
             g_state = a;
         } else if (k == "humans") {
             g_humans = static_cast<unsigned>(a);
+        } else if (k == "pillage_off") {
+            g_pillageOff = a != 0;
         } else if (k == "flush") {
             Turn t;
             while (st.Pop(&t))

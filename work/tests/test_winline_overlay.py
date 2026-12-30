@@ -285,7 +285,7 @@ def test_tutorial_pointer_state_fields(pe):
     assert "Rd<int>(kVA_TutLine2X) >= 0" in WL
 
 
-def test_nothing_else_patches_the_hooked_entry():
+def test_nothing_else_patches_the_hooked_entry(thinker_clone):
     """Thinker patches the exe in memory and the patcher bakes sites: neither may touch 0x5F2AC0..0x5F2AC4."""
     patches = (ROOT / "patches" / "patches.yaml").read_text(encoding="utf-8")
     sites = [(int(m.group(1), 16), int(m.group(2)))

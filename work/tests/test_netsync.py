@@ -18,6 +18,7 @@ The executed hooks are test_netsync_exec.py's.
 """
 from __future__ import annotations
 
+import functools
 import re
 import struct
 import subprocess
@@ -99,6 +100,9 @@ def text_hash(s: str) -> int:
     return h.h
 
 
+STATE_LOCAL = 0x4000000   # the per-machine state bit the fingerprint leaves out (netsync_core.h kStateLocal)
+
+
 def ref_print(units: bytes, tiles: bytes = b"", bases: bytes = b"", full: bool = True) -> dict:
     """The fingerprint from the field list in netsync_core.h's header, written again from that text."""
     n = len(units) // VEH
@@ -112,7 +116,7 @@ def ref_print(units: bytes, tiles: bytes = b"", bases: bytes = b"", full: bool =
         h.b(v[0x10]); h.b(v[0x24]); h.b(v[0x28]); h.w(_u16(v, 0x2E))
 
     def g_state(h, i, v):
-        h.d(i); h.d(_u32(v, 0x04)); h.w(_u16(v, 0x08))
+        h.d(i); h.d(_u32(v, 0x04) & ~STATE_LOCAL); h.w(_u16(v, 0x08))
 
     def g_order(h, i, v):
         h.d(i); h.b(v[0x11])
@@ -250,6 +254,32 @@ def test_each_unit_byte_moves_only_its_own_hashes(exe, off):
     assert a["all"] != b["all"]
 
 
+def test_only_the_per_machine_state_bit_is_left_out(exe):
+    """Bit 26 of the state word is set by the machine whose player activated the unit alone, so the fingerprint leaves
+    it out (owner 2026-12-24); every other bit of the word still moves the state hash and the owner's. One run: a print
+    after each single-bit word."""
+    lines = ["units 3", "rand 11", "vb 1 14 4"]
+    for bit in [None, *range(32)]:
+        word = 0 if bit is None else 1 << bit
+        lines += [f"vb 1 {4 + k} {(word >> 8 * k) & 0xFF}" for k in range(4)] + ["print 1 0 end"]
+    out = [parsed(x) for x in run(exe, "\n".join(lines)) if C.FP.search(x)]
+    assert len(out) == 33
+    base = out[0]
+    for bit, got in zip(range(32), out[1:]):
+        if 1 << bit == STATE_LOCAL:
+            assert got == base, bit
+        else:
+            assert got["parts"][1] != base["parts"][1] and got["parts"][0::2] == base["parts"][0::2], bit
+            assert [f for f in range(8) if got["units"][f] != base["units"][f]] == [4], bit
+
+
+def test_the_left_out_state_bit_is_written_down():
+    assert "constexpr uint32_t kStateLocal = 0x4000000u;" in CORE
+    assert "U32(v + kVState) & ~kStateLocal" in CORE
+    head = CORE[:CORE.index("#pragma once")]
+    assert "kStateLocal (0x4000000, Thinker's VSTATE_WORKING)" in head
+
+
 @pytest.mark.parametrize("cmd,kind,f", [("tb 1 4 32", "map", 5), (f"tb 1 {0x10 + 4 * 2} 90", "items", 3),
                                         (f"tb 1 {0x10 + 4 * 6 + 3} 90", "items", 7), ("bb 0 10 4", "seenbases", 2),
                                         ("tb 1 0 9", None, None), ("tb 1 8 9", None, None), ("bb 0 0 9", None, None),
@@ -354,7 +384,7 @@ def test_synch_sections_follow_the_resynch_switch(exe, t, name):
     assert run(exe, f"synch {t}") == [name]
 
 
-def test_the_synch_names_are_the_engine_resynch_switch():
+def test_the_synch_names_are_the_engine_resynch_switch(thinker_clone):
     """The section types follow Thinker's mirror of net_upkeep's resynch (gameturn.cpp: case 0 GAME, 1 LEADERS, ...)."""
     if not THINKER_SRC.exists():
         pytest.skip("refs\\thinker not cloned")
@@ -380,10 +410,64 @@ def test_bombard_outcomes(exe, skip, game, text):
     assert run(exe, f"outcome {skip} {game}") == [text]
 
 
+@pytest.mark.parametrize("skip,text", [
+    (-1, "seen (Thinker's own rule decides whether it answers the shot)"),
+    (19, "passed (hidden from the firer: passed_hidden_ai)"),
+    (20, "passed (hidden from the firer: passed_hidden_human)"),
+    (21, "passed (cannot take the shot: passed_unfit)"),
+    (13, "passed (unknown reason)"),          # the engine half's cannot_take_shot is no reason of this line
+])
+def test_thinker_bombard_outcomes_have_no_game_answer(exe, skip, text):
+    """Under Thinker (5.6.2 on) the scan's line names the firer, the stack and uimod's reason only: Thinker's own rule
+    (allow_defend_arty) runs after it and is not copied, so the line claims no game answer (plan item 3)."""
+    assert run(exe, f"passed {skip}") == [text]
+
+
+def test_the_thinker_bombard_line_is_the_scan_pass_s():
+    call = _body(NETSYNC, "void NetSyncBombardThinker(int actor, int stack, int skip)")
+    assert call.split("{", 1)[1].lstrip().startswith("if (!Net()) return;"), "network games only"
+    assert re.search(r"BombardPassOutcome\(skip, aivisstats::kBombPassAiHidden, aivisstats::kBombPassHumanHidden,\s*"
+                     r"aivisstats::kBombPassUnfit\)", call), "the Thinker scan's own columns (passed_*)"
+    assert "game" not in "\n".join(ln.split("//")[0] for ln in call.splitlines())
+
+
+# (bit 6 needs the duel group under Thinker, and the duel group needs the bombard scan's: a machine runs both or neither)
+@pytest.mark.parametrize("mask,thinker,half,bomb_ai,duel,want,why", [
+    (0x1E1, 1, 1, 1, 1, None, None),                  # everything installed here: nothing ignored
+    (0x1E1, 1, 1, 0, 0, "the AI firers' bombard scan (bit 6) and the repaired duel (bit 8)", "did not complete"),
+    (0x1A1, 1, 1, 0, 0, "the repaired duel (bit 8) on", "did not complete"),   # the host's AI setting off: no bit 6
+    (0x1E1, 1, 0, 0, 0, "the AI firers' bombard scan (bit 6) and the repaired duel (bit 8)", "Thinker half is not installed"),
+    (0x0A1, 1, 1, 0, 0, None, None),                  # bit 7 alone: no network machine runs it
+    (0x1E1, 0, 0, 0, 0, None, None),                  # no Thinker: not this line's case
+])
+def test_a_client_says_when_it_ignores_a_host_arty_bit(exe, mask, thinker, half, bomb_ai, duel, want, why):
+    """A client under Thinker that cannot run a host's bit 6 (the AI firers' scan) or bit 8 (the repaired duel) keeps
+    ignoring it (NewRuleActive's `installed`), and says once, when the host's mask arrives, that counter-fire may then
+    resolve differently from the host -- also when its Thinker half is not installed at all. Bit 7 (a human firer's
+    scan) runs on no network machine, so it is never named."""
+    out = run(exe, f"ignored {mask:x} {thinker} {half} {bomb_ai} {duel}")
+    if want is None:
+        assert out == ["NONE"]
+    else:
+        assert len(out) == 1 and want in out[0] and why in out[0] and "bit 7" not in out[0]
+        assert "this machine ignores" in out[0] and "may resolve differently from the host" in out[0]
+
+
+def test_the_client_line_is_on_the_mask_arrival_only():
+    peek = _body(AIVIS, "void __cdecl PeekNextUpkeep(const uint32_t* m)")
+    i, j = peek.index("if (!g_netValid || mask != g_netMask) {"), peek.index("g_netMask = mask;")
+    assert i < peek.index("netsync::IgnoredHostArtyBits(ign, sizeof ign, mask, ThinkerLoaded(), g_thinkerHalf, "
+                          "BombAiNetInstalled(),") < j, \
+        "logged when the mask changes, before it is taken"
+    code = "\n".join(ln.split("//")[0] for ln in peek.splitlines())
+    assert "NewRuleActive" not in code, "the policy itself is unchanged: a bit this machine did not install is ignored"
+
+
 def test_the_bombard_kinds_are_the_counters_kinds():
     kinds = re.findall(r"^\s*(k\w+)", (SRC / "aivisstats_core.h").read_text(encoding="utf-8").split("enum Kind {")[1]
                        .split("kKinds")[0], re.M)
     assert [kinds.index(k) for k in ("kBombAiHidden", "kBombHumanHidden", "kBombIneligible")] == [11, 12, 13]
+    assert [kinds.index(k) for k in ("kBombPassAiHidden", "kBombPassHumanHidden", "kBombPassUnfit")] == [19, 20, 21]
     call = _body(NETSYNC, "void NetSyncBombard(int actor, int stack, int skip, int game)")
     assert re.search(r"BombardOutcome\(skip, game, aivisstats::kBombAiHidden, aivisstats::kBombHumanHidden,\s*"
                      r"aivisstats::kBombIneligible\)", call)
@@ -391,7 +475,7 @@ def test_the_bombard_kinds_are_the_counters_kinds():
 
 # ---- 2. the layouts ---------------------------------------------------------------------------------------------------
 
-def test_offsets_match_thinker():
+def test_offsets_match_thinker(thinker_clone):
     if not THINKER_SRC.exists():
         pytest.skip("refs\\thinker not cloned")
     from test_artillery_101_exec import thinker_offsets
@@ -417,7 +501,7 @@ def test_offsets_match_thinker():
 
 # ---- 3. the hosts ---------------------------------------------------------------------------------------------------
 
-def test_thinker_runs_its_own_net_turn_loop():
+def test_thinker_runs_its_own_net_turn_loop(thinker_clone):
     """Why the per-faction points are Thinker's functions under Thinker: its engine.h leaves net_control_turn,
     net_upkeep and faction_upkeep to its own ports (the engine pointers commented out), its control_game (the
     WinMain write_call) calls its net_control_turn, which calls its net_upkeep; that loop calls its faction_upkeep and
@@ -447,7 +531,7 @@ def test_thinker_runs_its_own_net_turn_loop():
     assert "net_control_turn();" in _body(game, "void __cdecl control_game() {")
 
 
-def test_the_reveal_is_one_store():
+def test_the_reveal_is_one_store(thinker_clone):
     if not THINKER_SRC.exists():
         pytest.skip("refs\\thinker not cloned")
     vc = (THINKER_SRC / "veh_combat.cpp").read_text(encoding="utf-8", errors="replace")
@@ -456,6 +540,7 @@ def test_the_reveal_is_one_store():
         "veh_atk->visibility |= (1 << faction_id_def);")[0].split("veh_def->is_visible(player_id);")[1]
 
 
+@functools.lru_cache(maxsize=None)
 def _tconst(name: str) -> int:
     return int(re.search(rf"\b{name} = (0x[0-9A-Fa-f]+)", TAIVIS).group(1), 16)
 
@@ -575,13 +660,13 @@ def test_the_engine_resynch_range(bak_image):
 def test_the_reveal_site_is_the_pinned_bytes(tdll):
     img = tdll["img"]
     site, resume = _tconst("kNetRevealSite"), _tconst("kNetRevealResume")
-    assert (site, resume) == (0xDA6A3, 0xDA6AC)
-    chk = _bytes_at_t(0xDA686)
-    assert img[0xDA686:0xDA686 + len(chk)] == chk
+    assert (site, resume) == (0xE2603, 0xE260C)                          # (5.6.1: 0xDAC03, 0xDAC0C)
+    chk = _bytes_at_t(0xE25E6)                                           # (5.6.1: 0xDABE6, 0xD9F31, 0xDAB3A)
+    assert img[0xE25E6:0xE25E6 + len(chk)] == chk
     assert img[site:resume] == bytes.fromhex("89 95 A0 FE FF FF 88 46 27".replace(" ", ""))
     assert img[resume:resume + 2] == b"\x0F\x84", "the je whose flags the stub keeps"
-    assert img[0xD99D1:0xD99D7] == _bytes_at_t(0xD99D1)
-    assert img[0xDA5DA:0xDA5DA + 17] == _bytes_at_t(0xDA5DA)
+    assert img[0xE1943:0xE1949] == _bytes_at_t(0xE1943) == bytes.fromhex("89B528FFFFFF")   # from esi (edi before 5.6.2)
+    assert img[0xE253A:0xE253A + 17] == _bytes_at_t(0xE253A)
     for t in range(site + 1, resume):
         assert t not in tdll["targets"], f"a branch lands inside the reveal patch (+{t:#x})"
     stub = re.search(r"__declspec\(naked\) void StubNetRevealT\(\)\s*\{\s*__asm\s*\{([^}]*)\}", TAIVIS).group(1)
@@ -589,8 +674,13 @@ def test_the_reveal_site_is_the_pinned_bytes(tdll):
     assert ops[:2] == ["pushfd", "pushad"] and ops[-5:] == ["popad", "popfd", "mov   dword ptr [ebp - 0x160], edx",
                                                            "mov   byte ptr [esi + 0x27], al",
                                                            "jmp   dword ptr [g_tNetRevealResume]"]
-    writes = re.findall(rb"\x89[\x85\x8D\x95\x9D\xAD\xB5\xBD]\x28\xFF\xFF\xFF", img[0xD9990:0xDDE00])
-    assert len(writes) == 1
+    # [ebp-0xD8], the attacker id the stub reports: stored twice in the whole of mod_battle_fight_2 -- at its top
+    # (kWBf2AtkIdStore), and once far below both of uimod's sites, where the id is adjusted after a unit is removed
+    # (it reaches neither site: test_artillery_101.py walks every path to the ask site, and the reveal site lies
+    # before that store on the same straight run)
+    lo, hi = _tconst("kModBattleFight2"), _tconst("kModBattleFight")
+    writes = [lo + m.start() for m in re.finditer(rb"\x89[\x85\x8D\x95\x9D\xAD\xB5\xBD]\x28\xFF\xFF\xFF", img[lo:hi])]
+    assert len(writes) == 2 and writes[0] == 0xE1943 and writes[0] < site < resume < writes[1], [hex(w) for w in writes]
 
 
 @pytest.fixture(scope="module")

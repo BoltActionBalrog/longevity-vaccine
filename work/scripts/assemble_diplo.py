@@ -833,9 +833,14 @@ def btn_gate_prefix() -> bytes:
 # pixels, and the 24x24 tile texture [0x78D6B0] is a flat backdrop that
 # cannot reproduce the scaled pcx art.  Fix = popup save-under pattern:
 #   t_cr_snap  (iface vtbl 0x66B424 slot 0 -> wraps DiploTalkIface_on_mode):
-#              on ENTER at g>16, snapshot canvas x [D80.R..D90.L) x y
-#              [0..DB0.T+2) into a VirtualAlloc'd buffer (once; res is fixed
-#              per session), arm the restore.
+#              on ENTER at g>16, snapshot canvas x [DB0.L..D90.L) x y
+#              [0..canvas height) into a VirtualAlloc'd buffer (once; res is fixed
+#              per session), arm the restore.  Law scaling_laws.console_save_under_rect
+#              (v5 2026-12-23): the column must hold the whole footprint of the bezel
+#              sprite slide_show(win,2) draws scaled g:16 (console_bezel_rect), whose foot
+#              is the strip's last row.  Up to v4 it stopped at DB0.T+2, so the bezel's
+#              lower part -- the unit row's right gold line, its corners, the bottom ledge --
+#              stayed on the canvas after every return.
 #   t_cr_tile  (call-target redirect at ALL 12 E8 callers of tile_panels):
 #              this==MainWin && armed==1 (only ever set at g>16) && big==0 &&
 #              iface mode in {0 = HUD, 4 = diplo} -> call native, then copy the
@@ -856,6 +861,7 @@ IAT_VIRTUALALLOC = 0x669134
 G_BIG = 0x7D3930
 CANVAS_DATA = MW_CANVAS + 0x54
 CANVAS_STRIDE = MW_CANVAS + 0x4A8
+CANVAS_H = MW_CANVAS + 0x84         # Buffer +0x84: height, stored NEGATIVE (top-down)
 IFACE_VTBL0 = 0x66B424
 IFACE_MODE_TAB = 0x7AE778    # g_iface_mode_table
 IFACE_MODE_IDX = 0x7D392C    # g_iface_mode_idx
@@ -876,9 +882,10 @@ T_CR_MARK = PCAVE2_VA + FIXED_OFF["t_cr_mark"]
 T_CR_TILE = PCAVE2_VA + FIXED_OFF["t_cr_tile"]
 # the 10-byte `mov [g_cr_armed],1` of every snapshot thunk (diplo / DL / combat clones) is this
 # same-length call: arm + record the mode the save-under returns to (see t_cr_mark)
-# v4 (2026-09-26): the snapshot starts one column LEFT of D80.right (the D80 right frame column: the
-# hide-tail 1:1 centre sprite overwrites it and neither the D80 inset fill nor the old snapshot covered
-# it, at every g); the extra `dec eax` is paid for by a 4-byte arm NOP so every clone stays 181 B in place.
+# v5 (2026-12-23): the snapshot starts at DB0.left = the bezel sprite's x (native 244 both), so it holds the
+# D80 right frame column the bezel overwrites at every g (v4's D80.right - 1 = fl(245g/16) - 1 is one column
+# short of fl(244g/16) at 4K); the freed `dec eax` is a NOP and the arm NOP stays 4 bytes, so every clone
+# stays 181 B in place.
 CR_ARM_ASM = f"call {T_CR_MARK:#x}\n.byte 0x0F, 0x1F, 0x40, 0x00\n"
 
 T("t_cr_snap", f"""
@@ -887,13 +894,14 @@ jle cr_pass
 cmp dword ptr [esp+4], 0
 je cr_pass
 pushad
-mov eax, dword ptr [{SEED['D80'] + 8:#x}]
-dec eax
+mov eax, dword ptr [{SEED['DB0']:#x}]
+nop
 mov dword ptr [{CRL:#x}], eax
 mov edx, dword ptr [{SEED['D90']:#x}]
 mov dword ptr [{CRR:#x}], edx
-mov ecx, dword ptr [{SEED['DB0'] + 4:#x}]
-add ecx, 2
+mov ecx, dword ptr [{CANVAS_H:#x}]
+neg ecx
+nop
 mov dword ptr [{CRB:#x}], ecx
 mov ebx, dword ptr [{CRBUF:#x}]
 test ebx, ebx
@@ -975,7 +983,7 @@ popad
 push dword ptr [esp+4]
 call {TILE_PANELS:#x}
 pushad
-push dword ptr [{CRB:#x}]
+push dword ptr [{SEED['DB0'] + 4:#x}]
 mov eax, dword ptr [{CRR:#x}]
 sub eax, dword ptr [{CRL:#x}]
 push eax
@@ -993,6 +1001,10 @@ ret 4
 # between the two HUD readout panels, which the readout repaint never covers: the PROFILE report's
 # title survived there, user 4K shot 20260926-160047), then soft_update the column, ret 4.
 # t_cr_tile_exit enters it with t_cr_tile's own entry stack.  Located in the assembled bytes.
+# The soft_update stops at DB0.T (rows above the unit row) although the copy-back runs to the canvas foot: it
+# blits at once, before the panel painters run, so a taller one would show the freshly tiled, still empty unit
+# row on every HUD redraw.  The rows below only ever need repairing at the exit site, where slide_hide itself
+# updates the whole window right after (GraphicWin_soft_update_2 @0x45DE55).
 _ct_blob = bytes(Ks(KS_ARCH_X86, KS_MODE_32).asm(THUNK_ASM["t_cr_tile"], T_CR_TILE)[0])
 _ct_sig = bytes.fromhex("608B3D") + CANVAS_DATA.to_bytes(4, "little")   # pushad / mov edi,[canvas data]
 assert _ct_blob.count(_ct_sig) == 1, "t_cr_tile: ct_go signature not unique"

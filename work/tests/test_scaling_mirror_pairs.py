@@ -131,6 +131,7 @@ SHOTS = {
     "1600x1200": (("20261024-125911",), (0, 799), ((766, 767), (772, 773), (857, 858), (863, 864)), (4, 4)),
     "1600x900": (("20261024-130001",), (224, 611), ((552, 552), (556, 556), (617, 617), (620, 620)), (3, 2)),
 }
+assert "3840x2160" in SHOTS         # test_e2e_user_screens checks the auditor's council row on that measurement too
 SHOT_DIR = ROOT / "screenshots"
 STROKE_RGB = ("314e2c", "233b22")
 
@@ -237,9 +238,20 @@ def test_e2e_every_g(rig_new, g):
     _check_new(_measure(rig_new, 64 * g, 48 * g))
 
 
+def _check_before_council_overruns(old):
+    """The auditor's 4K finding on the real image: the deployed row ends at canvas 1901 (screen 2541) against the
+    VOTE's 1890 (2530), 6 px into the d5a0 stroke (1895..1896 + the two px past it).  `old`: the reverted bake
+    measured at 3840x2160."""
+    t, v = old["c"]["thirds"], old["c"]["vote"]
+    assert (t[2][0] + CANVAS_DX_4K, t[2][2] + CANVAS_DX_4K) == (2136, 2541) and v[2] + CANVAS_DX_4K == 2530
+    assert t[2][2] - old["box_r"][0] == 6 and old["c"]["windows"] == t
+    assert t == _mutant_thirds(old["c"]["con"], 40)
+
+
 @pytest.mark.parametrize("res", sorted(SHOTS) + ["2560x1440", "1280x1024"])
 def test_e2e_user_screens(request, rig_new, res):
-    """The user's screens: the bake draws the law; the reverted bake draws the shots."""
+    """The user's screens: the bake draws the law; the reverted bake draws the shots -- and, at 4K, the auditor's
+    council row (_check_before_council_overruns, on the same measurement of the reverted bake)."""
     w, h = (int(v) for v in res.split("x"))
     new = _measure(rig_new, w, h)
     _check_new(new)
@@ -247,6 +259,8 @@ def test_e2e_user_screens(request, rig_new, res):
         return
     names, (dx, dy), strokes, (left, right) = SHOTS[res]
     old = _measure(request.getfixturevalue("rig_before"), w, h)
+    if res == "3840x2160":
+        _check_before_council_overruns(old)
     assert old["strokes"] == strokes and (old["pal_red"], old["red_info"]) == (left, right), (res, old["strokes"])
     assert old["info_col"] == right, "fix 24's info channels (deployed)"
     assert new["strokes"][0] == strokes[0] and new["info_r_end"] == old["info_r_end"], \
@@ -268,16 +282,6 @@ def test_e2e_user_screens(request, rig_new, res):
                 else:
                     got.append([xx, xx])
         assert [tuple(r) for r in got] == list(strokes), (name, got)
-
-
-def test_e2e_before_council_overruns(rig_before):
-    """The auditor's 4K finding on the real image: the deployed row ends at canvas 1901 (screen 2541) against the
-    VOTE's 1890 (2530), 6 px into the d5a0 stroke (1895..1896 + the two px past it)."""
-    old = _measure(rig_before, 3840, 2160)
-    t, v = old["c"]["thirds"], old["c"]["vote"]
-    assert (t[2][0] + CANVAS_DX_4K, t[2][2] + CANVAS_DX_4K) == (2136, 2541) and v[2] + CANVAS_DX_4K == 2530
-    assert t[2][2] - old["box_r"][0] == 6 and old["c"]["windows"] == t
-    assert t == _mutant_thirds(old["c"]["con"], 40)
 
 
 def test_e2e_g16_is_pristine(rig_new, rig_pristine):

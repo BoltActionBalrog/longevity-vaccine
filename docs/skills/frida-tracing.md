@@ -110,7 +110,7 @@ Rules that make a probe safe by construction:
 
 ```js
 "use strict";
-globalThis.LOG_PATH = "D:/SmacxUi/work/frida_<name>.log";  // set BEFORE first log()
+globalThis.LOG_PATH = "<checkout>/work/frida_<name>.log";  // your checkout's full path; set BEFORE first log()
 log("=== hook_<name>.js started ===");
 installAVHandler("<name>");          // optional; only if the trace may crash
 if (requireBase()) {
@@ -144,11 +144,13 @@ point every shortcut at this one tool.
    1920x1080`, and `SMACX Frida Trace 1600x1200` — each targeting `run-frida-at-res.bat` with the
    right `<W> <H>`:
    ```
-   pwsh -File D:\SmacxUi\work\repoint-trace-shortcut.ps1 hook_<name>.js
+   pwsh -File work\repoint-trace-shortcut.ps1 hook_<name>.js
    ```
    (Add `-Pre frida_log_append.js` to append rather than overwrite the log across runs.) Do this every
    time you build or switch traces — providing the non-4K shortcuts is part of finishing a trace, not
    optional. The resolution list lives in the `$variants` table in that script if you need to add one.
+   (The shortcuts are a convenience the script creates on your desktop; without them, run
+   `work\run-frida-at-res.bat <hook.js> <W> <H>` directly.)
 2. Tell the user to run **both** the 4K shortcut and a non-4K one (e.g. `SMACX Frida Trace 1600x1200`),
    typing `%resume` at the Frida prompt, navigating to the screen, then `quit`/Ctrl+D. Then `Read` the
    `LOG_PATH` file (use `-Pre frida_log_append.js` to keep both resolutions' lines in one log).

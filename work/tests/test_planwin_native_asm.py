@@ -17,7 +17,7 @@ import sys
 
 import pytest
 from keystone import KS_ARCH_X86, KS_MODE_32, Ks
-from unicorn import UC_ARCH_X86, UC_HOOK_CODE, UC_MODE_32, Uc
+from unicorn import UC_ARCH_X86, UC_MODE_32, Uc
 from unicorn.x86_const import (UC_X86_REG_EBP, UC_X86_REG_EBX, UC_X86_REG_ECX, UC_X86_REG_EDI, UC_X86_REG_ESI,
                                UC_X86_REG_ESP)
 
@@ -25,6 +25,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import assemble_planwin_native as AN  # noqa: E402
 import scaling_laws as SL  # noqa: E402
+from emu_watch import hook_at  # noqa: E402
 
 WOFF = 0x1000                                   # [[PW]+4]: the Win part's offset in PlanWin
 VBASE = 0x05000000                              # [PW] -> its virtual-base table
@@ -243,7 +244,7 @@ def run(uc, entry, ecx, args=()):
     for r, v in regs.items():
         uc.reg_write(r, v)
     hit = []
-    h = uc.hook_add(UC_HOOK_CODE, lambda u, a, s, _: (hit.append(a), u.emu_stop()) if a == HALT else None)
+    (h,) = hook_at(uc, (HALT,), lambda u, a, s, _: (hit.append(a), u.emu_stop()) if a == HALT else None)
     try:
         uc.emu_start(entry, 0, count=60_000_000)
     finally:

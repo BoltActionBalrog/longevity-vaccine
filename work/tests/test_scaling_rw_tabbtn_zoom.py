@@ -35,6 +35,10 @@ tail (push Buffer_load_pcx), fix 23's own thunk and the left-anchored column are
 Shot goldens (work\\screenshots, gitignored -- the measured rows are pinned here; the PNG cross-check runs when the
 shot is present): the face is the run of face colours 78a4d4 / 688cc4 / 675bb5 / 1c5063 down column x; the box
 strokes are 314e2c.
+
+HUD border audit P10 (2026-12-28, assemble_hud_box_frames.py): t_btn_nath_pin's tail now pushes t_hud_plate_pin, which
+pins MENU (0x7B1804) / COMMLINK (0x7B2350) to their native 106 x 14 face (law hud_plate_zoom_src) and pushes 0x607E85;
+MENU left OTHER_BUTTONS for test_hud_plates_pin_their_native_face.
 """
 from __future__ import annotations
 
@@ -311,7 +315,8 @@ def test_real_shots(fixed, deployed, shot):
 OTHER_BUTTONS = (
     TABS[0] - 0xB4C, TABS[0] + 4, TABS[1] + 0xB4C, TABS[3] + 0xB4C,     # neighbours of the four
     0x885F38 + 0x80, 0x885F38 + 0x5384, 0x885F38 + 0xE7D0,              # ReportIf faction / kind tabs, governor rows
-    HUD_MI[0], HUD_MI[1], 0x7B0CB8, 0x7B1804, HUD_MI[0] - 0xB4C,       # MainWin M / I (fix 22b), TOOLBAR / MENU, below M
+    HUD_MI[0], HUD_MI[1], 0x7B0CB8, HUD_MI[0] - 0xB4C,                 # MainWin M / I (fix 22b), TOOLBAR, below M
+    0x7B1804 + 0xB4C * 2,                                               # past COMMLINK (MENU / COMMLINK: t_hud_plate_pin)
     0x8C78C4,                                                           # TutWin + 0xA5C
     COUNCIL[0] - 0xB4C, COUNCIL[0] - 1, COUNCIL[-1] + 0xB4C,            # around the CouncilWin six (fix 21)
     0x82B988, 0x82C4D4, 0x82D020, 0x82DB6C, 0x82E6B8, 0x82F204,         # faction picker text buttons: same art, vanilla 0x16
@@ -478,6 +483,9 @@ MI_WRITES = {MAINWIN + o for o in (0xA2C, 0xA30, 0xA3C, 0xA48, 0xA4C)}
 #: F32: t_hud_btnpair (seedscale v2's tail, before t_hud_mi_square) writes WORLD.r / DETAIL.l; the pre-fix-23 mutant tail
 #: (push Buffer_load_pcx) skips it, so the table compare of test_hud_mi_windows_real_order excludes them too.
 BTNPAIR_WRITES = {MAINWIN + 0xA94, MAINWIN + 0xA9C}
+#: 2026-12-28 (audit P10): t_hud_plates (after t_hud_btnpair) writes the MENU / COMMLINK windows +0xA5C..+0xA7B
+#: (law hud_plate_rects); the pre-fix-23 mutant tail skips it with the rest of the chain.
+BTNPAIR_WRITES = BTNPAIR_WRITES | {0x7AE820 + 0xA5C + 4 * k for k in range(8)}
 #: MainWin_build's seed stores of the centre console rect +0xDA0 (mov [esi+off], imm32), the derivation block that builds
 #: M / I / TOOLBAR from it (no calls), and BaseButton_init's arg loads (stop at the call): I, M, then TOOLBAR.
 DA0_STORES = (0x459912, 0x45991C, 0x459926, 0x459930)
@@ -589,7 +597,12 @@ class SeedChain:
         self.own_tail = struct.unpack("<I", body[k + 3:k + 7])[0]
         btnpair = bytes(mu.mem_read(self.own_tail, 0x40))
         j = btnpair.index(b"\x61\x9D\x68")
-        assert struct.unpack("<I", btnpair[j + 3:j + 7])[0] == T_HUD_MI_SQUARE, "t_hud_btnpair tail -> t_hud_mi_square"
+        nxt = struct.unpack("<I", btnpair[j + 3:j + 7])[0]
+        if nxt != T_HUD_MI_SQUARE:                            # 2026-12-28 (audit P10): t_hud_plates sits between
+            plates = bytes(mu.mem_read(nxt, 0x40))
+            j = plates.index(b"\x61\x9D\x68")
+            nxt = struct.unpack("<I", plates[j + 3:j + 7])[0]
+        assert nxt == T_HUD_MI_SQUARE, "t_hud_btnpair [-> t_hud_plates] tail -> t_hud_mi_square"
         self.tail_va = self.seedscale + self.body_len - 5     # the push imm32 (`68 imm32 C3` ends the thunk)
         self.da0 = []
         for va in DA0_STORES:
@@ -910,3 +923,18 @@ def test_hud_mi_draw_is_the_deployed_one(fixed, deployed, g):
         h = SL.hud_mi_btn_h(esi, g)
         for state in (0, 1, 2):
             assert fixed.draw(esi, h, h, g, state) == deployed.draw(esi, h, h, g, state), (g, hex(esi), state)
+
+
+@pytest.mark.parametrize("g", (16, 17, 19, 22, 25, 30, 33, 40))
+def test_hud_plates_pin_their_native_face(fixed, deployed, g):
+    """MENU / COMMLINK at their law windows (hud_plate_rects): the render sees the native 106 x 14 source
+    (hud_plate_zoom_src) at every g > 16 -- the CEIL inverse alone (the deployed tail) recovers 15 rows / 107 columns
+    at some g; g = 16 draws natively and identically to the deployed chain."""
+    for name, esi in SL.HUD_PLATE_OBJECTS.items():
+        l, t, r, b = SL.hud_plate_rects(g)[name]
+        canvas, native = fixed.draw(esi, r - l, b - t, g)
+        want = SL.hud_plate_zoom_src(esi, g)
+        if want is None:
+            assert (canvas, native) == deployed.draw(esi, r - l, b - t, g)
+        else:
+            assert native == (want[1], -want[1], want[0]), (g, name, native)

@@ -59,7 +59,8 @@ def run(exe, script: str) -> list[str]:
 def test_kinds_are_the_families_the_lines_name():
     assert KINDS == ["kEnginePlanner", "kNonAlly", "kStackSearch", "kAllowCombat", "kAtWar", "kPillage", "kAirdropPact",
                      "kBump", "kPath", "kZoc", "kAirdropDivert", "kBombAiHidden", "kBombHumanHidden", "kBombIneligible",
-                     "kDuelFought", "kDuelBlocked", "kDuelDeclined", "kHastyAssault", "kHastyAwait"]
+                     "kDuelFought", "kDuelBlocked", "kDuelDeclined", "kHastyAssault", "kHastyAwait",
+                     "kBombPassAiHidden", "kBombPassHumanHidden", "kBombPassUnfit"]
 
 
 def test_a_turn_is_written_when_the_next_one_starts(exe):
@@ -119,9 +120,100 @@ def test_the_status_is_the_turn_s_own_and_a_change_is_named(exe):
                         "0 factions with counts"), lines[0]
     assert lines[1] == ("[uimod] aivis stats: turn 4: the AI filter was NOT in force: AI Cannot See Cloaked Units is off "
                         "(CHANGED during the turn; last seen: the AI filter was in force (AI Cannot See Cloaked Units: on))"
-                        " (path_tiles in a human row, hidden_human, cannot_take_shot, duel, hasty and airdrop_diverted follow "
-                        "their own settings and can still count); 0 factions with counts"), lines[1]
+                        " (path_tiles in a human row, hidden_human, cannot_take_shot, passed_hidden_human, passed_unfit, duel, "
+                        "hasty and airdrop_diverted follow their own settings and can still count); 0 factions with counts"), lines[1]
     assert "follow their own settings" not in lines[0], "only when the AI filter is not in force"
+
+
+def test_the_pillage_caveat_names_a_turn_it_does_not_count(exe):
+    """R1 (plan item A4): the counter-battery watch (pillage=) counts only while bit 6 is in force. A turn that opens
+    under Thinker with bit 6 off says so on its status line, so a 0 there is not read as clean -- and a count elsewhere
+    is never a by-design pick (2026-11-27 audit rule)."""
+    out = run(exe, """
+        pillage_off 1
+        poll 3
+        pillage_off 0
+        poll 4
+        pillage_off 1
+        state 1
+        poll 5
+        poll 6
+        flush
+    """)
+    lines = [x[5:] for x in out if x.startswith("LINE ")]
+    note = " (pillage is not counted this turn: the AI firers' bombard rule, bit 6, is not in force)"
+    assert note in lines[0], lines[0]
+    assert note not in lines[1], "bit 6 in force: no note"
+    assert note not in lines[2], "the AI filter not in force: pillage cannot count, the other caveat applies"
+
+
+def test_the_pillage_note_follows_the_poll_during_the_turn(exe):
+    """A client's turn can open before the host's mask turns bit 6 on (or a game can drop it): the note follows what
+    the poll saw during the turn, not only what held when it opened (review 2026-12-23)."""
+    out = run(exe, """
+        pillage_off 1
+        poll 3
+        pillage_off 0
+        poll 3
+        poll 4
+        pillage_off 1
+        poll 4
+        poll 5
+        poll 5
+        poll 6
+        flush
+    """)
+    lines = [x[5:] for x in out if x.startswith("LINE ")]
+    assert " (pillage was not counted until the AI firers' bombard rule, bit 6, came into force during the turn)" in lines[0]
+    assert " (pillage stopped counting when the AI firers' bombard rule, bit 6, left force during the turn)" in lines[1]
+    assert " (pillage is not counted this turn: the AI firers' bombard rule, bit 6, is not in force)" in lines[2]
+
+
+def test_the_pillage_note_sees_a_change_inside_the_turn(exe):
+    """The note words a change the turn's endpoints hide (review 2026-12-23): off -> on -> off is not "not counted
+    this turn", and on -> off -> on is named too."""
+    out = run(exe, """
+        pillage_off 1
+        poll 3
+        pillage_off 0
+        poll 3
+        pillage_off 1
+        poll 3
+        pillage_off 0
+        poll 4
+        pillage_off 1
+        poll 4
+        pillage_off 0
+        poll 4
+        poll 5
+        flush
+    """)
+    lines = [x[5:] for x in out if x.startswith("LINE ")]
+    assert "pillage is not counted this turn" not in lines[0]
+    assert " (pillage was counted only for part of this turn: the AI firers' bombard rule, bit 6, came into force and left it again)" in lines[0]
+    assert " (pillage was not counted for part of this turn: the AI firers' bombard rule, bit 6, left force and came back)" in lines[1]
+
+
+def test_the_pillage_caveat_text_is_the_a1_state():
+    """Since A1 (ruled on, owner 2026-12-23) bit 6 runs in network games under Thinker: the watch is off there only
+    without the duel group, or until the host's mask turns it on -- not "in a network game" as such."""
+    fmt = CORE[CORE.index("template <typename Emit> void Format("):]
+    assert "a network game under Thinker" not in fmt and "keeps it off" not in fmt
+    assert "under Thinker it is off without\n    // the duel group, and in a network game until the host's mask turns it on" in fmt
+
+
+def test_the_thinker_scan_has_its_own_columns(exe):
+    out = run(exe, """
+        poll 2
+        count 2 3 13
+        count 2 3 19
+        count 2 3 21
+        count 2 3 21
+        poll 3
+        flush
+    """)
+    lines = [x[5:] for x in out if x.startswith("LINE ")]
+    assert " cannot_take_shot=1; Thinker scan passed: passed_hidden_ai=1 passed_hidden_human=0 passed_unfit=2; " in lines[1]
 
 
 def test_the_human_label_is_the_turn_s_own(exe):
@@ -260,7 +352,7 @@ def test_out_of_range_factions_and_kinds_are_ignored(exe):
         poll 1
         count 1 8 0
         count 1 -1 0
-        count 1 2 19
+        count 1 2 22
         count 1 0 0
         poll 2
         flush
@@ -275,13 +367,16 @@ def _stats_calls():
     calls = re.findall(r"\bStat\(([\w\[\]]+), aivisstats::(k\w+)\)", AIVIS)
     calls += re.findall(r"\bAiVisStat\((\w+), aivisstats::(k\w+)\)", TAIVIS)
     tern = re.findall(r"\bStat\([\w\[\]]+, [^;]*?\? aivisstats::(k\w+) : aivisstats::(k\w+)\);", AIVIS)
-    # the bombard scan: BombardSkip names the kind, BombardScan counts it (test_the_bombard_scan_counts_only_a_change)
+    # the bombard scan: BombardSkip names the kind, BombardScan / BombardPass count it (test_the_bombard_scan_counts_*)
     skip = re.findall(r"aivisstats::(kBomb\w+)", _body(AIVIS, "int BombardSkip(int stack, int actor, int owner)"))
+    skip += re.findall(r"\? aivisstats::(kBombPass\w+)", _body(AIVIS, "int BombardPass(int stack, int actor, int owner)"))
     return [k for _f, k in calls] + [k for pair in tern for k in pair] + skip
 
 
 def test_every_family_is_counted_somewhere():
     used = set(_stats_calls())
+    # kPillage (Thinker's counter-battery call) is a debug counter from 5.6.2 on (owner 2026-12-23): a filtered AI
+    # firer's shot at a stack it has never seen, counted by AiVisDuelWatchT; 0 while bit 6 is in force
     assert used == set(KINDS), set(KINDS) ^ used
 
 
@@ -305,7 +400,6 @@ def test_the_engine_planner_counts_at_its_four_primitives():
      "return 0;"),
     ("int __cdecl WrapAllowCombat(", "if (!B(g_allowCombat(x, y, f, sq))) AiVisStat(f, aivisstats::kAllowCombat);",
      "return 1;"),
-    ("int __cdecl WrapPillageFight(", "AiVisStat(f, aivisstats::kPillage);", "return 0;"),
     ("int __cdecl AtWarUnit(", "AiVisStat(f1, aivisstats::kAtWar);", "return 0;"),
     ("int __cdecl HasPactUnitIdx(", "AiVisStat(f1, aivisstats::kAirdropPact);", "return 1;"),
 ])
@@ -316,9 +410,10 @@ def test_the_thinker_planner_counts_with_its_changed_answer(head, stat, ret):
 
 
 def test_the_bombard_scan_counts_only_a_change():
-    """BombardSkip only names why a stack is passed by; BombardScan asks the original (the engine's stack_check, or
-    Thinker's mod_stack_check: pure reads) and counts only when it would have answered nonzero (option A). Executed:
-    test_artillery_101_exec.py (_scan, test_scan_skip_the_scan_would_pass_anyway_is_not_counted)."""
+    """BombardSkip only names why a stack is passed by; BombardScan asks the original (the engine's stack_check, a
+    pure read) and counts only when it would have answered nonzero (option A). The engine's half only: the Thinker
+    half (BombardPass) asks nothing of Thinker's own rule (test_the_thinker_scan_counts_every_stack_it_passes_by).
+    Executed: test_artillery_101_exec.py (_scan, test_scan_skip_the_scan_would_pass_anyway_is_not_counted)."""
     skip = _body(AIVIS, "int BombardSkip(int stack, int actor, int owner)")
     assert "Stat(" not in skip
     assert "return aivisstats::kBombIneligible;" in skip
@@ -333,8 +428,24 @@ def test_the_bombard_scan_counts_only_a_change():
     assert scan.count("next(") == 1 and scan.count("return") == 1, scan
     assert "return BombardScan(stack, type, a3, a4, a5, actor, reinterpret_cast<FStackCk>(At(kVA_StackCheck)));" in \
         _body(AIVIS, "int __cdecl BombardStackCheck(")
-    assert "return AiVisBombardScan(stack, type, a3, a4, a5, actor, reinterpret_cast<void*>(g_modStackCheck));" in \
-        _body(TAIVIS, "int __cdecl BombardStackCheckT(")
+    assert "BombardScan" not in TAIVIS and "BombardStackCheckT" not in TAIVIS, "the Thinker half does not use it"
+
+
+def test_the_thinker_scan_counts_every_stack_it_passes_by():
+    """Under Thinker (5.6.2 on, owner 2026-12-23) the scan's skip runs at its stack_fix call (BombardPass), with no copy
+    of Thinker's allow_defend_arty: every stack it passes by is counted with its reason, and the network line names the
+    firer, the stack and the reason, with no game answer (plan item 3). Executed: test_artillery_101_exec.py."""
+    passed = _body(AIVIS, "int BombardPass(int stack, int actor, int owner)")
+    want = ["const int why = BombardSkip(stack, actor, owner);",
+            "const int skip = why == aivisstats::kBombAiHidden    ? aivisstats::kBombPassAiHidden",
+            ": why == aivisstats::kBombHumanHidden ? aivisstats::kBombPassHumanHidden",
+            ": why == aivisstats::kBombIneligible  ? aivisstats::kBombPassUnfit",
+            "if (skip >= 0) Stat(VehFaction(actor), skip);", "NetSyncBombardThinker(actor, stack, skip);",
+            "return skip >= 0 ? 1 : 0;"]
+    assert [passed.index(w) for w in want] == sorted(passed.index(w) for w in want), passed
+    code = "\n".join(line.split("//")[0] for line in passed.splitlines())
+    assert "game" not in code and code.count("return") == 1
+    assert "AiVisBombardPass(stack, actor, owner) ? -1 : stack;" in _body(TAIVIS, "int __cdecl BombDefendT(int veh, int actor, int owner)")
 
 
 def test_nothing_reads_the_counters_but_the_poll():
@@ -353,7 +464,8 @@ def test_nothing_reads_the_counters_but_the_poll():
     # netsync.cpp (section 10's diagnostics) names the bombard kinds in its decision line; it never sees a counter
     ns = (SRC / "netsync.cpp").read_text(encoding="utf-8")
     assert not re.search(r"\bg_stats\b|\bStats\b|AiVisStat\b|\bCount\(", ns)
-    assert set(re.findall(r"aivisstats::(\w+)", ns)) == {"kBombAiHidden", "kBombHumanHidden", "kBombIneligible"}
+    assert set(re.findall(r"aivisstats::(\w+)", ns)) == {"kBombAiHidden", "kBombHumanHidden", "kBombIneligible",
+                                                          "kBombPassAiHidden", "kBombPassHumanHidden", "kBombPassUnfit"}
 
 
 def test_in_force_state_mirrors_enabled_without_its_reset():
@@ -373,7 +485,7 @@ def test_the_poll_is_in_the_message_hook_and_writes_nowhere_else():
     assert "g_stats.Teardown(PrefsGameStartHookArmed());" in end and "WriteStats();" in end
     assert "bool PrefsGameStartHookArmed() { return g_gameStartResetOk; }" in (SRC / "prefs.cpp").read_text(encoding="utf-8")
     poll = _body(AIVIS, "void AiVisStatsPoll()")
-    assert "g_stats.Poll(*g_curTurn, Rd<int>(kVA_GameHaltedStat) != 0, OpenNow, InForceState);" in poll, \
+    assert "g_stats.Poll(*g_curTurn, Rd<int>(kVA_GameHaltedStat) != 0, OpenNow, StateNow);" in poll, \
         "the poll's decisions are the core's (executed by the self-test)"
     start = _body(AIVIS, "void  __cdecl AiVisOnGameStart(unsigned ret)")
     excluded = start.index("if (ret == 0x0051C5D9 || ret == 0x00515441) {")
@@ -399,5 +511,7 @@ def test_the_core_does_no_io_alloc_or_float_on_the_counting_path():
 
 def test_zoc_counts_only_a_changed_answer():
     z = _body(AIVIS, "int ZocAdjust(int kind, int r, int x, int y, int f)")
-    assert "if (a == 0) Stat(f, aivisstats::kZoc);" in z, "removed, not merely a different owner (audit 2026-11-27)"
-    assert z.index("if (r == 0 || f <= 0 || f >= 8 || !Enabled()) return r;") < z.index("Stat(")
+    assert "if (a == 0 && g_zocStatMute == 0) Stat(f, aivisstats::kZoc);" in z, \
+        "removed, not merely a different owner (audit 2026-11-27); a question asked twice about one drop counts once"
+    # a zero answer and a mover under neither rule (natives, or no rule in force) return vanilla's answer uncounted
+    assert z.index("if (r == 0) return r;") < z.index("const int rules = ZocRules(f);")         < z.index("if (rules == 0) return r;") < z.index("Stat(")

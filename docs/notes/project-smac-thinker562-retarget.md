@@ -1,0 +1,23 @@
+---
+name: project-smac-thinker562-retarget
+description: Thinker 5.6.2 retarget (2026-12-20; MERGED to master 2026-12-24, master pins 5.6.2; lost-shot fix + census hardening merged too) -- 5.6.2 replaces whole engine functions uimod patches inside (route-finder, faction picker, set_center, Console_veh_turn/human_turn, BaseWin_on_status), so those patches go silent; rulings in the maintainer's work log
+type: project
+---
+
+Thinker 5.6.2 came out 2026-12-20 and the pin moves from 5.6.1 to it. Work: branch `feat/thinker-562`; notes in `work\briefs\thinker-562\` (SCOPE, SOURCE-READ, DECISIONS, bypass reports). Canonical rulings: the maintainer's work log, "THINKER 5.6.2 RETARGET".
+
+**The new kind of conflict.** Until 5.6.1 Thinker mostly wrapped call sites; 5.6.2 replaces whole engine functions with its own C++ (entry jump, vtable slot, or every caller redirected). A uimod patch INSIDE such a body installs, passes its byte check, logs "on", and never runs. `thinker_overlap.py --bypass` lists these (492 replaced functions in 5.6.2, 54 holding our code, 8 new). Run it at every re-pin, beside the resolver and the source diff ([[feedback-repin-read-source-diff]]).
+
+**What 5.6.2 took over:** Path_find 0x59A530 / Path_move 0x59BC10 / Path::zoc_path 0x59A370 (Thinker's port keeps the engine's occupancy test with no visibility check, so the route leaks return); PickWin_init 0x4887A0 / PickWin_on_button_clicked 0x489BA0 (its own 49-faction picker at native size; our redraw-side frame, connector, quote and font scaling still apply, so it is half-scaled at g>16); MapWin_set_center 0x46B1F0; Console_veh_turn 0x513B90; Console_human_turn 0x514050; BaseWin_on_status 0x41DAD0 through vtable slot 0x66A3B8.
+
+**Not conflicts:** Thinker's zoc_any / zoc_veh / zoc_sea are unchanged (only the resolver recipes needed new callers: Path_sensors calls zoc_veh; zoc_move is inlined twice into Thinker's Path_move, both copies still enter zoc_sea). mapscroll.cpp still installs (it checks PRACX's table value). update.cpp already chains Thinker's jump. Thinker's map-blanking fix is not installed under PRACX (reduced mode).
+
+**Picker crash (emulated 2026-12-20, not seen in game):** with Thinker 5.6.2's native 790x300 picker window, `thunk_clamp_frame_rect` (clamps right/bottom only) lets the list-ring frame's scaled left/top fall outside the buffer at g>=37; the negative size reaches Buffer_resize -> "FATAL ERROR: Unable to allocate draw-buffer". The on-disk exe patches do this whatever the pin, so the shipped build + Thinker 5.6.2 at 4K is exposed. Thinker's picker layout is vanilla constant for constant (only the data grew: 49 custom factions, a 64-row dropdown), so the shipped picker is the target. Rulings: wrap the engine functions Thinker's picker calls (GraphicWin_init, BaseButton_init, Dialog_init_3, ListBox_attach, Menu_run) gated on the picker object 0x822718, nothing inside thinker.dll; no interim native picker; guard the clamp on every target; keep the engine-build sites for the game without Thinker; a dropdown longer than the screen stays as Thinker has it.
+
+**Why:** the owner asked to retarget the compatibility base to the new release the day it came out.
+
+**How to apply:** rulings 2026-12-20 -- hook Thinker's route-finder from uimod; scale Thinker's picker (see the picker paragraph); restore slide rails, Modern Control camera options + hover line, and the three HUD fixes by chaining at engine entries where possible; same-bug pairs follow [[feedback-thinker-identical-fix-yield]] (unit-row arrows, tech breakthrough text, main-menu decoration gate; save_header_init already yielded by design). Implementation builds on the zone-of-control port (`feat/lv-zoc-human-mover`) after it merges. Related: [[project-smac-thinker-compat]], [[project-smac-thinker-startup-check]], [[feedback-thinker-conflicts-user-decides]].
+
+**Merged 2026-12-24** (owner-approved, after the rounds' reviews): master 852f9c62 pins Thinker 5.6.2; main checkout `refs\thinker` at v5.6.2. Still open on their own branch: the lost-shot fix (`feat/thinker-562-lostshot`, Thinker's mod_enemy_veh leaves VehAttackFlags 0 in single player after a fresh load), then a second merge; the owner's in-game checks come later. See (a private note).
+
+**Lost-shot fix merged 2026-12-24** (d4f4e300, entry detour on thinker.dll mod_enemy_veh, pin-gated) and the resolver's engine-fight census hardening (ec2b7a5d). The census's accepted lows (restart seeding, switch-table bounds, helper growth) were measured clean on the fixed exe: revisit only if a GOG update changes the exe. Left for the owner: in-game checks and a 5.6.2 changelog line.

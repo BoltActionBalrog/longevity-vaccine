@@ -19,7 +19,8 @@ sys.path.insert(0, str(ROOT / "scripts"))
 pytest.importorskip("unicorn")
 pytest.importorskip("keystone")
 pefile = pytest.importorskip("pefile")
-from unicorn import UC_ARCH_X86, UC_HOOK_CODE, UC_MODE_32, Uc  # noqa: E402
+from unicorn import UC_ARCH_X86, UC_MODE_32, Uc  # noqa: E402
+from emu_watch import hook_at  # noqa: E402
 from unicorn.x86_const import (UC_X86_REG_EAX, UC_X86_REG_EBP, UC_X86_REG_ECX, UC_X86_REG_EDX,  # noqa: E402
                                UC_X86_REG_EIP, UC_X86_REG_ESI, UC_X86_REG_ESP)
 
@@ -70,11 +71,12 @@ def run(uc: Uc, start: int, stops, regs=None, stack=(), count=400000):
             hit["at"] = addr
             u.emu_stop()
 
-    h = uc.hook_add(UC_HOOK_CODE, hook)
+    hooks = hook_at(uc, stops, hook)
     try:
         uc.emu_start(start, 0, count=count)
     finally:
-        uc.hook_del(h)
+        for h in hooks:
+            uc.hook_del(h)
     return hit.get("at")
 
 
@@ -245,7 +247,7 @@ def test_scaling_icon(g):
             seen["args"] = struct.unpack("<8i", bytes(u.mem_read(sp, 32)))[1:]
             seen["ecx"] = u.reg_read(UC_X86_REG_ECX)
 
-    uc.hook_add(UC_HOOK_CODE, hook)
+    hook_at(uc, (A.MONO_FN,), hook)
     x0 = (r - l - 160) // 2 + l
     y0 = (h_native - 160) // 2 + top_native
     at = run(uc, A.VA["t_ntw_icon"], (), regs={UC_X86_REG_ECX: 0x759E28, UC_X86_REG_EBP: frame, UC_X86_REG_EAX: 0},
@@ -303,7 +305,7 @@ def test_scaling_title_font_and_gate_and_modal(g):
             seen["flags"] = (rd(u, A.ARMED), rd(u, A.G_NETWIN))
             seen["ecx"] = u.reg_read(UC_X86_REG_ECX)
 
-    uc.hook_add(UC_HOOK_CODE, hook)
+    hook_at(uc, (modal,), hook)
     at = run(uc, A.VA["t_ntw_modal"], (), regs={UC_X86_REG_ECX: THIS, UC_X86_REG_EDX: VTBL}, stack=(1, 0, 0))
     assert at == TRAP and uc.reg_read(UC_X86_REG_ESP) == SP0 + 4 + 0xC
     assert seen["args"] == (1, 0, 0) and seen["ecx"] == THIS and uc.reg_read(UC_X86_REG_EAX) == 0x12345678
@@ -480,7 +482,7 @@ def _wheel(g, modal_top, basepop, key, lparam, cursor, engaged, target=0x1234, h
         elif addr == present:
             presents.append(u.reg_read(UC_X86_REG_ECX))
 
-    uc.hook_add(UC_HOOK_CODE, hook)
+    hook_at(uc, (A.CHEVRON, present), hook)
     frame = [0] * 0x1B
     frame[0x68 // 4 - 1], frame[0x6C // 4 - 1] = key, lparam
     out = {}

@@ -40,6 +40,8 @@ work\tests\run-tests.bat              ::  or:  PY -m pytest work\tests -q
 - Other local prerequisites still skip quietly even then. These are the Visual Studio toolchain, DirectPlay, the other `refs\` checkouts, git history, a stock `Icons.pcx` and the HD pack sidecar.
 - A new test that needs a local file uses `@pytest.mark.needs_local(path, what)`, the `need_local` fixture or `_missing`, never a plain `skipif(not path.exists())` or `pytest.skip`. `test_audit_j.py` and `test_audit_k.py` check this for the prerequisites listed above.
 
+**Set `LV_NO_WINDOW_TESTS=1` to keep a run off the desktop.** A few modules start a program that makes a real window, a hidden console or plays silence through the audio device (`test_comdlg_exec.py`, `test_pracxfocus.py`, `test_thinker_dialog.py`, `test_movie_audio.py`, and the console check of `test_thinker_install_review.py`). With the switch those checks skip, and the reason names it; without it they run as always. Under `LONGEVITY_REQUIRE_E2E` the switch is a failure. A test that starts a program that opens a window, a console or a sound, or that opens one itself from Python, calls `no_window.skip_if_on(...)` first, in the same function or fixture. `test_no_window_switch.py` checks this by a source scan of `work\tests` (subfolders included): every `.cpp` / `.c` / `.h` / `.inc` whose code, read with what it `#include`s from `work\tests` and `src\uimod\src`, calls a window, dialog, console, shell or sound function must be listed there with the one module that starts it; every process start in that module must follow a `no_window.skip_if_on` or `no_window.on` call in the same function; and every Python name that opens something itself (`CREATE_NEW_CONSOLE`, `MessageBox`, `winsound`, `os.startfile` and the rest of its list) must follow one too, or be on its allowlist with a reason. It does not judge what a test does with the answer, and it does not see a start made through another module, a name built at run time, or code carried in a string; its module text lists these limits.
+
 It checks, against the pristine `.bak` (MD5 2d0b1438) and the live
 `patches.yaml`:
 - every confirmed site's anchor + original bytes still match pristine;
@@ -58,14 +60,24 @@ gate — get the new value from the `New MD5:` line of `run-apply-patches.bat
 **Parallel.** `pytest.ini` runs `-n auto --dist loadgroup` (pytest-xdist; install
 it into both `py` and `tools\python`); `xdist_sched.py` decides the rest from the
 timing log below. A run over the directory (the whole suite, `-k scaling`, the
-release gate) uses 64 workers, fewer when the free commit charge cannot hold
+release gate) uses 8 workers (the machine is shared), fewer when the free commit charge cannot hold
 them (~0.75 GB each at peak: another agent's run is already using it) -- less what
 runs started just before it have yet to commit (a machine-wide ledger in %TEMP%,
 so suites started together no longer each take the whole free charge). A run that names
 files or node ids is parallel too when it is heavy enough to pay for its workers
 (xdist starts them one at a time, ~0.25 s each): ~sqrt(measured cost / 0.25 s)
 workers, serial under 8 s. `-n N` overrides either; `SMACX_XDIST_WORKERS` sets
-the count. Each module is cut into contiguous chunks of near-equal measured cost
+the count; both are capped at 8. A run that starts workers first takes the
+machine's one run lock (`work\scripts\run_lock.py`, shared by every checkout
+and worktree; `src\uimod\build.bat` and the release gate take it too): while
+another run of ours holds it, it waits -- at most 90 min (`SMACX_RUN_LOCK_WAIT_S`),
+saying who holds it every minute -- then fails by name. A crashed holder frees it
+(an OS file lock). A serial run takes nothing and never waits, and a run started
+under a held lock (the gate's pytest, a test's inner run) is covered by it.
+`py ..\scripts\run_lock.py status` says who holds it. Where the other project's
+marker tool exists (path in `work\run-markers-path.txt`, private), each locked run
+is noted in its log, and the full release gate asks for a turn there (at most
+30 min) to run at 16 workers, else runs at 8. Each module is cut into contiguous chunks of near-equal measured cost
 (never finer than its module-fixture setup allows) and the chunks run
 longest-first, so no single slow module or test is left running alone at the
 end. The C++ harnesses compile once per run, shared by every worker
@@ -78,20 +90,26 @@ turns faulthandler off: its dumps on Unicorn's internal access violations killed
 workers. It also sets `--max-worker-restart=0`, so a worker that dies fails the
 run straight away instead of hanging it.
 
-Typical wall times on this machine (64 cores): the whole suite (~44,000 tests)
-~2 min (was ~5.5 min); `-k scaling` ~1.5 min; one heavy module such as
+Typical wall times on this machine (64 cores, held to the 8-worker cap above;
+timing log, 2026-12-24/28): the whole suite (~64,000-67,000 tests, as the local
+inputs allow) ~13-20 min, typically ~18 (up to ~26 on a busy machine); `-k scaling`
+(~27,500 tests) ~7-10 min; one heavy module such as
 `test_portrait_rgb_port.py` or `test_scaling_rw_strip_frame.py` ~35 s (was
-~5-6 min serial).
+~5-6 min serial). Each of those runs holds the run lock for its whole length, so
+a second one started meanwhile waits for it (`[run lock]` lines say who holds it).
 A brand-new module has no measurement yet: its first named run is serial, and a
 directory run cuts it into 8 units by test count and starts them early; the run
-after that is balanced. With nothing measured at all (a fresh clone) the whole
-suite takes ~3 min.
+after that is balanced. With nothing measured at all (a fresh clone) every module
+is cut by count, so the first run balances worse and takes longer than the above.
 
 **Deterministic under load.** Nothing in a test may depend on how busy the machine
 is: emulation is budgeted by an instruction `count`, or by a wall-clock HANG bound
 (>= 600 s) with an end-marker check deciding pass/fail (`test_emu_budget_guard.py`);
 threads are synchronised on state, never on a sleep; a test writes only into its
 own `tmp_path` (or under a lock, for a fixed path such as beside run-install.bat).
+A Unicorn harness that only stops or records at a few addresses hooks those addresses
+(`emu_watch.py`), never every instruction: an unranged `UC_HOOK_CODE` hook is a Python
+call per emulated instruction (11 s against 0.3 s on a 4K pixel loop).
 Each process uses one BLAS thread (conftest: OpenBLAS committed ~1.5 GB per worker
 for 64 unused threads), and a worker whose commit grew 256 MB since its last
 collection runs `gc.collect()` after the test (a Uc with a hook is a reference
@@ -116,6 +134,42 @@ measurements (`SMACX_COSTS_FILE` overrides; a skipped run never overwrites a
 real cost).
 `PY timing_report.py` shows the slowest modules/tests of the newest full run;
 `--last`, `--history` for the rest.
+
+**What has made tests slow here.** An audit on 2026-12-23 took a fifth of the
+suite's serial time out without dropping an assertion. Every case was one of
+these; check a new or changed test against them, then read its cost in
+`PY timing_report.py --last`.
+
+- *Expensive work repeated per assertion.* Name the unit of expensive work (an
+  emulator boot, a whole-screen render, an installer run, a compiled harness
+  run) and count how many the module does against how many distinct inputs it
+  has. Several tests that read the same render at the same g are one render:
+  boot once per distinct input and run every check on it (a table of checks
+  that reports each failure, as `test_commlink_mp_spots.py` does). A module or
+  session fixture shares only within one xdist chunk; tests that must share
+  across chunks carry the same `xdist_group` mark.
+- *A Python call per emulated instruction.* An unranged `UC_HOOK_CODE` hook
+  (above). `test_emu_hook_guard.py` fails a new one.
+- *Copying emulator memory in and out.* `mem_read` and `mem_write` of a whole
+  heap or canvas around every call; map host memory in once (`mem_map_ptr`) and
+  read through a view (`coastclip_emu.py`).
+- *Work after the answer is known.* A mutation test asks whether any trace
+  differs: build only the half the mutant can reach and stop at the first
+  difference (`thinker_pin_trace.first_difference`), not all 552 runs.
+- *Waiting out a real clock.* A retry `sleep`, a poll interval or a backoff the
+  test sits through. Give the code a named wait and replace it in the test,
+  asserting the waits that were asked for (`preflight._pause_before_retry`,
+  `poll_interval=`).
+- *The same case twice.* A parametrize product whose members collapse to the
+  same inputs; build the list from the distinct cases.
+- *A pure parse repeated.* Source text, a constants table or a PE image parsed
+  again for every test: `functools.lru_cache` keyed by the text, or a module
+  fixture. `pefile.PE(..., fast_load=True)` when only the mapped image is read
+  (0.01 s against ~0.8 s; the data directories are then not parsed).
+
+A change that keeps the assertions is proved equal before it lands: same pass
+list, and for an emulator harness the same stop address and registers, or the
+same pixel hashes, on the old and new path.
 
 ---
 

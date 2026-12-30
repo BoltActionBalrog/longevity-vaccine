@@ -1,6 +1,11 @@
 """The patched exe the emulator suites run: the pristine .bak with the live patches.yaml applied, built ONCE per pytest
 run (conftest's `baked_exe` fixture).  Same build as `apply_patches.py --target <copy of the .bak> --apply`, the same
-argv and environment every module used to run in its own module fixture."""
+argv and environment every module used to run in its own module fixture.
+
+A second build of the same .bak, for a NAMED target of patches.yaml's `targets:` table (`--target-id <id>`), is shared
+the same way: conftest's `baked_thinker_exe` is the PRACX + Thinker bake (target `pracx_thinker`: the patch set
+minus the sites uimod.dll writes at run time, after Thinker).  The .bak is one hash for both targets, so the
+patcher cannot tell them apart from the file; the id is passed and is part of the build's key."""
 from __future__ import annotations
 
 import hashlib
@@ -41,12 +46,13 @@ def input_key(bak: Path) -> str:
     return h.hexdigest()[:24]
 
 
-def _apply(bak: Path, out: Path) -> Path:
+def _apply(bak: Path, out: Path, target_id: str | None = None) -> Path:
     dst = out / EXE_NAME
     shutil.copy2(bak, dst)
     env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
+    which = ["--target-id", target_id] if target_id else []
     try:
-        r = subprocess.run([sys.executable, str(Path(ap.__file__).resolve()), "--target", str(dst), "--apply"],
+        r = subprocess.run([sys.executable, str(Path(ap.__file__).resolve()), "--target", str(dst), *which, "--apply"],
                            capture_output=True, text=True, encoding="utf-8", errors="replace", env=env,
                            timeout=APPLY_TIMEOUT_S)
     except subprocess.TimeoutExpired as e:
@@ -81,8 +87,10 @@ def _sweep_stale_run_dirs(tmp: Path, keep: Path) -> None:
             pass
 
 
-def build(bak: Path, serial_dir) -> Path:
+def build(bak: Path, serial_dir, target_id: str | None = None) -> Path:
     """The baked exe's path (read-only).  `serial_dir()` gives the directory to build in when not under xdist.
+    `target_id` names the target of patches.yaml's table to bake for (None: the patcher's own choice for the file,
+    the plain PRACX build); each target is its own build, in its own directory.
 
     Under pytest-xdist the workers of ONE run share one build per input key (`cpp_harness.build`'s scheme): otherwise
     every chunk the scheduler cuts from a module repays the ~1.2 s apply in each worker that draws one.  Keyed by
@@ -90,14 +98,15 @@ def build(bak: Path, serial_dir) -> Path:
     after the exe is complete, so a waiter never takes a half-built (or unpatched) copy, and a failed build is recorded
     so every later waiter raises the same output instead of rebuilding.
     """
+    args = (target_id,) if target_id else ()       # (the plain build's call is the two-argument one it always was)
     run = os.environ.get("PYTEST_XDIST_TESTRUNUID")
     if not run:
-        return _apply(bak, Path(serial_dir()))
+        return _apply(bak, Path(serial_dir()), *args)
     tmp = Path(tempfile.gettempdir())
     root = tmp / f"smacx-baked-{run}"
     root.mkdir(exist_ok=True)
     _sweep_stale_run_dirs(tmp, root)
-    key = input_key(bak)
+    key = input_key(bak) + (f"-{target_id}" if target_id else "")
     final, ok, failed = root / key, root / f"{key}.ok", root / f"{key}.err"
     with file_lock(root / f"{key}.lock", LOCK_TIMEOUT_S):
         if ok.exists():
@@ -107,7 +116,7 @@ def build(bak: Path, serial_dir) -> Path:
         _rmtree(final)                     # a leftover without the marker (an interrupted build)
         final.mkdir()
         try:
-            exe = _apply(bak, final)
+            exe = _apply(bak, final, *args)
         except BuildError as e:
             failed.write_text(str(e), encoding="utf-8")
             raise

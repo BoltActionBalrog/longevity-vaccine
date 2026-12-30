@@ -1293,7 +1293,7 @@ void __fastcall WrapCommand(void* self, void* edx, int id)
             WinRedraw(g_w.scancheck);
             return;
         }
-        if (id == kAirdropChkId) {        // live: WrapActionAirdrop reads the flag per drop; persisted on OK / Enter
+        if (id == kAirdropChkId) {        // single player: live, every drop reads it; a network host: from its next upkeep broadcast; a network client: no effect on play (it follows the host's broadcast), it matters only if this machine later hosts; persisted on OK / Enter
             if (!AiVisAirdropInstalled()) return;   // dimmed: the diversion is not installed this session
             AiVisSetAirdrop(AiVisGetAirdrop() ? 0 : 1);
             WinRedraw(g_w.airdropcheck);

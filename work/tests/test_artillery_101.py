@@ -1,16 +1,20 @@
 r"""The 1.0.1 cloak-filter + artillery groups (work\briefs\cloak-filter-1.0.1-spec.md): fix 1 combat reveal, fix 2 the
 bombard scan skips undetected stacks, fix 3 the repaired counter-battery duel, fix 4 #HASTY before a human's hasty Long
 Range Fire duel (DUELHASTY for the bombard's duel on one machine). Under Thinker fix 1 is not installed (owner
-2026-11-24): Thinker's own attacker reveal runs.
+2026-11-24): Thinker's own attacker reveal runs. Fixes 2 and 3 stood down under Thinker 5.6.1 (owner 2026-12-03) and are
+back on the pinned 5.6.2 (owner 2026-12-23, "Plan it on PR 18. But the issues you identified are ones that we need to
+solve in our plan."; design: contributor matikij's PR 18): fix 2 re-points the counter-battery scan's stack_fix call,
+fix 3 wraps its combat call for the repaired duel only. The 1.0.0 refusal at that call stays stood down (owner
+2026-12-05): the wrapper has no refusal path.
 
 Pinned here, without a game launch:
   * every byte check and call check the install code makes (parsed from aivis.cpp / thinkeraivis.cpp) holds on the
-    pristine exe and on the pinned Thinker (the official 5.6) -- so a check that would self-disable a group on the
+    pristine exe and on the pinned Thinker (the official 5.6.2) -- so a check that would self-disable a group on the
     shipped bytes fails here;
-  * the 5.6 frame the Thinker stubs read: on every path from mod_battle_fight_2's entry to the ask site, each slot
-    has exactly the writer the stub assumes, and the ask site has one way in;
+  * the frame the Thinker ask stub reads (5.6's layout, unchanged in 5.6.1 and 5.6.2): on every path from mod_battle_fight_2's
+    entry to the ask site, each slot has exactly the writer the stub assumes, and the ask site has one way in;
   * the source rules the audits fixed: #HASTY's polarity (0 = "Order the assault."), the cancel writes nothing, the
-    DUELHASTY wording, the gates (installed + host latch), DuelSafe's mutual war, WrapPillageFight's order;
+    DUELHASTY wording, the gates (installed + host latch), DuelSafe's mutual war;
   * the COMPILED naked stubs from the built uimod.dll, run under Unicorn with the C callee faked: every branch, the
     replayed instructions, and the registers each site needs preserved.
 """
@@ -111,24 +115,156 @@ def test_thinker_install_checks_hold_on_the_pin(tpin):
     body = _body(src, "void InstallThinkerArtilleryGroups()")
     consts = {m.group(1): int(m.group(2), 16) for m in re.finditer(r"\b(k\w+)\s*=\s*(0x[0-9A-Fa-f]+)", src)}
     checks = [(f"0x{o:X}", h) for o, h in PS.bytes_at_t(body)]   # BytesAtT(kW...): thinker_pin.h's witnesses
-    assert len(checks) >= 15
+    assert len(checks) == 15, ("fix 2's four witnesses (the call's argument, its sign test, the owner and firer slots), "
+                               "fix 3's three (the nerve site and its join) and fix 4's eight")
     for off, hexs in checks:
         o = int(off, 16) if off.startswith("0x") else consts[off]
         want = bytes.fromhex(hexs)
         assert tpin[o:o + len(want)] == want, f"BytesAtT({off}) differs from the pinned thinker.dll"
     # the ask stub's runtime witnesses: one per frame slot it reads (fix 1's checks used to carry [ebp-0xD8])
-    for off, hexs in (("0xD99D1", "89 BD 28 FF FF FF"), ("0xD9B0A", "8B 85 2C FF FF FF"), ("0xD9B60", "66 89 85 B8 FE FF FF"),
-                      ("0xD99F5", "89 8D E4 FE FF FF"), ("0xD9F80", "89 85 08 FF FF FF")):
+    # (5.6.2 stores the attacker id from esi and the MapWin owner from edx; 5.6.1 and 5.6 from edi and ecx -- the slots
+    # are the same. 5.6.1: 0xD9F31 89 BD.., 0xDA06A, 0xDA0C0, 0xD9F55 89 8D.., 0xDA4E0)
+    for off, hexs in (("0xE1943", "89 B5 28 FF FF FF"), ("0xE1A6A", "8B 85 2C FF FF FF"), ("0xE1AC0", "66 89 85 B8 FE FF FF"),
+                      ("0xE1955", "89 95 E4 FE FF FF"), ("0xE1EE0", "89 85 08 FF FF FF")):
         assert (off, hexs) in checks, off
     tcalls = re.findall(r"IsCallTo\(g_base \+ (\w+),\s*g_base \+ (\w+)\)", body)
-    assert len(tcalls) >= 4
+    assert sorted(tcalls) == [("kArtyNetCall", "kModBattleFight"), ("kArtySpCall", "kModBattleFight"),
+                              ("kBombDefendCall", "kThinkerStackFix"), ("kDuelCall", "kModBattleFight")]
     for site, tgt in tcalls:
         assert _call_target(tpin, consts[site]) == consts[tgt], f"{site} does not call {tgt} in the pinned thinker.dll"
-    # the Thinker half's frame slots (5.6): the defender's unit id word [ebp-0x148] is written before the ask point
-    assert tpin[0xD9B60:0xD9B67] == bytes.fromhex("668985b8feffff")
+    # the Thinker half's frame slots: the defender's unit id word [ebp-0x148] is written before the ask point
+    assert tpin[0xE1AC0:0xE1AC7] == bytes.fromhex("668985b8feffff")
 
 
-def test_fix1_is_not_installed_under_thinker_and_thinker_reveals_the_attacker_itself(tpin):
+def test_fixes_2_and_3_are_installed_under_thinker_on_pr18s_design(tpin, thinker_clone):
+    """Owner 2026-12-23 ("Plan it on PR 18. But the issues you identified are ones that we need to solve in our plan."):
+    fixes 2 and 3 are back on the pinned 5.6.2. Fix 2: the scan's stack_fix call goes to StubBombDefendT (a stack passed
+    by answers -1). Fix 3: the combat call goes to WrapDuelFightT (the duel only) and mod_battle_fight_2's nerve block
+    to StubNerveGateT. Nothing of 5.6's hooks is left (the type-15 stack_check stub, the entry record, the 1.0.0
+    refusal), the moves record yields to Thinker's veh_skip move (A3), and no copy of allow_defend_arty is made."""
+    src = _src("thinkeraivis.cpp")                      # (the .cpp plus the generated thinker_pin.h names)
+    code = "\n".join(line.split("//")[0] for line in src.splitlines())
+    for gone in ("StubBombardStackCheckT", "BombardStackCheckT", "WrapDestroySkipT", "g_modStackCheck", "kBombScanCall",
+                 "kModStackCheck", "kDestroySkipCall", "kWBombScanArgs", "kWDestroySkipArgs", "kWDestroyZeroFlags",
+                 "AiVisBombardScan", "AiVisDuelRecord", "WrapPillageFight", "kSitePillageFight", "kWPillageWitness",
+                 "AllowDefendArty", "AiVisBombardDefend"):
+        assert not re.search(rf"\b{gone}\b", code), gone
+    hdr = _src("aivis.h")
+    for gone in ("AiVisBombardScan", "AiVisDuelRecord", "AiVisBombardDefend"):
+        assert gone not in hdr, gone
+    for kept in ("AiVisBombardPass", "AiVisDuelActive", "AiVisDuelRun", "AiVisDuelWatchT", "g_aivisInDuel"):
+        assert kept in hdr, kept
+    body = _body(src, "void InstallThinkerArtilleryGroups()")
+    assert "AiVisSetThinkerGroups(false, ok2, ok3, ok4);" in body, "fix 1 is reported Thinker's own, always"
+    assert "Retarget(g_base + kBombDefendCall, &StubBombDefendT)" in body
+    assert "Retarget(g_base + kDuelCall, &WrapDuelFightT) && siteJmp(kNerveSite, kNerveSiteLen, &StubNerveGateT)" in body
+    assert body.index("ok2 = Retarget(") < body.index("if (chk3 && ok2)"), "the duel needs the scan stub"
+    assert re.search(r"const bool chk3 = chk2 && g_thinkerVehSkip != nullptr &&", body), "and Thinker's veh_skip"
+    assert "g_thinkerVehSkip = TransfersTo(At(kVA_EngineVehSkip), 0xE9, g_base + kThinkerVehSkip)" in body, \
+        "Thinker's veh_skip only when the engine's veh_skip jump lands on it"
+    # every stand-down path reports all four off; the one install path reports what installed
+    assert code.count("AiVisSetThinkerGroups(false, false, false, false);") == 6
+    assert code.count("AiVisSetThinkerGroups(") == 7
+    groups = _body(_src("aivis.cpp"), "void  AiVisSetThinkerGroups(")
+    assert '"Thinker\'s own (not installed under Thinker)"' in groups and 'bombard ? "on" : "OFF"' in groups
+    assert "if (duel && !g_duelFileOk) g_duelFileOk = BuildDuelFile();" in groups, "uimod_duel.txt with the duel"
+    # A3: under Thinker no moves record and no restore (DuelRun's `t` path); the engine's half keeps both
+    run = _body(_src("aivis.cpp"), "int DuelRun(")
+    assert "(!t && !DuelRecordMatches(veh))" in run and "if (!t) v[kVehMoves] = g_duel.moves;" in run
+    assert "DuelRecord" not in code, "no record under Thinker"
+    # no copy of Thinker's eligibility rule: the scan pass asks only uimod's own skip
+    passed = _body(_src("aivis.cpp"), "int BombardPass(")
+    assert "BombardSkip(stack, actor, owner)" in passed and "at_war" not in passed.lower().replace("mutualwar", "")
+    assert "NetSyncBombardThinker(actor, stack, skip);" in passed and "if (skip >= 0) Stat(VehFaction(actor), skip);" in passed
+    # what Thinker 5.6.2 has there: no stack_check(stack, 15, ...) call in action_destroy, allow_defend_arty instead
+    consts = {m.group(1): int(m.group(2), 16) for m in re.finditer(r"\b(k\w+)\s*=\s*(0x[0-9A-Fa-f]+)", src)}
+    lo, hi = consts["kThinkerDestroy"], min(consts["kArtySpCall"], consts["kArtyNetCall"])   # action_arty follows it
+    assert lo < consts["kBombDefendCall"] < consts["kDuelCall"] < hi < lo + 0x1000
+    assert bytes.fromhex("c74424040f000000") not in tpin[lo:hi], "mov dword [esp+4], 15: fix 2's old scan call"
+    text = (thinker_clone / "veh_action.cpp").read_text(encoding="utf-8", errors="replace")
+    i = text.index("void __cdecl action_destroy(")
+    fn = text[i:text.index("\n}\n", i)]
+    assert "int stack_id = stack_fix(veh_at(px, py));" in fn
+    assert "if (stack_id >= 0 && allow_defend_arty(veh_id, stack_id, owner)) {" in fn and "stack_check(stack_id, 15" not in fn
+    assert fn.index("mod_battle_fight(veh_id, i, 1, 1, 0);") < fn.rindex("veh_skip(veh_id);"), \
+        "veh_skip runs after the scan (the hasty-penalty fix): nothing has spent the firer's moves at the duel"
+    assert "VehAttackFlags" not in fn, "5.6.1 on: action_destroy never writes the flags (fix 3 sets 2 around the duel)"
+
+
+def test_the_install_compares_uimods_tables_with_thinker_dlls():
+    """R4: no compile-time stand-in -- at install the duel group compares uimod's copies of path.h's tables with the
+    ones thinker.dll reads (the scan's three, and mod_battle_fight's own TableOffsetX / Y), at the resolver's offsets;
+    a mismatch leaves the group out, with its own reason on the byte-check line."""
+    body = _body(_src("thinkeraivis.cpp"), "void InstallThinkerArtilleryGroups()")
+    for at, table in (("kTableOffsetXAt", "kTableOffsetX"), ("kTableOffsetYAt", "kTableOffsetY"), ("kTableRangeAt", "kTableRange"),
+                      ("kFightOffsetXAt", "kTableOffsetX"), ("kFightOffsetYAt", "kTableOffsetY")):
+        assert f"memcmp(g_base + {at}, {table}, sizeof {table}) == 0" in body, at
+    assert "TransfersTo(At(kVA_EngineDestroy), 0xE9, g_base + kThinkerDestroy) && tables &&" in body
+    # the scan's largest count, read from thinker.dll's own TableRange, fits uimod's arrays (executed: test_thinker_pin_exec
+    # .py::test_a_range_count_too_big_for_uimods_tables_stops_the_duel_before_the_compares); uimod's own tables are
+    # held to it at compile time (test_thinker_pin_exec.py::test_a_short_offset_table_does_not_compile)
+    assert "memcpy(range, g_base + kTableRangeAt, sizeof range);" in body
+    assert "static_cast<size_t>(range[kMaxTableRange]) <= sizeof kTableOffsetX / sizeof kTableOffsetX[0];" in body
+    assert "const bool tables = fits && memcmp(" in body
+    assert "kTableRange[kMaxTableRange]" not in body
+    assert "!tables ? \"FAILED (thinker.dll's offset tables are not uimod's" in body
+    src = _src("thinkeraivis.cpp")
+    assert "static_assert(static_cast<size_t>(kTableRange[kMaxTableRange]) <= sizeof kTableOffsetX / sizeof kTableOffsetX[0]," in src
+    for k, v in (("kTableOffsetXAt", 0x13E9E0), ("kTableOffsetYAt", 0x13E540), ("kTableRangeAt", 0x13EE80),
+                 ("kFightOffsetXAt", 0x13F5A0), ("kFightOffsetYAt", 0x13F100)):
+        assert PS.value(k) == v, k
+
+
+def test_the_scan_tables_are_path_h_s(thinker_clone):
+    """Thinker's scan walks its own 289-entry offset tables up to TableRange[clamp(artillery_max_rng, 1, MaxTableRange)]
+    (path.h). The duel reads its target from the same tables, generated from the pinned path.h into thinker_pin.h
+    (aivis.kTableOffsetX / Y, kTableRange, kMaxTableRange); the engine half keeps the engine's 25-entry table. There
+    is no "offsets 25 and past go unfiltered" fallback: an offset at or past the scan's count is a BLOCK."""
+    text = re.sub(r"//[^\n]*", "", (thinker_clone / "path.h").read_text(encoding="utf-8", errors="replace"))
+    def table(n):
+        m = re.search(rf"\bconst\s+int\s+{n}\s*\[\s*\]\s*=\s*\{{([^}}]*)\}};", text)
+        return [int(v) for v in re.findall(r"-?\d+", m.group(1))]
+    tx, ty, rng = table("TableOffsetX"), table("TableOffsetY"), table("TableRange")
+    mx = int(re.search(r"\bconst\s+int\s+MaxTableRange\s*=\s*(\d+)\s*;", text).group(1))
+    assert (len(tx), len(ty), len(rng), mx) == (289, 289, 9, 8) and rng[mx] == len(tx)
+    assert PS.value("kTableOffsetX") == tx and PS.value("kTableOffsetY") == ty
+    assert PS.value("kTableRange") == rng and PS.value("kMaxTableRange") == mx
+    assert (tx[24], ty[24], tx[25], ty[25], tx[288], ty[288]) == (0, -4, 1, -5, -1, -15)
+    src = _src("thinkeraivis.cpp")
+    count = _body(src, "int ArtyScanCount()")
+    assert "kVA_RulesArtyMaxRng" in count and "kMaxTableRange" in count and "return kTableRange[" in count
+    assert "constexpr uintptr_t kVA_RulesArtyMaxRng = 0x00949744;" in src
+    run = _body(_src("aivis.cpp"), "int DuelRun(")
+    assert "const int count = t ? t->count : 25;" in run, "the engine half keeps its 25-entry table"
+    assert "25+" not in run and "unfiltered" not in run
+
+def test_the_a1_gate_runs_bit_6_in_network_games_under_thinker():
+    """A1 RULED ON (owner 2026-12-23, "Approve all"; the harness evidence: work\\briefs\\thinker-562\\
+    ARTY-HARNESS-CLAIMS.md -- Thinker's attacker reveal writes the same seen bits on both machines when the flags agree,
+    which the duel's flags = 2 ensure). Single player and network games run the AI-firer half under Thinker on one gate:
+    the Thinker half and the duel group. Without the duel group it stays off (executed: test_bit6_follows_the_a1_gate)."""
+    src = _src("aivis.cpp")
+    gate = "g_bombardOk && (g_revealOk || (g_thinkerHalf && g_duelOk))"
+    assert f"bool BombAiInstalled() {{ return {gate}; }}" in src
+    assert f"bool BombAiNetInstalled() {{ return {gate}; }}" in src, "A1 on: the network gate is the A1 gate"
+    assert "false &&" not in "\n".join(ln.split("//")[0] for ln in src.splitlines())
+    i = src.index("bool BombAiNetInstalled()")
+    assert "A1 RULED ON (owner 2026-12-23" in src[i - 600:i] and "ARTY-HARNESS-CLAIMS.md" in src[i - 600:i]
+    mask = _body(src, "uint32_t LocalNetMask()")
+    assert "g_local && BombAiNetInstalled() ? kNetBitBombAi" in mask and "BombAiInstalled()" not in mask
+    active = _body(src, "bool BombAiActive()")
+    assert re.search(r"NewRuleActive\(kNetBitBombAi, g_local != 0,\s*Rd<int>\(kVA_MultiplayerActive\) == 0\s*\?\s*"
+                     r"BombAiInstalled\(\) : BombAiNetInstalled\(\)\)", active), "single player: the A1 gate; network: A1"
+    now = _body(src, "bool BombAiStateNow()")
+    assert "return BombAiInstalled() && g_local != 0;" in now and \
+        "return BombAiNetInstalled() && g_netOk && NetBitInForce(kNetBitBombAi);" in now, "the same answer, no reset"
+    assert "const bool on = IsFilteredAi(f) ? BombAiActive()" in _body(src, "int BombardSkip(")
+    assert "if (!BombAiActive()) return;" in _body(src, "void  AiVisDuelWatchT("), "the watch: bit 6 in force only (A4)"
+    code = "\n".join(line.split("//")[0] for line in src.splitlines())
+    assert len(re.findall(r"\bBombAiInstalled\(\)", code)) == 3, "declared, and read by the two single-player answers"
+
+
+def test_fix1_is_not_installed_under_thinker_and_thinker_reveals_the_attacker_itself(tpin, thinker_clone):
     """Owner 2026-11-24: under Thinker fix 1 is not installed (maximum compatibility) -- nothing of it is checked or
     written in thinker.dll, and no build is detected for it. What runs instead: 5.6 veh_combat.cpp:1711 sets
     veh_atk->visibility |= 1 << faction_id_def before the CT_CAN_ARTY branch (scheduled between its cmp and its je)."""
@@ -138,17 +274,19 @@ def test_fix1_is_not_installed_under_thinker_and_thinker_reveals_the_attacker_it
         assert gone not in code, gone
     assert "AiVisCombatReveal" not in _src("aivis.h")
     body = _body(src, "void InstallThinkerArtilleryGroups()")
-    assert "AiVisSetThinkerGroups(false, ok2, ok3 && ok2, ok4);" in body
-    assert "FAILED" not in body[:body.index("if (!chk2 || !chk3 || !chk4)")], "the reveal is never reported as a failure"
-    assert "reveal" not in body[body.index("if (!chk2 || !chk3 || !chk4)"):], "the byte-check line names fixes 2..4 only"
-    site = 0xDA69C                                    # 5.6 mod_battle_fight_2: the CT_CAN_ARTY split (Thinker's code)
+    assert "AiVisSetThinkerGroups(false, ok2, ok3, ok4);" in body
+    line = body[body.index("if (!chk2 || !chk3 || !chk4)"):].split("AiVisSetThinkerGroups")[0]
+    assert "reveal" not in line, "the byte-check line names fixes 2..4 only: the reveal is never reported as a failure"
+    site = 0xE25FC                 # mod_battle_fight_2: the CT_CAN_ARTY split (Thinker's code; 5.6.1: 0xDABFC)
     assert tpin[site:site + 7] == bytes.fromhex("83bd2cffffff01"), "cmp dword [ebp-0xD4],1 (combat_type)"
     assert tpin[site + 7:site + 16] == bytes.fromhex("8995a0feffff884627"), "mov [ebp-0x160],edx ; mov [esi+0x27],al"
     assert tpin[site + 16:site + 18] == bytes.fromhex("0f84"), "then the je to the artillery branch"
     # the one thing of ours at that site (owner 2026-11-27, section 10's diagnostics): netsync.cpp's observation stub
     # over the two stores, which it replays unchanged -- Thinker's reveal still runs (test_netsync.py, _exec.py)
-    assert re.findall(r"constexpr uint32_t (k\w*Reveal\w*) = 0x([0-9A-F]+)", code) == [("kNetRevealSite", "DA6A3"),
-                                                                                    ("kNetRevealResume", "DA6AC")]
+    # (kSiteZocReveal / kSiteRollReveal are order_veh's move reveals, in another function: not this site)
+    assert [m for m in re.findall(r"constexpr uint32_t (k\w*Reveal\w*) = 0x([0-9A-F]+)", code)
+            if m[0] not in ("kSiteZocReveal", "kSiteRollReveal")] == [("kNetRevealSite", "E2603"),
+                                                                                    ("kNetRevealResume", "E260C")]
     assert ("void __cdecl OnNetRevealT(int atk, int def, int before, int after) { NetSyncCombatReveal(atk, def, before, "
             "after); }") in src
     thinker_src = ROOT / "refs" / "thinker" / "src" / "veh_combat.cpp"
@@ -160,21 +298,26 @@ def test_fix1_is_not_installed_under_thinker_and_thinker_reveals_the_attacker_it
 
 def test_thinker_offsets_match_the_spec():
     src = _src("thinkeraivis.cpp")
-    # the official 5.6 (5.5: A1396/8DC30, A0AF0/8E490/A0AC0, A97CF/A97D5/A981A, A17E7/A16E4, A7980/A7987/A77E2)
-    want = {"kBombScanCall": 0xD39CE, "kModStackCheck": 0xBD910,
-            "kDestroySkipCall": 0xD30F8, "kThinkerVehSkip": 0xBE170, "kThinkerDestroy": 0xD30D0, "kNerveSite": 0xDBE6F,
-            "kNerveResume": 0xDBE75, "kNerveJoin": 0xDBEBF, "kArtySpCall": 0xD3E47, "kArtyNetCall": 0xD3D44,
-            "kAskSite": 0xD9FC0, "kAskResume": 0xD9FC7, "kAskCancel": 0xD9E22}
+    # the official 5.6.2, read from its disassembly (5.6.1: D4387/D4284, DA520/DA527/DA382, D3550, DFF60, D9EF0;
+    # 5.6: D3E47/D3D44, D9FC0/D9FC7/D9E22, D30D0, D39FC/D39DB; 5.5: A17E7/A16E4, A7980/A7987/A77E2): action_arty's two
+    # combat calls, the ask site in mod_battle_fight_2, and action_destroy's entry (the sync lines' detour; nothing of
+    # ours is inside it)
+    want = {"kArtySpCall": 0xDBD87, "kArtyNetCall": 0xDBC84, "kAskSite": 0xE1F20, "kAskResume": 0xE1F27,
+            "kAskCancel": 0xE1D82, "kThinkerDestroy": 0xDAF50, "kModBattleFight": 0xE7970, "kModBattleFight2": 0xE18F0}
     for name, v in want.items():
         m = re.search(rf"\b{name}\s*=\s*(0x[0-9A-Fa-f]+)", src)
         assert m and int(m.group(1), 16) == v, name
 
 
-# mod_battle_fight_2 in the official 5.6: [+0xD9990, +0xDFA00) (the next function is mod_battle_fight); the ask stub
-# reads these frame slots at +0xD9FC0. A slot is (offset from ebp, width).
-BF2_LO, BF2_HI, ASK = 0xD9990, 0xDFA00, 0xD9FC0
+# mod_battle_fight_2 in the official 5.6.2: [+0xE18F0, +0xE7970) (the next function is mod_battle_fight); the ask stub
+# reads these frame slots at +0xE1F20. A slot is (offset from ebp, width). (veh_combat.cpp is 5.6.1's text, but 5.6.2
+# compiled the function anew: two instructions more, other registers -- the attacker id is stored from esi, the MapWin
+# owner from edx -- and two locals the stub does not read swapped slots. Every slot below, each writer on the paths to
+# the ask site and the one jne into it are the same, 0x7A00 higher. 5.6.1: [+0xD9EF0, +0xDFF60), ask +0xDA520,
+# writers 0xDA0C0 / 0xDA0D7 / 0xD9F55 / 0xD9FEB 0xDA4E0 / 0xD9F31, jne 0xDA2D3; it was 5.6's, 0x560 bytes higher.)
+BF2_LO, BF2_HI, ASK = 0xE18F0, 0xE7970, 0xE1F20
 ASK_SLOTS = {-0x148: 2, -0xD0: 1, -0x11C: 4, -0xF8: 4, -0xD8: 4}
-ASK_WRITERS = {-0x148: [0xD9B60], -0xD0: [0xD9B77], -0x11C: [0xD99F5], -0xF8: [0xD9A8B, 0xD9F80], -0xD8: [0xD99D1]}
+ASK_WRITERS = {-0x148: [0xE1AC0], -0xD0: [0xE1AD7], -0x11C: [0xE1955], -0xF8: [0xE19EB, 0xE1EE0], -0xD8: [0xE1943]}
 
 
 @pytest.fixture(scope="module")
@@ -212,8 +355,8 @@ def _reach(start, edges):
 
 
 def test_thinker_ask_stub_slots_have_one_writer_on_every_path_to_the_ask_site(bf2):
-    """The slots StubPreAttackT reads: on every path from the entry to +0xD9FC0 the ONLY writes are the ones the stub
-    is written against (5.6 reuses some of these slots later in the function, after the ask point -- those writes are
+    """The slots StubPreAttackT reads: on every path from the entry to the ask site the ONLY writes are the ones the stub
+    is written against (Thinker reuses some of these slots later in the function, after the ask point -- those writes are
     off every such path). No slot's address is taken (lea) anywhere in the function, so nothing writes it indirectly."""
     from capstone import CS_AC_WRITE, x86 as X
     ins, idx, succ = bf2
@@ -236,18 +379,18 @@ def test_thinker_ask_stub_slots_have_one_writer_on_every_path_to_the_ask_site(bf
     # the witnesses chk4 checks at run time are these very writers
     body = _body(_src("thinkeraivis.cpp"), "void InstallThinkerArtilleryGroups()")
     checked = {o for o, _h in PS.bytes_at_t(body)}
-    for addr in (0xD99D1, 0xD9B60, 0xD99F5, 0xD9F80):
+    for addr in (0xE1943, 0xE1AC0, 0xE1955, 0xE1EE0):
         assert addr in checked, hex(addr)
 
 
 def test_thinker_ask_site_is_entered_only_from_its_jne(bf2, tpin):
-    """+0xD9FC0 (7 bytes replaced by the jump to StubPreAttackT) is reached only through the jne at +0xD9D73: no other
+    """The ask site (7 bytes replaced by the jump to StubPreAttackT) is reached only through one jne (kWAskJne): no other
     branch in thinker.dll lands on or inside it, and the bytes before it are alignment padding off every path."""
     capstone = pytest.importorskip("capstone")
     ins, idx, succ = bf2
     reached = _reach(0, succ)
     preds = sorted(ins[i].address for i in reached if idx[ASK] in succ[i])
-    assert preds == [0xD9D73] and ins[idx[0xD9D73]].mnemonic == "jne"
+    assert preds == [0xE1CD3] and ins[idx[0xE1CD3]].mnemonic == "jne"
     assert all(a not in idx for a in range(ASK + 1, ASK + 7)) and ASK + 7 in idx, "the 7 bytes are whole instructions"
     pe = pytest.importorskip("pefile").PE(str(T.pinned_thinker_dll()), fast_load=True)
     text = next(sec for sec in pe.sections if sec.Name.rstrip(b"\0") == b".text")
@@ -256,7 +399,7 @@ def test_thinker_ask_site_is_entered_only_from_its_jne(bf2, tpin):
     lo = text.VirtualAddress
     into = [x.address for x in md.disasm(tpin[lo:lo + text.Misc_VirtualSize], lo)
             if x.mnemonic.startswith(("j", "call")) and x.op_str.startswith("0x") and ASK <= int(x.op_str, 16) < ASK + 7]
-    assert into == [0xD9D73]
+    assert into == [0xE1CD3]
 
 
 # ---- the rules the audits settled -------------------------------------------------------------------------------------
@@ -292,7 +435,7 @@ def test_gates_require_installed_and_follow_the_host_latch():
     assert "return g_netValid && (g_netMask & bit) != 0;" in inforce, \
         "a client -- or a host that has not broadcast yet (became host mid-session) -- the mask it last received"
     mask = _body(src, "uint32_t LocalNetMask()")
-    for frag in ("g_revealOk ? kNetBitReveal", "g_local && BombAiInstalled() ? kNetBitBombAi",
+    for frag in ("g_revealOk ? kNetBitReveal", "g_local && BombAiNetInstalled() ? kNetBitBombAi",
                  "g_bombardOk ? kNetBitBombHuman", "g_duelOk ? kNetBitDuel"):
         assert frag in mask, frag
     send = _body(src, "int __cdecl WrapUpkeepSend(")
@@ -321,9 +464,34 @@ def test_duel_run_sets_and_restores_the_engine_state():
     assert "Rd<int>(kVA_MultiplayerActive) == 0" in run, "the redirect asks on one machine only"
 
 
-def test_wrap_pillage_fight_keeps_the_hidden_test_first():
-    body = _body(_src("thinkeraivis.cpp"), "int __cdecl WrapPillageFight(")
-    assert body.index("AiVisTileHidden") < body.index("AiVisDuelActive"), "(a) before (b), unconditional on bit 8"
+def test_the_counter_battery_wrapper_is_the_duel_only(tpin):
+    """Owner 2026-12-05: the 1.0.0 refusal at action_destroy's one mod_battle_fight call (a filtered AI firer does not
+    shoot a stack it has never seen) stays stood down. Fix 3's wrapper at that call (WrapDuelFightT) has no refusal
+    path: it is Thinker's own call, or the repaired duel (a fair duel or BLOCK). Fix 2's stub passes a hidden stack by
+    before the call is reached (the resolver's control-flow check on kDuelCall); the debug counter (AiVisDuelWatchT)
+    only counts a call that gets through, and must stay 0 while bit 6 is in force."""
+    src = _src("thinkeraivis.cpp")
+    code = "\n".join(line.split("//")[0] for line in src.splitlines())
+    for gone in ("WrapPillageFight", "kSitePillageFight", "kPillageWitness", "kPillageWitnessBytes", "kPillageFirerSkipped"):
+        assert not re.search(rf"\b{gone}\b", code), gone
+    w = _body(src, "int __cdecl WrapDuelFightT(int veh, int offset, int a3, int a4, int a5)")
+    rets = re.findall(r"return ([^;]*);", w)
+    assert rets == ["g_battleFight(veh, offset, a3, a4, a5)",
+                    "AiVisDuelRun(veh, offset, a3, a4, a5, reinterpret_cast<void*>(g_battleFight),\n"
+                    "                        reinterpret_cast<void*>(g_thinkerVehSkip), kTableOffsetX, kTableOffsetY, "
+                    "ArtyScanCount())"], rets
+    assert "if (!AiVisDuelActive()) return g_battleFight(veh, offset, a3, a4, a5);" in w
+    assert "AiVisTileHidden" not in w and "AiVisFactionFiltered" not in w, "no refusal: nothing here reads visibility"
+    watch = _body(_src("aivis.cpp"), "void  AiVisDuelWatchT(")
+    assert "Stat(f, aivisstats::kPillage);" in watch and "return" in watch and "*reinterpret_cast<int*>" not in watch
+    install = _body(src, "void InstallThinkerAiVis()")
+    # five retargets of the sync/visibility groups plus the two move reveals (aivis.zocreveal, aivis.rollreveal: 5.6.1)
+    assert install.count("Retarget(g_base + ") == 7 and "Retarget(g_base + kSiteAirdropPact, &StubHasPactIdxEbx)" in install
+    # the DLL as shipped: action_destroy's one call of mod_battle_fight is the one the wrapper takes
+    consts = {m.group(1): int(m.group(2), 16) for m in re.finditer(r"\b(k\w+)\s*=\s*(0x[0-9A-Fa-f]+)", src)}
+    lo, hi = consts["kThinkerDestroy"], min(consts["kArtySpCall"], consts["kArtyNetCall"])
+    calls = [a for a in range(lo, hi) if _call_target(tpin, a) == consts["kModBattleFight"]]
+    assert calls == [consts["kDuelCall"]]
 
 
 # ---- the compiled stubs under Unicorn -------------------------------------------------------------------------------
@@ -448,24 +616,58 @@ def test_engine_nerve_gate(dll, in_duel, mp, expect):
     assert emu.run(stub) == targets[expect]
 
 
-@pytest.mark.parametrize("in_duel", [0, 1])
-def test_thinker_nerve_gate_keeps_eax_and_edi(dll, in_duel):
+@pytest.mark.parametrize("in_duel,expect", [(0, "resume"), (1, "join")])
+def test_thinker_nerve_gate(dll, in_duel, expect):
+    """The Thinker nerve gate (StubNerveGateT): outside a repaired duel it replays `mov esi, [ebp-0xBC]` and resumes;
+    inside one it jumps to the join, past the USENERVE prompt / AI use_nerve_gas and the synch_veh."""
     base, img = dll
-    stub = base + _find(img, "8bb544ffffff") - 9          # cmp [g_aivisInDuel],0 (7) ; jne (2) ; mov esi,[ebp-0xBC]
-    assert img[stub - base:stub - base + 2] == bytes.fromhex("833d")
+    pat = "8bb544ffffff"                        # mov esi, [ebp-0xBC]: the replayed instruction, in the stub only
+    i = img.find(bytes.fromhex(pat))
+    assert i > 0 and img.find(bytes.fromhex(pat), i + 1) < 0
+    stub = base + i - 9                         # cmp dword ptr [g_aivisInDuel], 0 (7) ; jne short (2)
+    assert img[stub - base:stub - base + 2] == bytes.fromhex("833d") and img[stub - base + 7] == 0x75
     emu = Emu(base, img)
     emu.w32(struct.unpack_from("<I", img, stub - base + 2)[0], in_duel)
-    emu.w32(emu.FRAME - 0xBC, 0x11223344)
-    emu.w32(emu.jmp_ptr(stub, 0), emu.SENT + 0x10)        # +0xDBE75
-    emu.w32(emu.jmp_ptr(stub, 1), emu.SENT + 0x20)        # +0xDBEBF (the join)
-    _regs(emu, eax=0xAAAA0000, edi=0xBBBB0000, esi=0)
+    emu.w32(emu.FRAME - 0xBC, 0x1234)
+    emu.w32(emu.jmp_ptr(stub, 0), emu.SENT + 0x10)
+    emu.w32(emu.jmp_ptr(stub, 1), emu.SENT + 0x30)
+    _regs(emu, esi=0x5555, eax=0x77)
     end = emu.run(stub)
-    assert _reg(emu, "eax") == 0xAAAA0000 and _reg(emu, "edi") == 0xBBBB0000
-    if in_duel:
-        assert end == emu.SENT + 0x20
-    else:
-        assert end == emu.SENT + 0x10 and _reg(emu, "esi") == 0x11223344
+    assert end == {"resume": emu.SENT + 0x10, "join": emu.SENT + 0x30}[expect]
+    assert _reg(emu, "eax") == 0x77, "eax (the attacker's state word) is live on the replay path"
+    assert _reg(emu, "esi") == (0x1234 if expect == "resume" else 0x5555)
 
+
+@pytest.mark.parametrize("answer", [7, -1])
+def test_thinker_scan_stub_forwards_the_argument_firer_and_owner(dll, answer):
+    """StubBombDefendT, compiled, run in action_destroy's frame: called as stack_fix (its one argument at [esp] in the
+    caller), it hands BombDefendT the argument, the firer ([esp+0x60]) and the owner ([esp+0x2C]), returns its answer in
+    eax like stack_fix (cdecl: the caller cleans) and keeps every callee-saved register (the scan's index and unit
+    pointer ride in them). The operands are the resolver's (aivis.StubBombDefendT; test_thinker_pin_header.py holds
+    the asm equal to the table)."""
+    base, img = dll
+    stub = base + _find(img, "ff742430ff742468ff74240c")
+    emu = Emu(base, img)
+    emu.callee = emu.call_target(stub)
+    emu.ret = answer & 0xFFFFFFFF
+    esp = emu.STACK - 0x200
+    ret_addr = emu.SENT + 0x40
+    emu.w32(esp, ret_addr)                      # the call's return address; the caller's esp is esp + 4
+    caller = esp + 4
+    emu.w32(caller + 0x00, 0x31)                # stack_fix's argument (veh_at's answer)
+    emu.w32(caller + 0x2C, 0x03)                # the territory owner
+    emu.w32(caller + 0x60, 0x99)                # action_destroy's veh_id (the firer)
+    _regs(emu, esp=esp, **CALLEE_SAVED_T)
+    end = emu.run(stub)
+    assert end == ret_addr and _reg(emu, "eax") == answer & 0xFFFFFFFF
+    assert emu.callee_args[:3] == (0x31, 0x99, 0x03), "(veh, actor, owner)"
+    assert _reg(emu, "esp") == esp + 4
+    for r, v in CALLEE_SAVED_T.items():
+        assert _reg(emu, r) == v, r
+    assert [emu.r32(caller + o) for o in (0, 0x2C, 0x60)] == [0x31, 0x03, 0x99], "the caller's frame is untouched"
+
+
+CALLEE_SAVED_T = {"ebx": 0x0B0B0B0B, "esi": 0x05050505, "edi": 0x0D0D0D0D, "ebp": 0x00300000}
 
 @pytest.mark.parametrize("cancel", [0, 1])
 def test_engine_pre_attack_stub(dll, cancel):
@@ -502,8 +704,8 @@ def test_thinker_pre_attack_stub(dll, cancel):
     for off, v in ((-0x148, 0x0042), (-0xD4, 3), (-0x11C, 2), (-0xF8, 2), (-0xD8, 9)):
         emu.w32(emu.FRAME + off, v)
     emu.uc.mem_write(emu.FRAME - 0xD0, bytes([0x07]))
-    emu.w32(emu.jmp_ptr(stub, 0), emu.SENT + 0x10)        # +0xD9FC7
-    emu.w32(emu.jmp_ptr(stub, 1), emu.SENT + 0x20)        # +0xD9E22
+    emu.w32(emu.jmp_ptr(stub, 0), emu.SENT + 0x10)        # kAskResume
+    emu.w32(emu.jmp_ptr(stub, 1), emu.SENT + 0x20)        # kAskCancel
     _regs(emu, ecx=0x1111, edx=0x2222, ebx=0x3333, esi=0x4444, edi=0x5555)
     esp0 = _reg(emu, "esp")
     end = emu.run(stub)
@@ -569,8 +771,7 @@ def test_thinker_loop_stubs_forward_both_factions_and_the_loop_register(dll, reg
 
 @pytest.mark.parametrize("pattern,actor_slot", [
     ("ff7508ff742418ff742418", "ebp+8"),
-    ("ff742464ff742418", "esp+0x60"),
-])
+])   # the engine's only: under Thinker the scan stub is StubBombDefendT (test_thinker_scan_stub_forwards_...)
 def test_bombard_stack_check_stubs_forward_the_arguments(dll, pattern, actor_slot):
     base, img = dll
     stub = base + _find(img, pattern)
@@ -611,21 +812,20 @@ def test_engine_stub_pointers_and_detour_lengths():
 
 def test_thinker_stub_pointers_and_detour_lengths():
     body = _body(_src("thinkeraivis.cpp"), "void InstallThinkerArtilleryGroups()")
-    for ptr, c in (("g_tNerveResume", "kNerveResume"), ("g_tNerveJoin", "kNerveJoin"),
-                   ("g_tAskResume", "kAskResume"), ("g_tAskCancel", "kAskCancel")):
+    for ptr, c in (("g_tAskResume", "kAskResume"), ("g_tAskCancel", "kAskCancel"), ("g_tNerveResume", "kNerveResume"),
+                   ("g_tNerveJoin", "kNerveJoin")):
         assert f"{ptr} = g_base + {c};" in body, ptr
-    for c, n, stub in (("kNerveSite", 6, "StubNerveGateT"), ("kAskSite", 7, "StubPreAttackT")):
+    for c, n, stub in (("kAskSite", 7, "StubPreAttackT"), ("kNerveSite", 6, "StubNerveGateT")):
         assert f"siteJmp({c}, {c}Len, &{stub})" in body and PS.value(f"{c}Len") == n, (c, n, stub)
-    assert body.count("siteJmp(") == 2, "two jump sites (nerve gate, ask): nothing of fix 1"
-    assert "AiVisSetThinkerGroups(false, ok2, ok3 && ok2, ok4)" in body, "fix 1 is Thinker's own; the duel needs the scan skip"
-    for c, fn in (("kBombScanCall", "StubBombardStackCheckT"), ("kDestroySkipCall", "WrapDestroySkipT"),
-                  ("kArtySpCall", "WrapArtyFightT"), ("kArtyNetCall", "WrapArtyFightT")):
+    assert body.count("siteJmp(") == 2, "two jump sites: the ask and the nerve gate (nothing of fix 1)"
+    assert "AiVisSetThinkerGroups(false, ok2, ok3, ok4)" in body, "fix 1 is Thinker's own under Thinker"
+    for c, fn in (("kArtySpCall", "WrapArtyFightT"), ("kArtyNetCall", "WrapArtyFightT"), ("kBombDefendCall", "StubBombDefendT"),
+                  ("kDuelCall", "WrapDuelFightT")):
         assert f"Retarget(g_base + {c}, &{fn})" in body, (c, fn)
+    assert body.count("Retarget(") == 4
 
-
-@pytest.mark.parametrize("name", ["aivis.cpp", "thinkeraivis.cpp"])   # both halves carry a copy
-def test_offset_tables_match_the_engine(image, name):
-    src = _src(name)
+def test_offset_tables_match_the_engine(image):
+    src = _src("aivis.cpp")
     xs = [int(v) for v in re.search(r"kTableOffsetX\[25\] = \{([^}]*)\}", src).group(1).split(",")]
     ys = [int(v) for v in re.search(r"kTableOffsetY\[25\] = \{([^}]*)\}", src).group(1).split(",")]
     ex = struct.unpack_from("<25i", image, 0x66EFBC - 0x400000)

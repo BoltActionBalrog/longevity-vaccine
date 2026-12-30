@@ -1,7 +1,6 @@
 r"""work\scripts\compare_net_logs.py on the Thinker-only baseline's logs (IN-GAME-CHECKS-5.6.md section 10b).
 
-That baseline runs Thinker 5.6 built from Thinker's local branch diag/netsync-v56 (refs\thinker-pr\diag-netsync, never
-pushed) with no uimod.dll: thinker-netsync.log holds the same lines as uimod.log's netsync lines under the tag
+That baseline runs Thinker 5.6 built locally with a netsync logger (never published) with no uimod.dll: thinker-netsync.log holds the same lines as uimod.log's netsync lines under the tag
 "[thinker] netsync:", "uimod none" in its session lines, and three kinds of its own: the random states ("rng"), the
 AI turns' order changes ("ai order" events, in the totals) and the one-shot leader / base field dump. Pinned here:
 the tag is read, the Longevity-only sections stand down between two such logs, and each verdict on the new lines.
@@ -22,7 +21,7 @@ import compare_net_logs as C  # noqa: E402
 
 H8 = "0123ABCD"
 FULL = ("start", "checksum", "end")
-BUILD = "5.6 + the netsync log (diag/netsync-v56, build 6B0A5996)"
+BUILD = "5.6 + the netsync log (a local build, 6B0A5996)"
 TAG = "[thinker] netsync:"
 NR = (1664525, 1013904223)                # Thinker random.cpp; the engine game_random 0x625810
 
@@ -828,7 +827,8 @@ def test_the_unit_dump_sets_a_human_players_own_view_apart(tmp_path):
     client = with_after(game(False), " turn 7 engine checksum vs", unit_dump(7, "0B", "18"))
     code, out = run(tmp_path, host, client)
     # unit 0: 09/0B differ in bit 1 (faction 1, human); unit 1: 08/18 in bit 4 (faction 4, an AI)
-    assert "UNIT DUMP: turn 7: 1 of 2 units differ (1 more only in a human player's own view)" in out, out
+    assert ("UNIT DUMP: turn 7: 1 of 2 units differ (1 more only in what each machine keeps: a human player's own view or "
+            "the activating machine's state bit)") in out, out
     assert any(x.startswith("UNIT DUMP: unit 1: host ") for x in out)
     assert not any(x.startswith("UNIT DUMP: unit 0:") for x in out)
 

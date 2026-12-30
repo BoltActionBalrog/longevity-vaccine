@@ -39,6 +39,9 @@ def test_run_leaves_none_behind(tmp_path):
     env = {k: v for k, v in os.environ.items()               # the inner controller is not one of OUR workers
            if not k.startswith("PYTEST_XDIST_") and k != "PYTEST_CURRENT_TEST"}
     env.update(TEMP=str(temp), TMP=str(temp), TMPDIR=str(temp), SMACX_TIMINGS="0", **{PROBE_ENV: str(temp)})
+    # its own run lock and no note: a serial outer run must not wait behind another sweep for 3 s of work
+    env.update(SMACX_RUN_LOCK_DIR=str(tmp_path / "lock"), SMACX_RUN_MARKERS="")
+    env.pop("SMACX_RUN_LOCK_TOKEN", None)
     r = subprocess.run([sys.executable, "-m", "pytest", f"{Path(__file__).name}::test_probe_uses_the_folders",
                         "-n", "2", "-p", "no:cacheprovider"],
                        cwd=HERE, env=env, capture_output=True, text=True, timeout=300)

@@ -51,6 +51,7 @@
 #include "modernctl.h"
 #include "update.h"
 #include "thinkercheck_core.h"   // VersionOlder (the resident installer against this DLL)
+#include "thinkerport.h"         // the turn start under a Thinker that runs its own Console_human_turn
 #include "thinkerversion.h"      // ThinkerWords: {RUN} / {YOURS} for the offer's Thinker step
 #include "update_core.h"
 #include "version.h"
@@ -988,6 +989,12 @@ void Present(lvupd::Context ctx)
 // function outright: chained, our stub first, then Thinker's function). Anything else (another mod) leaves that
 // hook off: the turn start falls back to the three control_turn call sites, the main menu to the return-address
 // scan -- the exact pre-2026-11-10 behaviour. Every write is read back.
+// THE TURN START UNDER THINKER 5.6.2: Thinker runs its own Console_human_turn and calls it DIRECTLY from its own
+// game loop (five call sites), so nothing live passes the engine's entry any more and a chain there never runs.
+// On the pinned build the signal is therefore raised at the entry of THINKER'S function (thinkerport.cpp), which
+// every caller passes once; the engine's entry is then left alone (a chain there as well would raise it twice for
+// a caller that does arrive through it). On another Thinker build the engine-entry chain is all there is, and the
+// log says what it cannot see.
 
 __declspec(naked) void StubHumanTurn()   // entry or call-site stub: ecx = MapWin_g and the stack are untouched
 {
@@ -995,6 +1002,12 @@ __declspec(naked) void StubHumanTurn()   // entry or call-site stub: ecx = MapWi
         mov  dword ptr [g_turnBegan], 1
         jmp  dword ptr [g_humanTurn]
     }
+}
+
+int __cdecl OnThinkerHumanTurn(void*, int*)   // at the entry of Thinker's own Console_human_turn (thinkerport.cpp)
+{
+    InterlockedExchange(&g_turnBegan, 1);
+    return 0;
 }
 
 // Popup_start(this = ecx, file, label, ...): [esp+8] = label at entry. Records, then continues with every
@@ -1160,11 +1173,26 @@ void ArmPresentationHooks()
                      "the main menu is recognised by the engine top_menu's return address only");
     }
 
-    // the turn start: Console_human_turn's entry; else the three control_turn call sites
+    // the turn start. A Thinker that runs its own Console_human_turn: the entry of THAT function (the pinned build
+    // only), which Thinker's own direct calls pass too.
+    const bool thinkerOwns = ThinkerOwnsEngineFunction(kPortHumanTurn);   // asked before any chain below re-points the entry
+    if (thinkerOwns && ThinkerPortHook(kPortHumanTurn, &OnThinkerHumanTurn, nullptr)) {
+        g_turnHookArmed = true;
+        Dbg("turn-begin hook armed (the entry of Thinker's own Console_human_turn) -> every caller: Thinker's direct "
+            "calls, and the engine's through its entry's jump");
+        return;
+    }
+    // else Console_human_turn's engine entry; else the three control_turn call sites
     if (const char* how = DetourEntry(kVA_ConsoleHumanTurn, kHumanTurnPrologue, sizeof kHumanTurnPrologue,
                                       reinterpret_cast<void*>(&StubHumanTurn), &g_humanTurn, &broken)) {
         g_turnHookArmed = true;
-        Dbg("turn-begin hook armed (Console_human_turn entry, %s) -> every caller", how);
+        if (thinkerOwns)
+            Log("turn-begin hook armed at Console_human_turn's ENGINE entry only: thinker.dll runs its own copy and its "
+                "entry is not hooked (%s) -> a turn that Thinker starts by calling its copy directly is not seen (no "
+                "prompt at the start of that turn)",
+                ThinkerPortRefusal(kPortHumanTurn));
+        else
+            Dbg("turn-begin hook armed (Console_human_turn entry, %s) -> every caller", how);
         return;
     }
     if (broken) {

@@ -27,8 +27,8 @@ What it reports (src\uimod\src\netsync.cpp and netsync_core.h write the lines):
                  own bits apart)
   UNIT DUMP      when both machines wrote the one-shot dump for the same turn: the units that differ
 
-The Thinker-only baseline (IN-GAME-CHECKS-5.6.md section 10b: Thinker 5.6 built from Thinker's branch
-diag/netsync-v56, no uimod.dll) writes the same lines to thinker-netsync.log under the tag "[thinker] netsync:"
+The Thinker-only baseline (IN-GAME-CHECKS-5.6.md section 10b: Thinker 5.6 built locally with a netsync logger,
+no uimod.dll) writes the same lines to thinker-netsync.log under the tag "[thinker] netsync:"
 and "uimod none" in its session lines (measured: "uimod loaded" when a uimod.dll is in the process, a difference);
 give the two machines' thinker-netsync.log the same way. Between two such logs MASK, the bombard / reveal events and
 HIDDEN UNITS do not apply; SESSION also checks the game files each machine ran ("game exe" / "game dll" lines: the
@@ -77,6 +77,10 @@ EVENT = re.compile(r"\[uimod\] netsync: turn (-?\d+) (resynch sent|bombard order
 TOTALS = re.compile(r"\[uimod\] netsync: turn (-?\d+) totals: (.*)$")
 DUMP_HEAD = re.compile(r"\[uimod\] netsync: turn (-?\d+) unit dump \(")
 VIS = re.compile(r"\bvis=([0-9A-F]{2})\b")    # a unit line's seen bits
+UNIT_STATE = re.compile(r"\bstate=([0-9A-F]{8})\b")  # a unit line's state word
+#: The state bit the machine whose player activates a unit sets alone (netsync_core.h kStateLocal; the fingerprint leaves
+#: it out, owner 2026-12-24): a unit dump line that differs only there is kept per machine, like a human's own view.
+STATE_LOCAL = 0x4000000
 UNIT = re.compile(r"\[uimod\] netsync: turn (-?\d+) unit (\d+): (.*)$")
 INSTALL = re.compile(r"\[uimod\] (?:thinker|netsync): network-game sync lines: (.*)$")
 GOESON = re.compile(r"\[uimod\] netsync: turn (-?\d+): this machine is (the host|a client), playing faction (\d+); "
@@ -86,7 +90,7 @@ HIDDEN = re.compile(r"\[uimod\] netsync: turn (-?\d+) hidden units at the checks
 HIDDEN_ONE = re.compile(r"^(\d+)\((\d+)\)=([0-9A-F]{2})$")
 BITS = re.compile(r"before=(\d) written=(\d) after the battle=(.+)$")
 DEFENDER = re.compile(r"defender faction (\d+) \((human|AI|natives)\);")
-# the Thinker-only baseline (Thinker branch diag/netsync-v56, thinker-netsync.log; "uimod none" in its session lines)
+# the Thinker-only baseline (Thinker 5.6 with a netsync logger, thinker-netsync.log; "uimod none" in its session lines)
 THINKER_TAG = "[thinker] netsync: "
 RNG = re.compile(r"\[uimod\] netsync: turn (-?\d+) rng (start|end|checksum|(?:before )?(?:upkeep|ai) \d+): "
                  r"thinker=([0-9A-F]{8}) draws=(\d+) map=([0-9A-F]{8}) engine=([0-9A-F]{8}) "
@@ -963,12 +967,17 @@ def compare(host: Facts, client: Facts) -> tuple[list[str], int]:
         hmask = humans_at(host, t)            # the dump is taken at the checksum, before the turn's "goes on" line
 
         def no_human_view(text):
-            """The line with the human players' own seen bits blanked (the base game keeps them per machine)."""
-            return VIS.sub(lambda m: f"vis={int(m.group(1), 16) & ~hmask & 0xFF:02X}", text) if text else text
+            """The line with what the base game keeps per machine blanked: the human players' own seen bits, and the
+            state bit only the activating machine sets."""
+            if not text:
+                return text
+            text = VIS.sub(lambda m: f"vis={int(m.group(1), 16) & ~hmask & 0xFF:02X}", text)
+            return UNIT_STATE.sub(lambda m: f"state={int(m.group(1), 16) & ~STATE_LOCAL:08X}", text)
         diff = [i for i in ids if no_human_view(a.get(i)) != no_human_view(b.get(i))]
         own = sum(1 for i in ids if a.get(i) != b.get(i) and i not in diff)
         lines.append(f"UNIT DUMP: turn {t}: {len(diff)} of {len(ids)} units differ"
-                     + (f" ({own} more only in a human player's own view)" if own else ""))
+                     + (f" ({own} more only in what each machine keeps: a human player's own view or the activating"
+                        " machine's state bit)" if own else ""))
         for i in diff[:20]:
             lines.append(f"UNIT DUMP: unit {i}: host {a.get(i, 'absent')} / client {b.get(i, 'absent')}")
     for side, fa, other in (("host", host, client), ("client", client, host)):

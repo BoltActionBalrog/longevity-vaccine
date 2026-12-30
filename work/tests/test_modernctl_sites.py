@@ -3,8 +3,8 @@
 modernctl: two 5-byte detours inside MapWin_click (the right-click menu gate 0x46E529 and the left/right
 split 0x46E36D), five Console-vtable slot wrappers, the Shift-branch neutralisation at 0x46EF9B, and a port
 of go_timer's view-mode unit rule.  praxdrag: six immediates in prax.dll that key PRACX's drag scroll on the
-right button.  The addresses and bytes in the sources must be the ones the pristine binaries carry, and the
-prax sites must stay clear of patches_prax.yaml's own.
+right button, and the edge-scroll loop's GetCursorPos call it redirects on Wine.  The addresses and bytes
+in the sources must be the ones the pristine binaries carry, and the prax sites must stay clear of patches_prax.yaml's own.
 """
 from __future__ import annotations
 
@@ -29,6 +29,7 @@ pytestmark = pytest.mark.skipif(not BAK or not pathlib.Path(BAK).exists(), reaso
 SRC_DIR = ROOT.parent / "src" / "uimod" / "src"
 CTL = (SRC_DIR / "modernctl.cpp").read_text(encoding="utf-8")
 PRAX = (SRC_DIR / "praxdrag.cpp").read_text(encoding="utf-8")
+EDGE = (SRC_DIR / "edgescroll_core.h").read_text(encoding="utf-8")
 INIT = (SRC_DIR / "init.cpp").read_text(encoding="utf-8")
 WHEEL = (SRC_DIR / "wheel.cpp").read_text(encoding="utf-8")
 PREFS = (SRC_DIR / "prefs.cpp").read_text(encoding="utf-8")
@@ -50,6 +51,12 @@ PRAX_SITES = {   # module-relative offset -> clean bytes
     0x05161: "6A 02 FF 15 E8 41 03 10",
     0x05595: "6A 02 FF 15 E8 41 03 10",
 }
+EDGE_SITES = {   # edgescroll_core.h (Wine, issue #15): PRACXCheckScroll's two calls of PRACXGetCursorPos and its m_fWindowed read
+    0x055C6: ("kCleanLoopCall", "E8 C5 0E 00 00 85 C0"),
+    0x0512B: ("kCleanFirstCall", "E8 60 13 00 00 85 C0"),
+    0x064A3: ("kCleanWindowedRead", "0F B6 0D"),
+}
+PRAX_SITES.update({off: clean for off, (_, clean) in EDGE_SITES.items()})
 PRAX_BASE = 0x10000000
 
 
@@ -204,8 +211,24 @@ def test_right_release_with_goto_cursor_is_dropped_by_the_engine(pe):
 
 def test_prax_sources_carry_the_sites():
     for off in PRAX_SITES:
-        assert re.search(r"= 0x%05X;" % off, PRAX), hex(off)
+        assert re.search(r"= 0x%05X;" % off, EDGE if off in EDGE_SITES else PRAX), hex(off)
+    for name, clean in EDGE_SITES.values():
+        assert cpp_bytes(EDGE, name) == bytes.fromhex(clean), name
     assert "kMsgNever = 0x3FFF" in PRAX
+
+
+def test_edge_scroll_calls_and_window_flag(prax_bak_path):
+    """What edgescroll_core.h takes for granted about PRACXCheckScroll (+0x5080) and PRACXGetCursorPos (+0x6490)."""
+    px = pefile.PE(str(prax_bak_path), fast_load=True)
+    get, flag = (int(re.search(name + r"\s*= 0x(\w+);", EDGE).group(1), 16) for name in ("kPx_GetCursorPos", "kPx_WindowedFlag"))
+    for site in (0x0512B, 0x055C6):
+        assert site + 5 + struct.unpack("<i", px.get_data(site + 1, 4))[0] == get, hex(site)
+    assert struct.unpack("<I", px.get_data(0x064A3 + 3, 4))[0] == PRAX_BASE + flag
+    # FALSE before the loop: no scrolling unless a right drag is on (cmp byte [+0x480DD], [+0x480DC]), else out at +0x573B
+    assert px.get_data(0x05132, 2) == bytes.fromhex("751B") and px.get_data(0x05134, 3) == bytes.fromhex("0FB615")
+    assert px.get_data(0x0514A, 1) == b"\xE9" and 0x0514F + struct.unpack("<i", px.get_data(0x0514B, 4))[0] == 0x0573B
+    # TRUE in the loop: round again
+    assert px.get_data(0x055CD, 2) == bytes.fromhex("0F85") and 0x055D3 + struct.unpack("<i", px.get_data(0x055CF, 4))[0] == 0x05216
 
 
 @pytest.mark.parametrize("which", ["clean", "live"])
@@ -307,11 +330,31 @@ def test_remaining_byte_tables_match_the_exe(pe):
 THINKER_SRC = ROOT.parent / "refs" / "thinker" / "src"
 
 
-def test_thinker_patches_stay_clear_of_our_sites():
+def test_thinker_patches_stay_clear_of_our_sites(thinker_clone):
     """Thinker patches the exe IN MEMORY at startup; a write over one of our byte sites is fatal. Every
-    write_call / write_jump / write_offset / write_bytes literal must sit outside each site's footprint."""
+    write_call / write_jump / write_offset / write_bytes literal must sit outside each site's footprint.
+
+    ONE exception since Thinker 5.6.2, and it is a design, not a tolerance: Thinker runs its own MapWin_set_center
+    and writes a jump over the engine's entry (0x46B1F0, our camera hook's site). Under the pinned build modernctl
+    hooks the entry of Thinker's function instead and leaves the engine's alone (`port_design` below; executed for
+    every caller in test_thinker_port_exec.py). Any other write there, or the jump with no port hook, fails."""
     if not THINKER_SRC.exists():
         pytest.skip("refs/thinker not present")
+    import thinker_ports as TP
+    assert not TP.port_design(0x46B1F0, "modernctl.cpp", THINKER_SRC), TP.port_design(0x46B1F0, "modernctl.cpp", THINKER_SRC)
+    # under a Thinker-owned set_center neither the engine's entry nor its two overlay sites are written
+    cam = CTL[CTL.index("CameraResult InstallCamera()"):]
+    cam = cam[:cam.index("\n}\n")]
+    a = cam.index("if (g_thinkerCenter) {")
+    assert a < cam.index("ThinkerPortHook(kPortSetCenter, &OnThinkerSetCenterCamera, nullptr)") < cam.index(
+        "} else if (!WriteBranch(kVA_SetCenter, 0xE9,")
+    assert cam.count("kVA_SetCenter,") == 1 and "!g_thinkerCenter && memcmp(At(kVA_SetCenter), kSetCenterBytes" in cam
+    sites_fn = CTL[CTL.index("g_thinkerCenter = ThinkerOwnsEngineFunction(kPortSetCenter);"):]
+    sites_fn = sites_fn[:sites_fn.index("\n}\n")]
+    a, b = sites_fn.index("if (g_thinkerCenter) {"), sites_fn.index("} else {")
+    assert a < sites_fn.index("ThinkerPortHook(kPortSetCenter, &OnThinkerSetCenterHover, &OnThinkerSetCenterLeft)") < b
+    assert b < sites_fn.index("WriteBranch(kVA_CenterClear,") < sites_fn.index("WriteBranch(kVA_CenterDest,")
+    assert CTL.count("WriteBranch(kVA_CenterClear,") == CTL.count("WriteBranch(kVA_CenterDest,") == 1
     sites = {0x46EF8A: 27, 0x46E529: 27, 0x46E36D: 11, 0x46DF0E: 9, 0x46E544: 13, 0x46E463: 14, 0x4B5D95: 5,
              0x4B5DBD: 10, 0x46B1F0: 5, 0x41A600: 5, 0x41D6A3: 5, 0x515400: 7,
              0x46D758: 10, 0x46E11F: 11, 0x46E1AF: 6, 0x46EC62: 12,   # + PickSitesOk (right-click pick, 2026-10-14)
@@ -324,7 +367,7 @@ def test_thinker_patches_stay_clear_of_our_sites():
             for lo, ln in sites.items():
                 if lo - 4 < va < lo + ln:
                     hits.append(f"{f.name}: {va:#x} inside site {lo:#x}+{ln}")
-    assert not hits, hits
+    assert hits == ["patch.cpp: 0x46b1f0 inside site 0x46b1f0+5"], hits     # the port's jump, held above
 
 
 def test_keep_view_recentres_on_the_current_centre():

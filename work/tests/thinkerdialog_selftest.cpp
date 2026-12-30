@@ -3,8 +3,33 @@
 // clock instead of a real 400 ms wait -- and drives the production loop body (thinkerdialog::Step) with synthetic
 // messages. Prints one "PASS <name>" or "FAIL <name> <detail>" line per check; exit code 0 either way (pytest reads
 // the lines).
+//
+// SOUND. A character message that is no mnemonic makes Windows play its default sound when it reaches
+// IsDialogMessage (and an Alt+letter one when it reaches DefWindowProc). This file therefore feeds key-downs and
+// key-ups only, never a character, and never hands back the characters IsDialogMessage's own TranslateMessage
+// leaves in the queue (DropQueuedCharacters). test_thinker_dialog.py holds the source to that. Behind it stands
+// MuteIsDialogMessage: Step's call goes through it, and it refuses every character whatever brought it -- one fed by
+// a later edit, or one typed at the machine while Run()'s real loop pumps -- so none reaches Windows from here.
+//
+// "template" as the one argument runs the checks that need no window and nothing else (LV_NO_WINDOW_TESTS=1).
 #include <cstdio>
+#include <cstring>
 #include <string>
+
+#include <windows.h>
+
+// The one door to IsDialogMessageW in this program (see SOUND): the header's Step, compiled below the #define, calls
+// this. A key message that is not a key-down or key-up is a character: refused, i.e. reported as handled, so Step
+// does not dispatch it either.
+static int g_refused = 0;
+static BOOL MuteIsDialogMessage(HWND dlg, MSG* m)
+{
+    const bool keyRange = m->message >= WM_KEYFIRST && m->message <= WM_KEYLAST;
+    const bool upOrDown = m->message == WM_KEYDOWN || m->message == WM_KEYUP || m->message == WM_SYSKEYDOWN || m->message == WM_SYSKEYUP;
+    if (keyRange && !upOrDown) { ++g_refused; return TRUE; }
+    return IsDialogMessageW(dlg, m);
+}
+#define IsDialogMessageW MuteIsDialogMessage
 
 #include "../../src/uimod/src/thinkerdialog.h"
 
@@ -57,6 +82,29 @@ bool Inside(const RECT& outer, const RECT& in)
 {
     return in.left >= outer.left && in.top >= outer.top && in.right <= outer.right && in.bottom <= outer.bottom;
 }
+
+// IsDialogMessage translates the key-downs it does not handle itself, so a letter's or Space's key-down leaves a
+// character message in this thread's queue. Every key message of this test is handed to Step directly, none is
+// posted: whatever sits in the queue's key range is such a leftover, and it is taken out unread.
+void DropQueuedCharacters()
+{
+    MSG p;
+    while (PeekMessageW(&p, nullptr, WM_KEYFIRST, WM_KEYLAST, PM_REMOVE)) {}
+}
+
+// The thread's key state, set by hand. IsDialogMessage takes Tab's direction from GetKeyState(VK_SHIFT), and this
+// hidden thread's key state follows the REAL keyboard: a Shift held by whoever is at the machine turned the Tab
+// step around. Put back when the object goes.
+struct KeyState {
+    BYTE saved[256];
+    bool have;
+    KeyState() : have(GetKeyboardState(saved) != 0) {}
+    ~KeyState() { Restore(); }
+    void AllUp() const { BYTE up[256] = {}; SetKeyboardState(up); }
+    void ShiftDown() const { BYTE k[256] = {}; k[VK_SHIFT] = 0x80; SetKeyboardState(k); }
+    void Restore() { if (have) SetKeyboardState(saved); }
+    bool IsRestored() const { BYTE now[256]; return have && GetKeyboardState(now) && memcmp(now, saved, 256) == 0; }
+};
 
 void Structure()
 {
@@ -194,12 +242,12 @@ void Guard()
     Check("click_after_guard_not_dropped", [&] { MSG k = Key(GetDlgItem(dlg, 100), WM_LBUTTONDOWN, 0); return !DropMessage(c, k); }());
     Check("close_box_press_after_guard_not_dropped", [&] { MSG k = Key(dlg, WM_NCLBUTTONDOWN, HTCLOSE); return !DropMessage(c, k); }());
 
-    // Esc and letters do nothing
+    // Esc and a letter's key-down do nothing. No CHARACTER is fed (the file's opening: it would sound). That a
+    // letter cannot answer rests on two checks made elsewhere: no caption carries an ampersand, so there is no
+    // mnemonic to match (Structure), and a command id that is no button's never answers (EachButton).
     m = Key(dlg, WM_KEYDOWN, VK_ESCAPE); Step(c, m);
     m = Key(dlg, WM_KEYDOWN, 'U'); Step(c, m);
-    m = Key(dlg, WM_CHAR, 'u'); Step(c, m);
-    m = Key(dlg, WM_CHAR, 'n'); Step(c, m);
-    m = Key(dlg, WM_SYSCHAR, 'd'); Step(c, m);
+    DropQueuedCharacters();
     Check("esc_and_letters_do_nothing", IsWindow(dlg) && !c.done);
     SendMessageW(dlg, WM_COMMAND, IDCANCEL, 0);                 // what Esc becomes inside IsDialogMessage
     SendMessageW(dlg, WM_COMMAND, IDOK, 0);
@@ -260,7 +308,10 @@ void EachButton()
 void Pump(Ctx& c)
 {
     MSG p;
-    for (int i = 0; i < 64 && !c.done && PeekMessageW(&p, nullptr, 0, 0, PM_REMOVE); ++i) Step(c, p);
+    for (int i = 0; i < 64 && !c.done && PeekMessageW(&p, nullptr, 0, 0, PM_REMOVE); ++i) {
+        if (p.message >= WM_KEYFIRST && p.message <= WM_KEYLAST) continue;   // a translated character: never handed back
+        Step(c, p);
+    }
 }
 
 void CloseBox()
@@ -326,8 +377,10 @@ void FocusAndKeys()
     const HWND b100 = GetDlgItem(dlg, 100), b101 = GetDlgItem(dlg, 101), b102 = GetDlgItem(dlg, 102);
     if (!SetFocus(b102) && GetFocus() != b102) {                // no focus in this session: nothing to test
         for (const char* n : { "arrow_right_wraps_last_to_first", "arrow_left_wraps_first_to_last", "tab_moves_to_the_next_button",
+                               "tab_goes_forward_when_shift_was_down_before_the_reset",
+                               "shift_tab_moves_to_the_previous_button", "thread_key_state_is_put_back",
                                "space_key_up_alone_does_nothing", "fresh_space_presses_the_focused_button" })
-            Check(n, true);
+            std::printf("SKIP %s no keyboard focus in this session\n", n);
         DestroyWindow(dlg);
         return;
     }
@@ -336,9 +389,28 @@ void FocusAndKeys()
     SetFocus(b100);
     m = Key(b100, WM_KEYDOWN, VK_LEFT); Step(c, m);
     Check("arrow_left_wraps_first_to_last", GetFocus() == b102 && !c.done);
-    SetFocus(b100);
-    m = Key(b100, WM_KEYDOWN, VK_TAB); Step(c, m);
-    Check("tab_moves_to_the_next_button", GetFocus() == b101 && !c.done);
+    {
+        KeyState keys;
+        SetFocus(b100);
+        keys.AllUp();                                           // immediately before the step: no real Shift turns it
+        m = Key(b100, WM_KEYDOWN, VK_TAB); Step(c, m);
+        Check("tab_moves_to_the_next_button", GetFocus() == b101 && !c.done);
+        // the control of that reset, in this same run: Shift down as a held key shows it, THEN the reset, then Tab
+        SetFocus(b100);
+        keys.ShiftDown();
+        const bool shiftWasDown = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+        keys.AllUp();
+        m = Key(b100, WM_KEYDOWN, VK_TAB); Step(c, m);
+        Check("tab_goes_forward_when_shift_was_down_before_the_reset", shiftWasDown && GetFocus() == b101 && !c.done);
+        // and Shift+Tab on purpose, Shift set down the same way: backwards
+        SetFocus(b101);
+        keys.ShiftDown();
+        m = Key(b101, WM_KEYDOWN, VK_TAB); Step(c, m);
+        Check("shift_tab_moves_to_the_previous_button", GetFocus() == b100 && !c.done);
+        keys.Restore();
+        Check("thread_key_state_is_put_back", keys.IsRestored());
+        SetFocus(b101);
+    }
     // a key-up whose key-down the guard swallowed (a key held through it) presses nothing
     m = Key(b101, WM_KEYUP, VK_SPACE); Step(c, m);
     Check("space_key_up_alone_does_nothing", !c.done);
@@ -372,6 +444,7 @@ void RunLoop()
     spec.title = g_title;
     spec.clock = nullptr;                                       // the real clock ...
     spec.guardMs = 0;                                           // ... and no guard: nothing here waits
+    DropQueuedCharacters();                                     // the real loop below reads this thread's queue
 
     // an answer that arrives by a SENT message from another thread must end the loop (it would wait forever for a
     // posted message otherwise: the test then dies on the caller's timeout)
@@ -432,11 +505,40 @@ void Template()
           (style & DS_SETFOREGROUND) && (style & WS_VISIBLE) && (ex & WS_EX_TOPMOST) && (style & WS_SYSMENU));
 }
 
+// Every message of the key range that is not a key-down or key-up is refused at the door, through the production loop
+// body, with no window: Step is given a context without one.
+void CharactersRefused()
+{
+    const Spec spec = MakeSpec(100);
+    Ctx c;
+    c.spec = &spec;
+    g_now = 5000;                                               // no guard (guardUntil 0): only the door can stop it
+    int fed = 0;
+    for (UINT k = WM_KEYFIRST; k <= WM_KEYLAST; ++k) {
+        if (k == WM_KEYDOWN || k == WM_KEYUP || k == WM_SYSKEYDOWN || k == WM_SYSKEYUP) continue;
+        MSG m = {};
+        m.message = k;
+        m.wParam = 'u';
+        Step(c, m);
+        ++fed;
+    }
+    Check("characters_are_refused_before_isdialogmessage", fed == 6 && g_refused == fed);
+    g_refused = 0;
+}
+
 } // namespace
 
-int main()
+int main(int argc, char** argv)
 {
+    // "template": the checks that need no window, and nothing else -- no window, no dialog, no message loop
+    const bool noWindow = argc == 2 && std::strcmp(argv[1], "template") == 0;
+    if (argc > 1 && !noWindow) {
+        std::printf("FAIL usage the one argument this takes is: template\n");
+        return 2;
+    }
     Template();
+    CharactersRefused();
+    if (noWindow) return 0;
     Structure();
     DefaultId(100, "default_update_now_when_checks_on");
     DefaultId(101, "default_not_now_when_checks_off");
@@ -444,6 +546,7 @@ int main()
     EachButton();
     CloseBox();
     FocusAndKeys();
+    Check("no_character_was_fed_to_the_dialog", g_refused == 0);    // before RunLoop: its pump also takes real typing
     RunLoop();
     return 0;
 }

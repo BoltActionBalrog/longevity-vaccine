@@ -10,7 +10,8 @@ zoom, faction -1, -1, flags, x, y, px, py) in the engine's own row order, at px 
 The glue mirrors coastclip.cpp's thunk: at the blit CALL 0x464DE3 ([esp] = dest, +0xC = y) the tile from the frame
 ([ebp+0x20/0x24]), the diamond from 0x7D3C08 and the EMULATED map (its block copied, read by the shipped Ocean), then
 BeforeBlit; at its return 0x464DE8 AfterBlit (0x464DE8 is also reached without the
-call: only after a BeforeBlit that armed). The canvas is copied to a host buffer for each step and written back.
+call: only after a BeforeBlit that armed). The emulated heap is host memory (Engine._share_heap), so the core works on
+the emulator's own canvas bytes, as the DLL does on the game's.
 
 A console with an altitude cache (MapWin_get_alt 0x46FE70 reads [console+4] + tile*12, corner byte +4+c, -1 =
 compute) gives hilly coasts; console 0 = every corner at sea level.
@@ -18,11 +19,12 @@ compute) gives hilly coasts; console 0 = every corner at sea level.
 from __future__ import annotations
 
 import ctypes
+import mmap
 import pathlib
 import random
 
 import numpy as np
-from unicorn import UC_HOOK_CODE
+from unicorn import UC_HOOK_CODE, UC_PROT_ALL
 from unicorn.x86_const import UC_X86_REG_EBP, UC_X86_REG_ECX, UC_X86_REG_EIP, UC_X86_REG_ESP
 
 import cpp_harness
@@ -85,6 +87,7 @@ class Engine:
 
     def __init__(self, exe, dll):
         self.e = e = ie.boot(str(exe), 1024, 768, popups=False)
+        self._share_heap()
         ie.Files(e)
         e.call(LOAD_TERRAIN, count=0)
         self.dll = dll
@@ -93,13 +96,25 @@ class Engine:
         dll.cc_use_shore(self.clip, self.shore)
         self.coast_pass = 0
         self.fix = False
-        self.canvas_buf = None
         self.blit_pending = False
         self.restored = self.blits = self.armed = 0
         self.water = None
         for va, cb in ((SITE_BLIT, self._pre_blit), (RET_BLIT, self._post_blit),
                        (SITE_COAST, self._pre_coast), (RET_COAST, self._post_coast), (LIFT_STORED, self._lift)):
             e.uc.hook_add(UC_HOOK_CODE, lambda uc, a, s, u, cb=cb: cb(), begin=va, end=va)
+
+    def _share_heap(self):
+        """Re-map the emulated heap (every canvas's pixels are in it) onto host memory, its bytes kept: the harness and
+        the core then read and write the very bytes the emulator draws on, with no copy out and back (a canvas is
+        megabytes, and the thunk runs at every blit and every coast quadrant). The memory is held by the Emu, so it
+        lives as long as the Uc it is mapped into."""
+        e = self.e
+        held = bytes(e.uc.mem_read(ie.HEAP, ie.HEAP_SZ))
+        e.uc.mem_unmap(ie.HEAP, ie.HEAP_SZ)
+        e.host_heap = mmap.mmap(-1, ie.HEAP_SZ)                      # page-aligned
+        self._heap = np.frombuffer(e.host_heap, np.uint8)
+        self._heap[:] = np.frombuffer(held, np.uint8)
+        e.uc.mem_map_ptr(ie.HEAP, ie.HEAP_SZ, UC_PROT_ALL, self._heap.ctypes.data)
 
     # ---------------------------------------------------------------- map / canvas
     def layout(self, land, landmarks, W, H, levels=None, territory=None, flat=True):
@@ -153,10 +168,23 @@ class Engine:
         e.uc.mem_write(bits, bytes([fillv]) * (st * abs(e.s32(b + 0x84))))
         return b
 
-    def pixels(self, b):
+    def _bits(self, b):
+        """Canvas b's pixel block, stride * height bytes, as a LIVE view of the emulator's memory (it changes when the
+        emulator or the core draws), with its stride, width and height."""
         e = self.e
         bits, w, h, st = e.r32(b + 0x54), e.s32(b + 0x80), abs(e.s32(b + 0x84)), e.s32(b + 0x4A8)
-        return np.frombuffer(bytes(e.uc.mem_read(bits, st * h)), np.uint8).reshape(h, st)[:, :w].copy()
+        off = bits - ie.HEAP
+        assert 0 <= off and off + st * h <= ie.HEAP_SZ, "a canvas whose pixels are not in the emulated heap"
+        return self._heap[off:off + st * h], st, w, h
+
+    def _live(self, b):
+        """The canvas as an (h, w) live view: for a read that is done before the emulator runs again."""
+        mem, st, w, h = self._bits(b)
+        return mem.reshape(h, st)[:, :w]
+
+    def pixels(self, b):
+        """A copy of the canvas, (h, w)."""
+        return self._live(b).copy()
 
     def alt(self, console, x, y, corner):
         """MapWin_get_alt 0x46FE70 (thiscall on the console): a corner's lift in pixels (corner 0 = the centre)."""
@@ -194,8 +222,8 @@ class Engine:
         e.w32(OMNI, (omni | 0x80) if flags & BORDERS else (omni & ~0x80))
         self.corner_over_top = self.centre_over_top = False   # a blit saw a corner / the mesh centre above the top corner
         self.blit_pending = False
-        self.water = np.zeros(self.pixels(b).shape, bool) if water else None
-        self.sea = np.zeros(self.pixels(b).shape, bool) if water else None     # last written by an OCEAN tile
+        self.water = np.zeros(self._live(b).shape, bool) if water else None
+        self.sea = np.zeros(self._live(b).shape, bool) if water else None      # last written by an OCEAN tile
         e.w32(ZNUM, num if num > 0 else 0); e.w32(ZDEN, den if num > 0 else 0)
         z = tile_size(zoom, num, den)
         if console:
@@ -215,8 +243,7 @@ class Engine:
                 e.call(GEN, args=(b, console, zoom, 0xFFFFFFFF, 0xFFFFFFFF, flags, x, y, ox + xx * 4 * z, py & 0xFFFFFFFF),
                        count=0)
                 if water:
-                    after = self.pixels(b)
-                    other = (after != before) & ~self._coast_px
+                    other = (self._live(b) != before) & ~self._coast_px
                     self.water[other] = self._ocean_tile
                     self.sea[other] = self._ocean_tile
                     self.water[self._coast_px] = True
@@ -226,28 +253,23 @@ class Engine:
     def scroll(self, b, dx, dy, shift_records=True):
         """MapWin_draw_map's scroll path: the canvas content moves by (dx, dy) (Buffer_copy_4's self-copy), the exposed
         strips are filled with 0, and -- the DLL's hook on that copy -- the shore records move with it."""
-        e = self.e
-        bits, w, h, st = e.r32(b + 0x54), e.s32(b + 0x80), abs(e.s32(b + 0x84)), e.s32(b + 0x4A8)
-        img = np.frombuffer(bytes(e.uc.mem_read(bits, st * h)), np.uint8).reshape(h, st).copy()
+        mem, st, w, h = self._bits(b)
+        img = mem.reshape(h, st)
         out = np.zeros_like(img)
         sy0, sy1 = max(0, -dy), h - max(0, dy)
         sx0, sx1 = max(0, -dx), w - max(0, dx)
         out[sy0 + dy:sy1 + dy, sx0 + dx:sx1 + dx] = img[sy0:sy1, sx0:sx1]
-        e.uc.mem_write(bits, out.tobytes())
+        img[:] = out
         if shift_records:
             self.canvas = b
-            _, p, _, _, _ = self._host()
-            self.dll.cc_shore_shift(self.shore, p, dx, dy)
+            self.dll.cc_shore_shift(self.shore, self._host()[1], dx, dy)
 
     # ---------------------------------------------------------------- the DLL's thunk, as hooks
     def _host(self):
-        e, b = self.e, self.canvas
-        bits, w, h, st = e.r32(b + 0x54), e.s32(b + 0x80), abs(e.s32(b + 0x84)), e.s32(b + 0x4A8)
-        n = st * h
-        if self.canvas_buf is None or len(self.canvas_buf) != n:
-            self.canvas_buf = (ctypes.c_uint8 * n)()
-        ctypes.memmove(self.canvas_buf, bytes(e.uc.mem_read(bits, n)), n)
-        return bits, ctypes.addressof(self.canvas_buf), st, w, h
+        """The canvas being rendered, for the core: its pixel block (a live view), that block's host address, stride,
+        width, height. What the core writes there the emulator sees."""
+        mem, st, w, h = self._bits(self.canvas)
+        return mem, mem.ctypes.data, st, w, h
 
     def _lift(self):
         e = self.e
@@ -275,7 +297,7 @@ class Engine:
         if not 3 <= n <= 8:
             return
         poly = (ctypes.c_int * (2 * n))(*[e.s32(e.r32(esp + 4) + 4 * i) for i in range(2 * n)])
-        bits, p, st, w, h = self._host()
+        _, p, st, w, h = self._host()
         q = (ctypes.c_int * 8)(*[e.s32(DIAMOND + 4 * i) for i in range(8)])
         tile = (e.s32(ebp + 0x20), e.s32(ebp + 0x24))
         if tile in self._blit_lift and self._blit_lift[tile] != e.s32(ebp - 0x40):
@@ -286,17 +308,15 @@ class Engine:
         clip = (ctypes.c_int * 4)(*[e.s32(self.canvas + 0x20 + 4 * i) for i in range(4)])
         if self.dll.cc_shore_begin(self.shore, p, st, w, h, clip, poly, n, q, qoff // 0x20, *self.map_args(),
                                    e.s32(ebp + 0x20), e.s32(ebp + 0x24)):
-            e.uc.mem_write(bits, bytes(self.canvas_buf))
             self.coast_call = (bytes(e.uc.mem_read(esp, 0x20)), e.uc.reg_read(UC_X86_REG_ECX))
             self.coast_pass = 1
 
     def _post_coast(self):       # 0x465481 is also a jump target: only after a call this render saw
         e = self.e
         if self.coast_pass == 1:
-            bits, p, st, w, h = self._host()
-            self.first_run = np.frombuffer(bytes(self.canvas_buf), np.uint8).copy()
+            mem, p, st, w, h = self._host()
+            self.first_run = mem.copy()
             self.dll.cc_shore_mid(self.shore, p, st, w, h)
-            e.uc.mem_write(bits, bytes(self.canvas_buf))
             args, ecx = self.coast_call
             esp = e.uc.reg_read(UC_X86_REG_ESP) - 0x20
             e.uc.mem_write(esp, args)
@@ -307,17 +327,16 @@ class Engine:
             return
         if self.coast_pass == 2:
             self.coast_pass = 0
-            bits, p, st, w, h = self._host()
-            second = np.frombuffer(bytes(self.canvas_buf), np.uint8)
-            diff = second != self.first_run           # only pixels the coast left alone: marker A vs B
-            if np.any(diff & ~((self.first_run == 0x00) & (second == 0xFF))):
+            second, p, st, w, h = self._host()
+            # the whole block is compared; where the runs differ may only be pixels the coast left alone: marker A vs B
+            diff = np.flatnonzero(second != self.first_run)
+            if np.any((self.first_run[diff] != 0x00) | (second[diff] != 0xFF)):
                 self.nondeterministic += 1
             self.dll.cc_shore_end(self.shore, p, st, w, h)
-            e.uc.mem_write(bits, bytes(self.canvas_buf))
             self.shore_runs += 1
             return
         if self.water is not None and getattr(self, "_coast_before", None) is not None:
-            self._coast_px |= self.pixels(self.canvas) != self._coast_before
+            self._coast_px |= self._live(self.canvas) != self._coast_before
             self._coast_before = None
 
     def map_args(self):
@@ -362,11 +381,8 @@ class Engine:
         if not self.blit_pending:
             return
         self.blit_pending = False
-        bits, p, st, w, h = self._host()
-        n = self.dll.cc_after_blit(self.clip, p, st, w, h)
-        if n:
-            self.e.uc.mem_write(bits, bytes(self.canvas_buf))
-            self.restored += n
+        _, p, st, w, h = self._host()
+        self.restored += self.dll.cc_after_blit(self.clip, p, st, w, h)
 
 
 # ---------------------------------------------------------------- scenes

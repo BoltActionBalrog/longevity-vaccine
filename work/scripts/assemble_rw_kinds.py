@@ -58,6 +58,7 @@ PINNED = {"t_rwk_boxforce": 0x4730, "t_rwk_face_blit": 0x6B40, "thunk_sprite_bil
           "t_rwk_intel_blocky": 0x231A0, "t_rw_sbarrows": 0xC980,
           "t_slide_rail_a": 0x1180, "t_slide_rail_a2": 0x3F80,   # cave_map --fit 128: 0x117F..0x1200 / 0x3F7B..0x4000 free
           "t_slide_rail_s1": 0x2020, "t_slide_rail_s2": 0x5B50,
+          "t_slide_cover_s": 0x1FC0, "t_slide_cover_h": 0x1FE0,   # 2026-12-23: cave_map --at 0x1FBD..0x2000 free
           # v17 (2026-10-11): the six other consoles' title inset + ListBox R/B inset CALL helpers (cave_map --at 0x30300 FREE .. 0x30E00)
           "t_rwk_con_title_add": 0x30300, "t_rwk_con_title_mov": 0x30320, "t_rwk_con_lbr": 0x30340,
           # v18 (2026-10-11): F5/F7 list-row helpers (cave_map --at: 0x1A924..0x1AA00 and 0x23B3F..0x23C20 FREE; the old
@@ -86,6 +87,7 @@ PINNED_END = {"t_rwk_boxforce": 0x4800, "t_rwk_face_blit": 0x6C00, "thunk_sprite
               "t_rwk_intel_portrait": 0x23130, "t_rwk_intel_title": 0x23160, "t_rwk_intel_lbr_l": 0x23180, "t_rwk_intel_lbr_r": 0x231A0,
               "t_rwk_intel_blocky": 0x231E0, "t_rw_sbarrows": 0xCA00,
               "t_slide_rail_a": 0x1200, "t_slide_rail_a2": 0x4000, "t_slide_rail_s1": 0x2090, "t_slide_rail_s2": 0x5BC0,
+              "t_slide_cover_s": 0x1FE0, "t_slide_cover_h": 0x2000,
               "t_rwk_con_title_add": 0x30320, "t_rwk_con_title_mov": 0x30340, "t_rwk_con_lbr": 0x30360,
               "t_rwk_proj_rowy": 0x1A970, "t_rwk_units_rowdiv": 0x1A9E0, "t_rwk_units_rowstep": 0x23BA0, "t_rwk_proj_rowdiv": 0x23BE0,
               "t_rw_wheel_energy": 0x12908, "t_rw_wheel_hfail": 0x1292C, "t_rw_wheel_have": 0x24110, "t_wheel_stc": 0x1293C, "t_lb_textpad": 0x28070,
@@ -1984,6 +1986,33 @@ s1done:
 """
 
 
+# 2026-12-23: the HUD strip's cover over a sliding window.  Each animation frame blits the window and then the strip's
+# picture (keyed) over it, clipped to the strip's top 57 rows -- vanilla's literal, 13 more than the 44 rows by which a
+# full-height window reaches under the strip.  Unscaled, the rows from 57 down to the window's foot stayed on top of the
+# strip (1600x1200: the base's last frame row on screen row 867 after Datalinks).  Law slide_strip_cover_h.
+def _asm_slide_cover(store: str, resume: int) -> str:
+    # eax and the flags are dead at both sites (the next instruction is the thiscall Win_flip_rect_2)
+    return f"""
+    mov     eax, dword ptr [{G:#x}]
+    cmp     eax, 16
+    jge     scaled
+    mov     al, 16
+scaled:
+    imul    eax, eax, 57
+    sar     eax, 4
+    mov     dword ptr [{store}], eax
+    jmp     {resume:#x}
+"""
+
+
+def asm_slide_cover_s() -> str:     # @0x45D5D7 7B (slide_show): clip rect bottom [ebp-0x40]
+    return _asm_slide_cover("ebp-0x40", 0x45D5DE)
+
+
+def asm_slide_cover_h() -> str:     # @0x45DB72 7B (slide_hide): clip rect bottom [ebp-0x3C]
+    return _asm_slide_cover("ebp-0x3C", 0x45DB79)
+
+
 def asm_slide_rail_s2() -> str:     # @0x45D87A 20B: esi = max(esi,A) - T; edx = T; eax = [ebp-0x2C]; ecx = L   (right outer strip)
     return f"""
     mov     eax, dword ptr [ebp-0x24]
@@ -2575,6 +2604,7 @@ THUNKS = [
     # slide-window outer rail row (report-wide; pinned 0x2020)
     ("t_slide_rail_a", asm_slide_rail_a), ("t_slide_rail_a2", asm_slide_rail_a2),
     ("t_slide_rail_s1", asm_slide_rail_s1), ("t_slide_rail_s2", asm_slide_rail_s2),
+    ("t_slide_cover_s", asm_slide_cover_s), ("t_slide_cover_h", asm_slide_cover_h),
     # console list bar arrows for btn_gate_pre v7 (pinned 0x231C0)
     ("t_rw_sbarrows", asm_rw_sbarrows),
     # v17 (2026-10-11): the six other consoles' title inset + ListBox R/B inset (pinned 0x30300..)
@@ -2614,6 +2644,8 @@ def add_sites(add, redirect, detour):
     detour("slide_hide.outer_rail_row", K, "slide_hide", 0x45DA07, 33, "t_slide_rail_a2", "the close animation's copy of the outer rail row (same law; else the pillars jump to the window top when the close slide starts)")
     detour("slide_show.outer_left_settled", K, "slide_show", 0x45D7FD, 17, "t_slide_rail_s1", "settled left outer strip: v = max(slide_y, A) - T ceil-descaled for the railscale shim (law slide_rail_settled_v)")
     detour("slide_show.outer_right_settled", K, "slide_show", 0x45D87A, 20, "t_slide_rail_s2", "settled right outer strip: v = max(slide_y, A) - T ceil-descaled for the railscale shim (law slide_rail_settled_v)")
+    detour("slide_show.strip_cover", K, "slide_show", 0x45D5D7, 7, "t_slide_cover_s", "open slide: the HUD strip covers the sliding window on its top fl(57g/16) rows (vanilla 57; law slide_strip_cover_h)")
+    detour("slide_hide.strip_cover", K, "slide_hide", 0x45DB72, 7, "t_slide_cover_h", "close slide: same cover height (law slide_strip_cover_h)")
     detour("ReportIf_activate.govsplit_w", K, "ReportIf_activate", 0x4A478D, 6, "t_rwk_gov_split1", "v2: GOVERNOR rect = t_rw_tabpair(left) (law rw_tab_pair), resume 0x4A47B0")
     detour("ReportIf_activate.govsplit_x", K, "ReportIf_activate", 0x4A484F, 8, "t_rwk_gov_split2", "v2: BEST BASES rect = t_rw_tabpair(right) (law rw_tab_pair), resume 0x4A486B")
     detour("ReportIf_console_ops.tabbox_w", K, "ReportIf_console_ops", 0x4A90DD, 9, "t_rwk_ops_w", "GOVERNOR|BEST BASES tab box + list box w = W - 2*s(6) (law rw_console_inset_w; was W - s(0xC))")

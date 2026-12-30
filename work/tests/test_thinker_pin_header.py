@@ -7,8 +7,10 @@ which thinker_resolve.py writes from the official DLL and its release source. Th
 
   * the header is exactly what the pinned table gives (and test_thinker_resolve.py: regenerating the table, and
     then the header, from the official DLL reproduces both checked-in files);
-  * the values the C++ now compiles equal the hand-found pin byte for byte (work\tests\thinker_pin_truth.json,
-    parsed from the last commit whose sources still held the offsets as hand-copied literals);
+  * the values the C++ now compiles equal the pin's fixture entry byte for byte (work\tests\thinker_pin_truth.json):
+    for 5.5 and 5.6 parsed from the last commit whose sources still held the offsets as hand-copied literals, an
+    independent copy; for a pin born from the resolver (5.6.1 on) parsed from its reviewed pin commit, a record of
+    what was reviewed (work\thinker-repin\README.md step 6) that holds later edits to it;
   * the naked stubs' frame operands and replayed instructions -- code, never generated -- equal the table;
   * no thinker.dll offset of uimod's own in the Thinker half; and no table offset in any uimod source (comments included: a number in a
     comment goes stale on a re-pin); in the Thinker half and the headers it includes, no number in thinker.dll's address range in the Thinker half's code or the
@@ -43,7 +45,7 @@ import thinker_pin_src as PS  # noqa: E402
 import os  # noqa: E402
 
 SRC = ROOT / "src" / "uimod" / "src"
-HALF = ("thinkeraivis.cpp", "thinkertext.cpp")
+HALF = ("thinkeraivis.cpp", "thinkertext.cpp", "thinkerport.cpp")   # thinkerport.cpp: Thinker's own ports (5.6.2 on)
 PIN = "v" + V.THINKER_SUPPORTED_VERSION
 
 
@@ -161,33 +163,40 @@ def test_the_header_is_what_the_pinned_table_gives(doc):
 
 def test_the_table_is_the_runtime_pins(doc):
     """The header's table belongs to the build version.h / version.py pin, by its own resolver run (no inherited
-    rulings), and to the DLL the hand-found fixture was measured on."""
+    rulings), and to the DLL the fixture entry and the resolver's rulings name."""
     b = doc["build"]
     fx = PT.load_fixture()["builds"][PIN]
     assert b["version"] == V.THINKER_SUPPORTED_VERSION and b["rulings"] == PIN and not b["rulings_inherited"]
     assert int(b["stamp"], 16) == V.THINKER_SUPPORTED_STAMP and int(b["size_of_image"], 16) == V.THINKER_SUPPORTED_IMAGE_SIZE
-    assert b["md5"] == fx["md5"]
+    assert b["md5"] == fx["md5"] == R.RULINGS[PIN]["md5"] == PT.BUILDS[PIN]["md5"]
+    assert R.LATEST_PIN == PIN, "a new build inherits the current pin's rulings by default"
     h = H.HEADER.read_text(encoding="utf-8")
     assert f"UIMOD_THINKER_SUPPORTED_STAMP == 0x{V.THINKER_SUPPORTED_STAMP:X}u" in h     # and the compiler holds it
     assert f"UIMOD_THINKER_SUPPORTED_IMAGE_SIZE == 0x{V.THINKER_SUPPORTED_IMAGE_SIZE:X}u" in h
 
 
-def test_the_compiled_values_equal_the_hand_found_pin_byte_for_byte():
-    """What uimod now compiles (thinker_pin.h's values, the stubs' code) equals the pin that was found and checked by
-    hand -- every offset, length, byte, witness and row -- with no tolerance: replays compared as written."""
+def test_the_compiled_values_equal_the_pins_fixture_entry_byte_for_byte():
+    """What uimod now compiles (thinker_pin.h's values, the stubs' code) equals the pin's fixture entry -- every
+    offset, length, byte, witness and row -- with no tolerance: replays compared as written. For a hand-found pin
+    (5.5, 5.6) the entry is an independent copy; for a resolver-born one it is the reviewed pin commit's own values."""
     fx = PT.load_fixture()["builds"][PIN]
     assert PT.parse_tree(ROOT) == fx["table"]
 
 
-def test_the_ground_truth_is_the_hand_copied_pin():
-    """The fixture's 5.6 entry was parsed from a commit whose sources still held the offsets as literals (not from
-    this header), so the equality above compares two independent copies."""
-    ref = PT.load_fixture()["builds"][PIN]["ref"]
+@pytest.mark.parametrize("build", sorted(PT.REFS))
+def test_each_fixture_entry_is_what_its_ref_says_it_is(build):
+    """A hand-found build's entry (5.5, 5.6) was parsed from a commit whose sources still held the offsets as literals
+    (not from this header), so for those the comparisons with the resolver are between two independent copies. A
+    later build's ref is its resolver-born pin commit: it reads thinker_pin.h, and its entry is a record."""
+    ref = PT.load_fixture()["builds"][build]["ref"]
     r = subprocess.run(["git", "-C", str(ROOT), "show", f"{ref}:src/uimod/src/thinkeraivis.cpp"], capture_output=True,
                        text=True, encoding="utf-8")
     if r.returncode != 0:
         _skip(f"git history without {ref} (an exported tree)")
-    assert '#include "thinker_pin.h"' not in r.stdout and "constexpr uint32_t kAtWar = 0x" in r.stdout
+    if build in PT.HAND_PINNED:
+        assert '#include "thinker_pin.h"' not in r.stdout and "constexpr uint32_t kAtWar = 0x" in r.stdout
+    else:
+        assert '#include "thinker_pin.h"' in r.stdout and "constexpr uint32_t kAtWar = 0x" not in r.stdout
 
 
 def test_the_stub_code_equals_the_table(doc):
@@ -202,10 +211,47 @@ def test_the_stub_code_equals_the_table(doc):
         assert got == tab[k], k
 
 
+ROUTE_STUBS = ("PathFindOcc1", "PathFindOcc2", "PathMoveOcc")
+
+
+def _tile_registers(src: str, stub: str) -> dict[str, str]:
+    """The register each of a route stub's three uses of the tile names: its own unit-bit test, the argument it passes
+    to PathTileHiddenT, and the replayed instructions (every other read of the tile's items included)."""
+    m = re.search(rf"__declspec\(naked\) void Stub{stub}T\(\)\s*\{{\s*__asm\s*\{{(.*?)\}}\s*\}}", src, re.S)
+    lines = [re.sub(r"\s+", " ", ln.split("//")[0]).strip() for ln in m.group(1).splitlines()]
+    lines = [ln for ln in lines if ln]
+    test = re.fullmatch(r"test byte ptr \[(e[a-z]{2}) \+ 8\], [23]", lines[0])
+    push = re.fullmatch(r"push (e[a-z]{2})", lines[lines.index("call PathTileHiddenT") - 1])
+    rest = {r for ln in lines[1:] for r in re.findall(r"\[(e[a-z]{2}) \+ 8\]", ln)}
+    assert test and push and len(rest) == 1, (stub, lines)
+    return {"the leading test": test.group(1), "the pushed argument": push.group(1), "the replay": rest.pop()}
+
+
+@pytest.mark.parametrize("stub", ROUTE_STUBS)
+def test_a_route_stub_names_the_tables_tile_register_everywhere(doc, stub):
+    """The tile's register is in three places of each occupancy stub; the table's replay key names it. A re-pin that
+    updates only the replayed instruction leaves a stub that tests, or passes on, another register."""
+    want = re.search(r"\[(e[a-z]{2})\+8\]", doc["table"][f"aivis.replay.k{stub}Site"]).group(1)
+    src = (SRC / "thinkeraivis.cpp").read_text(encoding="utf-8")
+    assert _tile_registers(src, stub) == dict.fromkeys(("the leading test", "the pushed argument", "the replay"), want)
+    # and each place alone is noticed: another register there, the other two as they are
+    body = src[src.index(f"void Stub{stub}T()"):]
+    body = body[:body.index("\n}\n")]
+    items = [m.start() for m in re.finditer(rf"\[{want} \+ 8\]", body)]
+    push = re.search(rf"push  {want}\n\s*call  PathTileHiddenT", body).start() + len("push  ")
+    for at in (items[0] + 1, push, items[-1] + 1):
+        bad = src.replace(body, body[:at] + "esi" + body[at + 3:])
+        try:
+            got = set(_tile_registers(bad, stub).values())
+        except AssertionError:
+            continue                                         # (the replay's reads disagree among themselves)
+        assert got == {want, "esi"}
+
+
 # ---- the guard: no thinker.dll offset of uimod's own ---------------------------------------------------------------
 def test_no_table_offset_anywhere_outside_the_header(compiled):
     vals = _offsets(compiled)
-    assert len(vals) > 80
+    assert len(vals) > 70
     hits = []
     for f in _uimod_sources():
         for i, ln in enumerate(_joined(_text(f)).splitlines(), 1):
@@ -258,32 +304,47 @@ def _balanced_args(code: str, fname: str) -> list[str]:
     return out
 
 
-def _length_violations(aivis: str, text: str) -> list[str]:
+def _length_violations(aivis: str, text: str, port: str) -> list[str]:
     """Every way the halves (their source text) spell a thinker.dll length, offset or byte check of their own."""
     h = PS.header_ns("aivis")
     names = set(re.findall(r"^(?:constexpr|const) \w+ (k\w+)", h, re.M))
-    hnames = names | set(re.findall(r"^(?:constexpr|const) \w+ (k\w+)", PS.header_ns("text"), re.M))
-    code, t = _code(_joined(aivis)), _code(_joined(text))
+    hnames = names | set(re.findall(r"^(?:constexpr|const) \w+ (k\w+)", PS.header_ns("text"), re.M)) | \
+        set(re.findall(r"^(?:constexpr|const) \w+ (k\w+)", PS.header_ns("ports"), re.M))
+    code, t, p = _code(_joined(aivis)), _code(_joined(text)), _code(_joined(port))
     bad = []
     # byte checks: BytesAtT takes one named witness, never a literal or a Witness built here
     calls = _balanced_args(code, "BytesAtT")
     if not calls:
         bad.append("thinkeraivis.cpp: no BytesAtT call")
     bad += [f"thinkeraivis.cpp: BytesAtT({c})" for c in calls if c.strip() not in names and c.strip() != "const Witness& w"]
-    for label, c in (("thinkeraivis.cpp", code), ("thinkertext.cpp", t)):
+    for label, c in (("thinkeraivis.cpp", code), ("thinkertext.cpp", t), ("thinkerport.cpp", p)):
         if re.search(r"\bWitness\s*[({]", c):
             bad.append(f"{label}: a Witness built in the C++ (the header's are the only ones)")
     # entry detours and mid-function jmps: their lengths are the table's
     lens = re.findall(r"DetourEntryN\(\s*g_base\s*\+\s*(\w+)\s*,\s*(\w+)\s*,", code)
     jmps = re.findall(r"siteJmp\(\s*(\w+)\s*,\s*(\w+)\s*,", code)
     slots = re.findall(r"DetourSlot\(\s*(\w+)\s*,\s*(\w+)\s*,\s*sizeof (\w+)\s*,", code)
-    if (len(lens), len(jmps), len(slots)) != (5, 2, 4):
+    # (one mid-function jmp since 5.6.1: the nerve gate left with fix 3; 5.6.2 adds the route-finder's Path_zoc_path
+    # detour and its three occupancy stubs, and brings the nerve gate back with fix 3, owner 2026-12-23; and the
+    # single-player attack flags' mod_enemy_veh detour, owner 2026-12-24)
+    if (len(lens), len(jmps), len(slots)) != (7, 5, 4):
         bad.append(f"thinkeraivis.cpp: detours {lens} jmps {jmps} slots {slots}")
     bad += [f"thinkeraivis.cpp: length {n} of {site}" for site, n in lens + jmps
             if not (site in names and n in names and n.endswith("Len"))]
     bad += [f"thinkeraivis.cpp: DetourSlot({site}, {head})" for site, head, head2 in slots
             if not (site in names and head == head2 and head in names)]
-    for label, c in (("thinkeraivis.cpp", code), ("thinkertext.cpp", t)):
+    # thinkerport.cpp: each port's displaced bytes are a header array and their length is its sizeof, in ONE table
+    # (kPorts); the entry detour compares, copies and overwrites exactly that many
+    heads = re.findall(r"\{\s*kVA_\w+\s*,\s*(k\w+)\s*,\s*(k\w+)\s*,\s*sizeof (k\w+)\s*,", p)
+    pnames = set(re.findall(r"^(?:constexpr|const) \w+ (k\w+)", PS.header_ns("ports"), re.M))
+    if len(heads) != 3:
+        bad.append(f"thinkerport.cpp: kPorts rows {heads}")
+    bad += [f"thinkerport.cpp: port row ({off}, {head}, sizeof {head2})" for off, head, head2 in heads
+            if not (off in pnames and head in pnames and head == head2 == off + "Head")]
+    for use in ("memcmp(fn, p.head, p.n)", "memcpy(tramp, fn, p.n)", "WriteCode(fn, patch, p.n)"):
+        if _joined(p).count(use) != 1:
+            bad.append(f"thinkerport.cpp: `{use}` not found once (the detour's compare / copy / write of the head)")
+    for label, c in (("thinkeraivis.cpp", code), ("thinkertext.cpp", t), ("thinkerport.cpp", p)):
         # a compare / copy / write of thinker.dll bytes: as long as a header array (sizeof), a header length, a
         # parameter -- or a dword (4) / the 5-byte call; never another literal length, never bytes spelled in a string
         for fn in ("memcmp", "memcpy", "WriteCode", "WriteData"):
@@ -321,11 +382,13 @@ def _length_violations(aivis: str, text: str) -> list[str]:
 
 #: The named numeric constants the Thinker half declares itself (reviewed 2026-11-28: none is a thinker.dll offset,
 #: length or byte; engine VAs `kVA_*` >= 0x400000 are allowed besides). A new one fails until it is reviewed here.
+#: (kTableOffsetX / kTableOffsetY left with the counter-battery call's wrapper, owner 2026-12-05.)
 HALF_CONSTANTS = {
-    "thinkeraivis.cpp": {"kStamp", "kSizeOfImage", "kVehSize", "kTableOffsetX", "kTableOffsetY", "kNumResynchCalls", "kOff",
-                         "kStubs"},
+    "thinkeraivis.cpp": {"kStamp", "kSizeOfImage", "kVehSize", "kNumResynchCalls", "kOff", "kStubs"},
     "thinkertext.cpp": {"kStamp", "kSizeOfImage", "kBaseCanvasNativeW", "kVersionLabel", "kLabelX",
                         "kLabelBottomMargin", "kStrBufLen"},
+    # (reviewed 2026-12-20: the hook pairs a port takes and the pending calls it tracks; neither is a place in thinker.dll)
+    "thinkerport.cpp": {"kStamp", "kSizeOfImage", "kMaxHooks", "kMaxFrames"},
 }
 
 
@@ -344,8 +407,7 @@ def test_no_new_named_constant_in_the_halves(name):
 
 
 def test_every_check_and_length_in_the_thinker_half_is_a_header_name():
-    bad = _length_violations((SRC / "thinkeraivis.cpp").read_text(encoding="utf-8"),
-                             (SRC / "thinkertext.cpp").read_text(encoding="utf-8"))
+    bad = _length_violations(*((SRC / n).read_text(encoding="utf-8") for n in HALF))
     assert not bad, "\n".join(bad)
 
 
@@ -384,18 +446,26 @@ RELATIVE = {
     "suffixed": ("thinkeraivis.cpp", "    memcpy(&immS, s + kModZocSeaImm, 4);", "    memcpy(&immS, s + 5u, 4); (void)kModZocSeaImm;"),
     "named_delta": ("thinkeraivis.cpp", "    memcpy(&immS, s + kModZocSeaImm, 4);",
                     "    constexpr size_t kSeaImmAt = 5;\n    memcpy(&immS, s + kSeaImmAt, 4); (void)kModZocSeaImm;"),
-    "char_literal": ("thinkeraivis.cpp", "        g_tNerveJoin = g_base + kNerveJoin;",
-                     "        g_tNerveJoin = g_base + kNerveSite + '\\x50'; (void)kNerveJoin;"),
+    "char_literal": ("thinkeraivis.cpp", "        g_tAskCancel = g_base + kAskCancel;",
+                     "        g_tAskCancel = g_base + kAskSite + '\\x50'; (void)kAskCancel;"),
     "string_prologue": ("thinkeraivis.cpp", "memcmp(g_base + kOrderVeh, kOrderVehPrologue, sizeof kOrderVehPrologue)",
                         'memcmp(g_base + kOrderVeh, "\\x55\\xB8\\x3C\\x54\\x00\\x00", sizeof kOrderVehPrologue)'),
-    "built_witness": ("thinkeraivis.cpp", "BytesAtT(kWNerveJoinNext)",
-                      'BytesAtT((Witness{ kNerveJoin + 5, "8B 10 8B 85 44 FF FF FF" })) && sizeof(BytesAtT(kWNerveJoinNext))'),
+    "built_witness": ("thinkeraivis.cpp", "BytesAtT(kWAskCancel)",
+                      'BytesAtT((Witness{ kAskCancel + 5, "5E 5F 5D 8D 61 FC C3" })) && sizeof(BytesAtT(kWAskCancel))'),
     "suffixed_length": ("thinkeraivis.cpp", "memcmp(g_base + kThinkerAirdrop, kThinkerAirdropPrologue, sizeof kThinkerAirdropPrologue)",
                         "memcmp(g_base + kThinkerAirdrop, kThinkerAirdropPrologue, 8u)"),
     # round 6: a dead local keeps the header name "used" beside a private named delta
     "dead_local": ("thinkeraivis.cpp", "    memcpy(&immA, a + kModZocAnyImm, 4);",
                    "    const size_t anyImm = kModZocAnyImm; (void)anyImm;\n    const size_t anyAt = 2;\n"
                    "    memcpy(&immA, a + anyAt, 4);"),
+    # thinkerport.cpp (5.6.2): a private head length, a head of another port, a pointer beside the header's
+    "port_literal_length": ("thinkerport.cpp", "memcmp(fn, p.head, p.n)", "memcmp(fn, p.head, 6)"),
+    "port_other_head": ("thinkerport.cpp", "kVehTurn,   kVehTurnHead,   sizeof kVehTurnHead,",
+                        "kVehTurn,   kHumanTurnHead, sizeof kHumanTurnHead,"),
+    "port_short_copy": ("thinkerport.cpp", "    memcpy(tramp, fn, p.n);", "    memcpy(tramp, fn, 5);"),
+    "port_pointer_delta": ("thinkerport.cpp", "reinterpret_cast<uintptr_t*>(g_base + kSlideHidePtr)",
+                           "reinterpret_cast<uintptr_t*>(g_base + kSlideShowPtr - 4)"),
+    "port_private_place": ("thinkerport.cpp", "g_base + kBaseWinOnStatus)", "g_base + 0x13D00)"),
 }
 
 
@@ -405,7 +475,7 @@ def test_a_private_length_offset_or_byte_check_is_refused(case):
     srcs = {n: (SRC / n).read_text(encoding="utf-8").replace("\r\n", "\n") for n in HALF}
     assert srcs[f].count(old) == 1, case
     srcs[f] = srcs[f].replace(old, new)
-    found = _length_violations(srcs["thinkeraivis.cpp"], srcs["thinkertext.cpp"]) + _unused(f, srcs[f])
+    found = _length_violations(*(srcs[n] for n in HALF)) + _unused(f, srcs[f])
     assert found, f"{case}: the guard accepts it"
 
 
@@ -413,7 +483,7 @@ def test_no_header_name_is_redefined():
     """A header name means the header's value: no macro of that name anywhere in uimod's sources (a header included
     after thinker_pin.h would override it), and no declaration of it in the Thinker half (a local would shadow it)."""
     names = set()
-    for ns in ("aivis", "text"):
+    for ns in PS.NS.values():
         names |= set(re.findall(r"^(?:constexpr|const) \w+ (k\w+)", PS.header_ns(ns), re.M))
     hits = []
     for f in _uimod_sources():   # (comments removed first: `/**/ #define x` is still a directive)
@@ -464,9 +534,10 @@ def _include_closure(f: Path) -> set[Path]:
     return seen
 
 
-def test_the_fixture_is_the_hand_pinned_commits():
-    """thinker_pin_truth.json is what thinker_pin_truth.parse_ref reads from each build's ref (two independent copies:
-    the hand-copied literals there, the generated header here)."""
+def test_the_fixture_is_the_pinned_commits():
+    """thinker_pin_truth.json is what thinker_pin_truth.parse_ref reads from each build's ref (for 5.5 and 5.6 two
+    independent copies: the hand-copied literals there, the generated header here; for a later build the header as its
+    reviewed pin commit had it)."""
     fx = PT.load_fixture()
     for b, e in fx["builds"].items():
         if subprocess.run(["git", "-C", str(ROOT), "cat-file", "-e", e["ref"]], capture_output=True).returncode:

@@ -5,6 +5,11 @@ MoveMode := 1 for a single-player resumed turn with a pending unit before replay
 own Console_set_move(1) path runs (the base game resumed a game saved in view mode half-selected).
 (b) Console_veh_turn's entry (0x513B90, 6 B of a plain prologue) syncs StatusWin's info tile to the unit.
 The bytes the source expects must be the pristine ones and both sites must be clear of patches.yaml.
+
+Thinker 5.6.2 (2026-12-20) runs its OWN Console_veh_turn and Console_human_turn: it writes a jump over each engine
+entry and calls its copies directly, so (b)'s entry holds Thinker's jump and (a) sits in code nothing runs. Under the
+pinned build both rules are applied at the entry of Thinker's functions instead (thinkerport.cpp); the engine sites
+stay for the game without Thinker. `test_sites_clear_of_thinker` holds that design.
 """
 from __future__ import annotations
 
@@ -21,6 +26,9 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import pefile  # noqa: E402
 
 import config  # noqa: E402
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import thinker_ports as TP  # noqa: E402
 
 BAK = config.terranx_bak(required=False)
 pytestmark = pytest.mark.skipif(not BAK or not pathlib.Path(BAK).exists(), reason="pristine exe not available")
@@ -91,14 +99,34 @@ def test_exe_sites_clear_of_the_patcher(loaded):
                 assert hi <= site or lo >= end, s.get("id")
 
 
-def test_sites_clear_of_thinker(need_local):
-    """Thinker's in-memory patches (refs/thinker/src/patch.cpp) must not touch either displaced instruction."""
-    src = need_local(ROOT.parent / "refs" / "thinker" / "src" / "patch.cpp", "the Thinker clone (refs/thinker)").read_text(
-        encoding="utf-8", errors="replace")
-    for m in re.finditer(r"0x([0-9A-Fa-f]{6})", src):
-        va = int(m.group(1), 16)
-        for site, end in SITES:
-            assert not (site - 5 < va < end), f"Thinker touches {va:#x} next to site {site:#x}"
+def test_sites_clear_of_thinker(need_local, thinker_clone):
+    """Thinker's in-memory patches against the two displaced instructions and the two functions that hold them.
+
+    The ONE address Thinker's patch.cpp may name next to a site is Console_veh_turn's entry, and only as the jump to
+    its own function; nothing may touch (a)'s instruction. Both functions are Thinker's own since 5.6.2, so both
+    rules must be the port's: `port_design` (the entry's one write is that jump, thinkerport.cpp hooks the function
+    it leads to, hudsync.cpp registers on it, and the hook is executed for every caller). And hudsync.cpp must not
+    write either engine site when Thinker owns the function: (b)'s entry holds Thinker's jump, (a) is never run."""
+    src = need_local(ROOT.parent / "refs" / "thinker" / "src" / "patch.cpp", "the Thinker clone (refs/thinker)")
+    text = re.sub(r"//[^\n]*", "", src.read_text(encoding="utf-8", errors="replace"))
+    near = sorted({int(m.group(1), 16) for m in re.finditer(r"0x([0-9A-Fa-f]{6})\b", text)
+                   for site, end in SITES if site - 5 < int(m.group(1), 16) < end})
+    assert near == [0x513B90], [hex(v) for v in near]
+    for va in (0x513B90, 0x514050):                          # (b)'s function, (a)'s function
+        assert not TP.port_design(va, "hudsync.cpp", src.parent), TP.port_design(va, "hudsync.cpp", src.parent)
+    inst = FIX[FIX.index("void InstallHudSync()"):]
+    inst = inst[:inst.index("\n}\n")]
+    veh = inst.index("if (ThinkerOwnsEngineFunction(kPortVehTurn)) {")
+    human = inst.index("if (ThinkerOwnsEngineFunction(kPortHumanTurn)) {")
+    # each Thinker branch ends before the engine site of its rule is compared or written
+    assert veh < inst.index("ThinkerPortHook(kPortVehTurn, &OnThinkerVehTurn, nullptr)") < inst.index("kVehTurnPro", veh)
+    assert human < inst.index("ThinkerPortHook(kPortHumanTurn, &OnThinkerHumanTurn, nullptr)") < inst.index(
+        "return;", human) < inst.index("kHtExpect", human)
+    # the rule applied at the port's entry is the stub's own: the same four cells, the same write
+    on = FIX[FIX.index("int __cdecl OnThinkerHumanTurn(void* console, int*)"):]
+    on = on[:on.index("\n}\n")]
+    for cell in ("kVA_ControlTurnMove", "kVA_Multiplayer", "kVA_GameState", "kConVehId", "kVA_MoveMode"):
+        assert cell in on, cell
 
 
 def test_wired_in():

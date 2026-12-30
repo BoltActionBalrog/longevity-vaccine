@@ -18,8 +18,10 @@ W4B scaled the brackets' s(7) outset but left the inset at 1: the ring stayed 1 
    allocation failed), the paint writes nothing outside it -- the four header frames (bbox > 64 KB) draw natively,
    the two brackets keep the snapshot path; a mutant without the bound overruns.
 
-Cost: each painted resolution boots the image once with its art (~5..15 s); four resolutions + the 4K bound fixture
-split across xdist workers (one per test).  They are the only end-to-end proof of the ring's pixels and the bound.
+Cost: each painted resolution boots the image once with its art (~5..15 s): three resolutions, one test each, and 4K
+on the bound fixture's rig (its ring is painted and checked there before the plane is shrunk; the two bound tests
+are one xdist unit, so 4K boots once), split across xdist workers.  They are the only end-to-end proof of the ring's
+pixels and the bound.
 """
 from __future__ import annotations
 
@@ -102,7 +104,8 @@ def test_mutant_vanilla_inset_fails(rig, g):
 
 
 # ============================================================================== 3. painted, with the art
-RES = {"1024x768": (1024, 768), "1600x1200": (1600, 1200), "1920x1080": (1920, 1080), "3840x2160": (3840, 2160)}
+# (3840x2160 is painted on section 4's rig: test_bound_on_the_real_image)
+RES = {"1024x768": (1024, 768), "1600x1200": (1600, 1200), "1920x1080": (1920, 1080)}
 
 
 def _check_ring(rec, g):
@@ -135,15 +138,22 @@ def test_ring_painted(res, baked_exe, bak_path):
 
 
 # ============================================================================== 4. the bound, painted at 4K
+ON_RIG4K = pytest.mark.xdist_group("rw_tech_ring_4k")     # one xdist unit: the 4K tests share the module's one rig
+
+
 @pytest.fixture(scope="module")
 def rig4k(baked_exe):
     import rw_ring_emu as RE
     return RE.PaintRig(str(baked_exe), 3840, 2160, RE.symtab())
 
 
+@ON_RIG4K
 def test_bound_on_the_real_image(rig4k):
     r = rig4k
     assert r.g == 40
+    rec = r.paint()                                        # section 3 at 3840x2160 (K 2), on t_rw_init_leave's own
+    assert rec.get("left")                                 # 4 MB plane: the first paint of this rig
+    _check_ring(rec, r.g)
     r.plane(0x10000, 0x10000)                              # the 64 KB fallback plane, t_dl_snapchk's own record
     rec = r.paint()
     assert r.guard_writes == []
@@ -157,6 +167,7 @@ def test_bound_on_the_real_image(rig4k):
     _check_ring(rec, 40)                                   # the ring is untouched by the fallback
 
 
+@ON_RIG4K
 def test_bound_mutant_overruns(rig4k):
     """Kill check: the same paint with the bound disabled (cap forced huge) writes past the 64 KB plane."""
     rig4k.plane(0x10000, 0x7FFFFFFF)

@@ -649,11 +649,13 @@ def test_an_edited_file_is_refused_by_patch_and_restore(tmp_path, name: str, edi
 
 # ---------------------------------------------------------------- the real files (read only)
 
-def test_the_thinker_workspace_copies_patch_cleanly() -> None:
-    """Thinker 5.5's smac_mod\\ files (its SMAC-only mode) keep the stock blocks: the same patch applies."""
-    folder = pathlib.Path(r"D:\SmacxThinker\game\smac_mod")
+@pytest.mark.parametrize("release", ["v5.5", "v5.6"])
+def test_the_thinker_release_copies_patch_cleanly(release) -> None:
+    """Thinker's smac_mod\\ files (its SMAC-only mode) keep the stock blocks: the same patch applies. Read from the
+    extracted official release (refs\\thinker-release\\<version>, see the README)."""
+    folder = pathlib.Path(__file__).resolve().parents[2] / "refs" / "thinker-release" / release / "smac_mod"
     if not folder.is_dir():
-        pytest.skip("Thinker workspace not present")
+        pytest.skip(f"the extracted Thinker {release} release is not at {folder.parent}")
     for name, spec in ph.FILES.items():
         data = (folder / name).read_bytes()
         if ph.marker_of(data, spec) is not None:

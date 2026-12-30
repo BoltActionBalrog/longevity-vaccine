@@ -166,6 +166,53 @@ def test_manifest_section_round_trips():
     assert (meta["stamp"], meta["image_size"]) == (td.PIN_DLL_STAMP, td.PIN_DLL_IMAGE_SIZE)
 
 
+# The release gate's own heading grammar (release_all.check_changelog, which is not in the public tree):
+# `## 1.0.3`, `## v1.0.3 -- date`, `## [1.0.3] - date`, `## Version 1.0.3`; never a ### sub-heading.
+_RELEASE_HEADING = re.compile(r"^##\s+(?:version\s+)?\[?v?(\d+\.\d+\.\d+)\]?(?![.\-\w])", re.I)
+
+
+def _changelog_releases(text: str) -> set:
+    """Every version a `## ` heading (outside code fences) names; a `## ` heading that names none fails,
+    so a heading the grammar would miss cannot hide a release. `## Unreleased` is allowed between releases."""
+    found, fenced = set(), False
+    for line in text.splitlines():
+        if line.strip().startswith("```"):
+            fenced = not fenced
+        elif not fenced and re.match(r"^##\s", line):
+            m = _RELEASE_HEADING.match(line.strip())
+            if m:
+                found.add(m.group(1))
+            else:
+                assert re.match(r"^##\s+\[?unreleased\]?", line.strip(), re.I), f"unparsed changelog heading: {line!r}"
+    return found
+
+
+def test_changelog_release_headings_parse_in_every_shipped_form():
+    text = "## 1.0.4\n## v1.0.3 -- d\n## [1.0.2] - d\n## Version 1.0.1\n### 9.9.9\n```\n## 8.8.8\n```\n## 1.0.0 -- d\n"
+    assert _changelog_releases(text) == {"1.0.0", "1.0.1", "1.0.2", "1.0.3", "1.0.4"}
+    with pytest.raises(AssertionError, match="unparsed"):
+        _changelog_releases("## 1.0.3.1\n")
+
+
+def test_every_shipped_release_has_its_thinker_pin_recorded():
+    # thinker_pins.json is appended by hand; 1.0.3 (pinned to 5.6.0) once went missing. Every release the
+    # changelog lists above 1.0.0 and below the current version must carry its pin into the next manifest's
+    # release_pins. 1.0.0 is left out (owner's ruling, 2026-12-28): its build carried no pin id (it pinned the 5.5.0
+    # binary by stamp and image size only), and its installer never worked under Thinker, so no 1.0.0 base has a
+    # Thinker setup for a later updater to match. Only presence and form are checked here:
+    # the value each release shipped with is in its release manifest, which is not in the public tree.
+    log = (Path(tf.__file__).resolve().parents[1] / "CHANGELOG.md").read_text(encoding="utf-8")
+    shipped = {v for v in _changelog_releases(log) if ver.is_newer(v, "1.0.0") and ver.is_newer(ver.VERSION, v)}
+    assert shipped, "no released versions found in CHANGELOG.md"
+    recorded = json.loads(tf.PINS_FILE.read_text(encoding="utf-8"))["release_pins"]
+    missing = sorted(shipped - set(recorded))
+    assert not missing, f"thinker_pins.json has no Thinker pin for released {missing}"
+    bad = {v: p for v, p in recorded.items() if not (isinstance(p, str) and tf.PIN_ID_RE.fullmatch(p))}
+    assert not bad, f"thinker_pins.json values that are not a pin id: {bad}"
+    pins = tf.manifest_section(ver.VERSION)["release_pins"]
+    assert all(pins.get(v) == recorded[v] for v in shipped) and pins[ver.VERSION] == td.PIN_VERSION
+
+
 # ---------------------------------------------------------------- a fake thinker.dll
 
 def _dll(label: bytes, stamp=1, size=2) -> bytes:
